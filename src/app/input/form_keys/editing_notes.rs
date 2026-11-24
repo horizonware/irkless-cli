@@ -1,0 +1,115 @@
+//! Notes-editor key handler (`InputMode::EditingNotes`). Wraps the edtui
+//! vim-style editor and adds Ctrl+S to save + Ctrl+E to open the emoji picker.
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::forms::emoji_picker::EmojiPickerState;
+use crate::app::{App, DisplayItem, InputMode, PendingMutation};
+
+impl App {
+    pub(in crate::app::input) fn handle_editing_notes_key(&mut self, key: KeyEvent) {
+        use edtui::EditorMode;
+        match key.code {
+            KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                // Ctrl+E opens emoji picker
+                self.modals.emoji_return_mode = Some(InputMode::EditingNotes);
+                self.modals.emoji_picker = Some(EmojiPickerState::new());
+                self.input_mode = InputMode::EmojiPicker;
+            }
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                // Save notes with Ctrl+S
+                if let Some(task_idx) = self.task_list.state.selected() {
+                    let items = self.get_grouped_tasks();
+                    if let Some(DisplayItem::Task(task)) = items.get(task_idx) {
+                        let notes: String = self
+                            .info
+                            .notes_state
+                            .lines
+                            .flatten(&Some('\n'))
+                            .iter()
+                            .collect();
+                        self.enqueue_mutation(PendingMutation::UpdateNotes(task.id.clone(), notes));
+                    }
+                }
+                self.input_mode = InputMode::Normal;
+            }
+            KeyCode::Esc => {
+                if self.info.notes_state.mode == EditorMode::Insert {
+                    // Exit insert mode first — forward to edtui.
+                    self.info
+                        .notes_handler
+                        .on_key_event(key, &mut self.info.notes_state);
+                } else {
+                    // In normal mode, cancel editing
+                    self.input_mode = InputMode::Normal;
+                }
+            }
+            _ => {
+                self.info
+                    .notes_handler
+                    .on_key_event(key, &mut self.info.notes_state);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use crate::app::{App, InputMode, PendingMutation};
+    use crate::models::Task;
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, mods)
+    }
+
+    fn notes_app() -> App {
+        let mut app = App::new(
+            vec![],
+            vec![],
+            vec![Task {
+                id: "t1".to_string(),
+                title: "task".to_string(),
+                is_in_inbox: true,
+                ..Task::default()
+            }],
+            vec![],
+            None,
+        );
+        app.task_list.state.select(Some(0));
+        app.input_mode = InputMode::EditingNotes;
+        app
+    }
+
+    #[test]
+    fn esc_in_normal_editor_mode_exits_to_normal_input_mode() {
+        let mut app = notes_app();
+        // editor starts in Normal mode by default — Esc should exit.
+        app.handle_editing_notes_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(app.input_mode, InputMode::Normal));
+    }
+
+    #[test]
+    fn ctrl_s_enqueues_update_notes_mutation_and_returns_to_normal() {
+        let mut app = notes_app();
+        app.handle_editing_notes_key(key(KeyCode::Char('s'), KeyModifiers::CONTROL));
+
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        let m = app.take_next_mutation().expect("UpdateNotes queued");
+        assert!(matches!(m, PendingMutation::UpdateNotes(ref id, _) if id == "t1"));
+    }
+
+    #[test]
+    fn ctrl_e_opens_emoji_picker_with_return_to_editing_notes() {
+        let mut app = notes_app();
+        app.handle_editing_notes_key(key(KeyCode::Char('e'), KeyModifiers::CONTROL));
+
+        assert!(matches!(app.input_mode, InputMode::EmojiPicker));
+        assert!(matches!(
+            app.modals.emoji_return_mode,
+            Some(InputMode::EditingNotes)
+        ));
+        assert!(app.modals.emoji_picker.is_some());
+    }
+}

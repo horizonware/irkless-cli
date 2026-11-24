@@ -1,0 +1,86 @@
+{
+  "op": "compare",
+  "version": 1,
+  "cases": [
+    {
+      "name": "trailing zero equals",
+      "input": {
+        "a": "0|hz",
+        "b": "0|hz0"
+      },
+      "expected": {
+        "result": 0
+      }
+    },
+    {
+      "name": "many trailing zeros equal",
+      "input": {
+        "a": "0|hz00",
+        "b": "0|hz0000000"
+      },
+      "expected": {
+        "result": 0
+      }
+    },
+    {
+      "name": "longer greater key",
+      "input": {
+        "a": "0|hz",
+        "b": "0|hzi"
+      },
+      "expected": {
+        "result": -1
+      }
+    },
+    {
+      "name": "value, not length",
+      "input": {
+        "a": "0|hzi",
+        "b": "0|i0"
+      },
+      "expected": {
+        "result": -1
+      }
+    },
+    {
+      "name": "value, not length (shorter greater)",
+      "input": {
+        "a": "0|1m",
+        "b": "0|1kx"
+      },
+      "expected": {
+        "result": 1
+      }
+    },
+    {
+      "name": "one-digit key is not left-padded",
+      "input": {
+        "a": "0|i",
+        "b": "0|0i"
+      },
+      "expected": {
+        "result": 1
+      }
+    },
+    {
+      "name": "bucket first",
+      "input": {
+        "a": "0|zz",
+        "b": "1|1"
+      },
+      "expected": {
+        "result": -1
+      }
+    },
+    {
+      "name": "equal",
+      "input": {
+        "a": "0|h",
+        "b": "0|h"
+      },
+      "expected": {
+        "result": 0
+      }
+    }
+  ]
+}

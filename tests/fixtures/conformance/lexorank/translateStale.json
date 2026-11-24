@@ -1,0 +1,614 @@
+{
+  "op": "translateStale",
+  "version": 1,
+  "cases": [
+    {
+      "name": "between two rows",
+      "input": {
+        "rank": "0|p",
+        "rowId": "x",
+        "parentId": null,
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "root",
+          "beforeId": "r1",
+          "afterId": null
+        },
+        "gap": {
+          "kind": "closed",
+          "lo": "1|hz",
+          "hi": "1|hz1"
+        },
+        "rank": "1|hz0i"
+      }
+    },
+    {
+      "name": "before every row",
+      "input": {
+        "rank": "0|1",
+        "rowId": "x",
+        "parentId": null,
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "root",
+          "beforeId": null,
+          "afterId": "r0"
+        },
+        "gap": {
+          "kind": "head",
+          "lo": null,
+          "hi": "1|hyz"
+        },
+        "rank": "1|hyyzi"
+      }
+    },
+    {
+      "name": "after every row",
+      "input": {
+        "rank": "0|z",
+        "rowId": "x",
+        "parentId": null,
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "root",
+          "beforeId": "r2",
+          "afterId": null
+        },
+        "gap": {
+          "kind": "tail",
+          "lo": "1|hz1",
+          "hi": null
+        },
+        "rank": "1|hz10i"
+      }
+    },
+    {
+      "name": "purged neighbour is skipped",
+      "input": {
+        "rank": "0|p",
+        "rowId": "x",
+        "parentId": null,
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "root",
+          "beforeId": "r1",
+          "afterId": null
+        },
+        "gap": {
+          "kind": "tail",
+          "lo": "1|hz",
+          "hi": null
+        },
+        "rank": "1|hz00i"
+      }
+    },
+    {
+      "name": "row reordered offline keeps its old neighbours",
+      "input": {
+        "rank": "0|b",
+        "rowId": "r2",
+        "parentId": null,
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "root",
+          "beforeId": "r0",
+          "afterId": null
+        },
+        "gap": {
+          "kind": "closed",
+          "lo": "1|hyz",
+          "hi": "1|hz"
+        },
+        "rank": "1|hyzi"
+      }
+    },
+    {
+      "name": "neighbours moved since the rebalance (inverted)",
+      "input": {
+        "rank": "0|p",
+        "rowId": "x",
+        "parentId": null,
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|z"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "root",
+          "beforeId": "r1",
+          "afterId": null
+        },
+        "gap": {
+          "kind": "tail",
+          "lo": "1|z",
+          "hi": null
+        },
+        "rank": "1|z000i"
+      }
+    },
+    {
+      "name": "root row stale-ranked inside a block goes after the block",
+      "input": {
+        "rank": "0|mk",
+        "rowId": "x",
+        "parentId": null,
+        "remap": [
+          {
+            "id": "P",
+            "oldRank": "0|m",
+            "newRank": "1|hyy"
+          },
+          {
+            "id": "C1",
+            "oldRank": "0|mi",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "C2",
+            "oldRank": "0|mr",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "Q",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "P",
+            "rank": "1|hyy",
+            "parentId": null
+          },
+          {
+            "id": "C1",
+            "rank": "1|hyz",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "1|hz",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "1|hz1",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "root",
+          "beforeId": "C1",
+          "afterId": null
+        },
+        "gap": {
+          "kind": "closed",
+          "lo": "1|hz",
+          "hi": "1|hz1"
+        },
+        "rank": "1|hz0i"
+      }
+    },
+    {
+      "name": "subtask between its siblings",
+      "input": {
+        "rank": "0|mm",
+        "rowId": "x",
+        "parentId": "P",
+        "remap": [
+          {
+            "id": "P",
+            "oldRank": "0|m",
+            "newRank": "1|hyy"
+          },
+          {
+            "id": "C1",
+            "oldRank": "0|mi",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "C2",
+            "oldRank": "0|mr",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "Q",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "P",
+            "rank": "1|hyy",
+            "parentId": null
+          },
+          {
+            "id": "C1",
+            "rank": "1|hyz",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "1|hz",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "1|hz1",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "nestAt",
+          "parentId": "P",
+          "beforeId": "C1",
+          "afterId": "C2"
+        },
+        "gap": {
+          "kind": "closed",
+          "lo": "1|hyz",
+          "hi": "1|hz"
+        },
+        "rank": "1|hyzi"
+      }
+    },
+    {
+      "name": "subtask right after its parent",
+      "input": {
+        "rank": "0|md",
+        "rowId": "x",
+        "parentId": "P",
+        "remap": [
+          {
+            "id": "P",
+            "oldRank": "0|m",
+            "newRank": "1|hyy"
+          },
+          {
+            "id": "C1",
+            "oldRank": "0|mi",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "C2",
+            "oldRank": "0|mr",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "Q",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "P",
+            "rank": "1|hyy",
+            "parentId": null
+          },
+          {
+            "id": "C1",
+            "rank": "1|hyz",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "1|hz",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "1|hz1",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "nestAt",
+          "parentId": "P",
+          "beforeId": "P",
+          "afterId": "C1"
+        },
+        "gap": {
+          "kind": "closed",
+          "lo": "1|hyy",
+          "hi": "1|hyz"
+        },
+        "rank": "1|hyyi"
+      }
+    },
+    {
+      "name": "subtask stale-ranked outside the block is appended to it",
+      "input": {
+        "rank": "0|z",
+        "rowId": "x",
+        "parentId": "P",
+        "remap": [
+          {
+            "id": "P",
+            "oldRank": "0|m",
+            "newRank": "1|hyy"
+          },
+          {
+            "id": "C1",
+            "oldRank": "0|mi",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "C2",
+            "oldRank": "0|mr",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "Q",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "P",
+            "rank": "1|hyy",
+            "parentId": null
+          },
+          {
+            "id": "C1",
+            "rank": "1|hyz",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "1|hz",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "1|hz1",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "slot": {
+          "type": "nestAppend",
+          "parentId": "P"
+        },
+        "gap": {
+          "kind": "closed",
+          "lo": "1|hz",
+          "hi": "1|hz1"
+        },
+        "rank": "1|hz0i"
+      }
+    },
+    {
+      "name": "into an empty current sequence",
+      "input": {
+        "rank": "0|p",
+        "rowId": "x",
+        "parentId": null,
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": []
+      },
+      "expected": {
+        "slot": {
+          "type": "root",
+          "beforeId": null,
+          "afterId": null
+        },
+        "gap": {
+          "kind": "empty",
+          "lo": null,
+          "hi": null
+        },
+        "rank": "1|hz"
+      }
+    }
+  ]
+}

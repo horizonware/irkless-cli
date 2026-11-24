@@ -1,0 +1,10 @@
+//! Display helpers shared by the renderers: Nerd Font glyphs, date and
+//! markdown formatting, image previews, text-field cursors, and the column
+//! layout.
+
+pub(super) mod date_format;
+pub(super) mod glyphs;
+pub(super) mod image_preview;
+pub(super) mod layout;
+pub(super) mod markdown;
+pub(super) mod text_cursor;

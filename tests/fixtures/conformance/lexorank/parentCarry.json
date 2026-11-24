@@ -1,0 +1,463 @@
+{
+  "op": "parentCarry",
+  "version": 1,
+  "cases": [
+    {
+      "name": "parent moves up with its subtasks",
+      "input": {
+        "sequence": [
+          {
+            "id": "A",
+            "rank": "0|c"
+          },
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "moved": [
+          "P"
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "A",
+          "afterId": "R"
+        }
+      },
+      "expected": {
+        "moves": [
+          {
+            "id": "P",
+            "rank": "0|d9"
+          },
+          {
+            "id": "C1",
+            "rank": "0|ei"
+          },
+          {
+            "id": "C2",
+            "rank": "0|fr"
+          }
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "parent moves to the tail with its subtasks",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "moved": [
+          "P"
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "Z",
+          "afterId": null
+        }
+      },
+      "expected": {
+        "moves": [
+          {
+            "id": "P",
+            "rank": "0|w000i"
+          },
+          {
+            "id": "C1",
+            "rank": "0|w001i"
+          },
+          {
+            "id": "C2",
+            "rank": "0|w002i"
+          }
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "parent moves to the head with its subtasks",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "moved": [
+          "P"
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": null,
+          "afterId": "R"
+        }
+      },
+      "expected": {
+        "moves": [
+          {
+            "id": "P",
+            "rank": "0|gzzxi"
+          },
+          {
+            "id": "C1",
+            "rank": "0|gzzyi"
+          },
+          {
+            "id": "C2",
+            "rank": "0|gzzzi"
+          }
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "multi-move keeps the given order and carries subtasks",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "moved": [
+          "Q",
+          "P"
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "Z",
+          "afterId": null
+        }
+      },
+      "expected": {
+        "moves": [
+          {
+            "id": "Q",
+            "rank": "0|w000i"
+          },
+          {
+            "id": "P",
+            "rank": "0|w001i"
+          },
+          {
+            "id": "C1",
+            "rank": "0|w002i"
+          },
+          {
+            "id": "C2",
+            "rank": "0|w003i"
+          }
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "explicitly selected subtask travels once with its parent",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "moved": [
+          "P",
+          "C1"
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": null,
+          "afterId": "R"
+        }
+      },
+      "expected": {
+        "moves": [
+          {
+            "id": "P",
+            "rank": "0|gzzxi"
+          },
+          {
+            "id": "C1",
+            "rank": "0|gzzyi"
+          },
+          {
+            "id": "C2",
+            "rank": "0|gzzzi"
+          }
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "parent moved one slot down past a root row",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "moved": [
+          "P"
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "Q",
+          "afterId": "Z"
+        }
+      },
+      "expected": {
+        "moves": [
+          {
+            "id": "P",
+            "rank": "0|tr"
+          },
+          {
+            "id": "C1",
+            "rank": "0|ui"
+          },
+          {
+            "id": "C2",
+            "rank": "0|v9"
+          }
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "a lone subtask detached to the root",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "moved": [
+          "C1"
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "Q",
+          "afterId": "Z"
+        }
+      },
+      "expected": {
+        "moves": [
+          {
+            "id": "C1",
+            "rank": "0|ui"
+          }
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "a root task nested under a parent",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "moved": [
+          "R"
+        ],
+        "slot": {
+          "type": "nestAppend",
+          "parentId": "P"
+        }
+      },
+      "expected": {
+        "moves": [
+          {
+            "id": "R",
+            "rank": "0|pvi"
+          }
+        ],
+        "clamped": false
+      }
+    }
+  ]
+}

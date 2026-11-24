@@ -1,0 +1,153 @@
+{
+  "op": "instancePlacement",
+  "version": 1,
+  "cases": [
+    {
+      "name": "first instance after its template",
+      "input": {
+        "sequence": [
+          {
+            "id": "T",
+            "rank": "0|m"
+          },
+          {
+            "id": "X",
+            "rank": "0|t"
+          }
+        ],
+        "predecessorId": "T",
+        "count": 1
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|m",
+          "hi": "0|t"
+        },
+        "ranks": [
+          "0|pi"
+        ]
+      }
+    },
+    {
+      "name": "next instance after its predecessor",
+      "input": {
+        "sequence": [
+          {
+            "id": "T",
+            "rank": "0|m"
+          },
+          {
+            "id": "I1",
+            "rank": "0|p"
+          },
+          {
+            "id": "X",
+            "rank": "0|t"
+          }
+        ],
+        "predecessorId": "I1",
+        "count": 1
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|p",
+          "hi": "0|t"
+        },
+        "ranks": [
+          "0|r"
+        ]
+      }
+    },
+    {
+      "name": "series expanded into three instances",
+      "input": {
+        "sequence": [
+          {
+            "id": "T",
+            "rank": "0|m"
+          },
+          {
+            "id": "X",
+            "rank": "0|t"
+          }
+        ],
+        "predecessorId": "T",
+        "count": 3
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|m",
+          "hi": "0|t"
+        },
+        "ranks": [
+          "0|nr",
+          "0|pi",
+          "0|r9"
+        ]
+      }
+    },
+    {
+      "name": "template is the global last row",
+      "input": {
+        "sequence": [
+          {
+            "id": "A",
+            "rank": "0|a"
+          },
+          {
+            "id": "T",
+            "rank": "0|m"
+          }
+        ],
+        "predecessorId": "T",
+        "count": 2
+      },
+      "expected": {
+        "gap": {
+          "kind": "tail",
+          "lo": "0|m",
+          "hi": null
+        },
+        "ranks": [
+          "0|m000i",
+          "0|m001i"
+        ]
+      }
+    },
+    {
+      "name": "instance after a predecessor that shares its rank with a hidden row",
+      "input": {
+        "sequence": [
+          {
+            "id": "T",
+            "rank": "0|m"
+          },
+          {
+            "id": "H",
+            "rank": "0|m",
+            "createdAt": "2026-01-02T00:00:00Z"
+          },
+          {
+            "id": "X",
+            "rank": "0|t"
+          }
+        ],
+        "predecessorId": "T",
+        "count": 1
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|m",
+          "hi": "0|t"
+        },
+        "ranks": [
+          "0|pi"
+        ]
+      }
+    }
+  ]
+}

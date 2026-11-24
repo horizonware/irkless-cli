@@ -1,0 +1,665 @@
+//! Pending mutation dispatcher.
+
+use super::{HistoryRequest, MutationHandler, QuickAddRequest, task_from_form};
+use crate::app::feedback::Feedback;
+use crate::app::mutation_outcome::MutationOutcome;
+use crate::app::{App, PendingMutation, ReorderDrop};
+use crate::core::commands::{AreaReorderPatch, ProjectReorderPatch, TaskReorderPatch};
+use crate::undo::Direction;
+use std::time::Instant;
+
+/// Dispatch one queued mutation per call (the event loop calls it each tick);
+/// returns whether one was handled.
+pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationHandler) -> bool {
+    let Some(mutation) = app.take_next_mutation() else {
+        app.loop_flags.dispatcher_wakeup = false;
+        return false;
+    };
+
+    // A lapsed account refuses local edits (`billing-entitlement-guide`,
+    // "Client notes"): nothing is written, the cache is kept, and the status
+    // line says why.
+    if !mutation.is_read()
+        && let Some(notice) = app.sync.account.notice()
+    {
+        app.apply_outcome(MutationOutcome::notice(notice));
+        app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
+        return true;
+    }
+
+    // Creates rank their rows when they are applied: while a rank epoch
+    // resync holds the gate, wait (retried next tick) so the ranks are
+    // computed against the new epoch's set (spec "CLI Rank Epoch Resync").
+    if app.sync.rank_gate.is_frozen()
+        && matches!(
+            mutation,
+            PendingMutation::CreateTask(_) | PendingMutation::QuickAdd(_)
+        )
+    {
+        app.requeue_mutation_front(mutation);
+        return false;
+    }
+
+    // Attachment calls and repeat-rule writes queue no push, so nothing would
+    // ever clear a raised `sync.in_flight`: leave it alone (and keep undo
+    // unblocked).
+    let Some(mutation) = run_direct_call(app, handler, mutation).await else {
+        app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
+        return true;
+    };
+
+    match mutation {
+        PendingMutation::Undo => run_history(app, handler, Direction::Undo).await,
+        PendingMutation::Redo => run_history(app, handler, Direction::Redo).await,
+        PendingMutation::CreateTask(form) => {
+            let task = task_from_form(app, &form);
+            app.apply_outcome(
+                handler
+                    .handle_create_task(&app.mutation_context(), task)
+                    .await,
+            );
+        }
+        PendingMutation::EditTask(form) => app.apply_outcome(
+            handler
+                .handle_edit_task(&app.mutation_context(), form)
+                .await,
+        ),
+        PendingMutation::QuickAdd(state) => {
+            let request = QuickAddRequest::place(app, state);
+            app.apply_outcome(
+                handler
+                    .handle_quick_add(&app.mutation_context(), request)
+                    .await,
+            );
+        }
+        PendingMutation::ReorderDrop(drop) => dispatch_reorder(app, handler, drop).await,
+        PendingMutation::ToggleCompletion(id) => app.apply_outcome(
+            handler
+                .handle_toggle_completion(&app.mutation_context(), id)
+                .await,
+        ),
+        PendingMutation::CompleteParent(id, choice) => {
+            app.apply_outcome(
+                handler
+                    .handle_complete_parent(&app.mutation_context(), id, choice)
+                    .await,
+            );
+            clamp_task_selection(app);
+        }
+        PendingMutation::MoveToStatusGroup(id, target) => {
+            app.apply_outcome(
+                handler
+                    .handle_move_to_status_group(&app.mutation_context(), id, target)
+                    .await,
+            );
+        }
+        PendingMutation::ToggleFlag(id) => app.apply_outcome(
+            handler
+                .handle_toggle_flag(&app.mutation_context(), id)
+                .await,
+        ),
+        PendingMutation::DeleteArea(id, mode) => {
+            app.apply_outcome(
+                handler
+                    .handle_delete_area(&app.mutation_context(), id, mode)
+                    .await,
+            );
+            if app.sidebar.index >= app.sidebar.items.len() {
+                app.sidebar.index = app.sidebar.items.len().saturating_sub(1);
+            }
+            app.task_list.state.select(Some(0));
+            app.update_info_items();
+        }
+        PendingMutation::UpdateNotes(id, notes) => {
+            app.apply_outcome(
+                handler
+                    .handle_update_notes(&app.mutation_context(), id, notes)
+                    .await,
+            );
+        }
+        PendingMutation::ImagePreview => match handler.image_client() {
+            None => app.clear_image_preview(),
+            Some(client) => {
+                if let Some((parent, attachment)) = app.update_image_preview(client).await {
+                    app.apply_outcome(
+                        handler
+                            .handle_missing_attachment(&app.mutation_context(), parent, attachment)
+                            .await,
+                    );
+                }
+            }
+        },
+        // Taken by `run_direct_call` above; the compiler can't see that.
+        PendingMutation::UploadAttachment(..)
+        | PendingMutation::DeleteAttachment(..)
+        | PendingMutation::SetRecurrence(_)
+        | PendingMutation::StopRecurrence(..)
+        | PendingMutation::FetchTemplateOf(_) => {
+            unreachable!("direct calls are dispatched before this match")
+        }
+        PendingMutation::MoveTask(task_id, target) => {
+            app.apply_outcome(
+                handler
+                    .handle_move_task(&app.mutation_context(), task_id, target)
+                    .await,
+            );
+        }
+        PendingMutation::MarkReviewed(project_id) => {
+            app.apply_outcome(
+                handler
+                    .handle_mark_reviewed(&app.mutation_context(), project_id)
+                    .await,
+            );
+        }
+        PendingMutation::EditProject(id, patch) => {
+            app.apply_outcome(
+                handler
+                    .handle_edit_project(&app.mutation_context(), id, patch)
+                    .await,
+            );
+        }
+        PendingMutation::EditArea(id, patch) => app.apply_outcome(
+            handler
+                .handle_edit_area(&app.mutation_context(), id, patch)
+                .await,
+        ),
+        PendingMutation::SaveTag(id, patch) => app.apply_outcome(
+            handler
+                .handle_save_tag(&app.mutation_context(), id, patch)
+                .await,
+        ),
+        PendingMutation::DeleteTag(id) => {
+            app.apply_outcome(handler.handle_delete_tag(&app.mutation_context(), id).await)
+        }
+        PendingMutation::CompleteProject(id, choice) => {
+            app.apply_outcome(
+                handler
+                    .handle_complete_project(&app.mutation_context(), id, choice)
+                    .await,
+            );
+        }
+        PendingMutation::ReopenProject(id) => app.apply_outcome(
+            handler
+                .handle_reopen_project(&app.mutation_context(), id)
+                .await,
+        ),
+        PendingMutation::PromoteTask(id, area_id) => {
+            app.apply_outcome(
+                handler
+                    .handle_promote_task(&app.mutation_context(), id, area_id)
+                    .await,
+            );
+        }
+        PendingMutation::Bulk(action, ids) => {
+            app.apply_outcome(
+                handler
+                    .handle_bulk(&app.mutation_context(), action, ids)
+                    .await,
+            );
+            clamp_task_selection(app);
+        }
+        PendingMutation::DemoteProject(id, target) => {
+            app.apply_outcome(
+                handler
+                    .handle_demote_project(&app.mutation_context(), id, target)
+                    .await,
+            );
+        }
+        PendingMutation::UpdateTaskTags(task_id, tags) => {
+            app.apply_outcome(
+                handler
+                    .handle_update_task_tags(&app.mutation_context(), task_id, tags)
+                    .await,
+            );
+        }
+        PendingMutation::SetGtdFlag(task_id, flag) => {
+            app.apply_outcome(
+                handler
+                    .handle_set_gtd_flag(&app.mutation_context(), task_id, flag)
+                    .await,
+            );
+        }
+        PendingMutation::CreateEntity(payload) => app.apply_outcome(
+            handler
+                .handle_create_entity(&app.mutation_context(), payload)
+                .await,
+        ),
+        PendingMutation::SaveCollection(data) => app.apply_outcome(
+            handler
+                .handle_save_collection(&app.mutation_context(), data)
+                .await,
+        ),
+        PendingMutation::WritePlans(write) => app.apply_outcome(
+            handler
+                .handle_write_plans(&app.mutation_context(), write)
+                .await,
+        ),
+        PendingMutation::CleanupLogbook => app.apply_outcome(
+            handler
+                .handle_cleanup_logbook(&app.mutation_context())
+                .await,
+        ),
+        PendingMutation::UncompleteLogbook(task_id) => {
+            app.apply_outcome(
+                handler
+                    .handle_uncomplete_logbook(&app.mutation_context(), task_id)
+                    .await,
+            );
+        }
+        PendingMutation::TrashTask(id) => {
+            app.apply_outcome(handler.handle_trash_task(&app.mutation_context(), id).await);
+            clamp_task_selection(app);
+        }
+        PendingMutation::TrashProject(id, mode) => {
+            app.apply_outcome(
+                handler
+                    .handle_trash_project(&app.mutation_context(), id, mode)
+                    .await,
+            );
+            clamp_sidebar_selection(app);
+        }
+        PendingMutation::Restore(targets) => {
+            app.apply_outcome(
+                handler
+                    .handle_restore(&app.mutation_context(), targets)
+                    .await,
+            );
+            clamp_task_selection(app);
+            clamp_sidebar_selection(app);
+        }
+        PendingMutation::RestoreBatch(batch_id) => {
+            app.apply_outcome(
+                handler
+                    .handle_restore_batch(&app.mutation_context(), batch_id)
+                    .await,
+            );
+            clamp_task_selection(app);
+            clamp_sidebar_selection(app);
+        }
+        PendingMutation::PermanentDelete(target) => {
+            app.apply_outcome(
+                handler
+                    .handle_permanent_delete(&app.mutation_context(), target)
+                    .await,
+            );
+            clamp_task_selection(app);
+            clamp_sidebar_selection(app);
+        }
+        PendingMutation::EmptyTrash => {
+            app.apply_outcome(handler.handle_empty_trash(&app.mutation_context()).await);
+            clamp_task_selection(app);
+            clamp_sidebar_selection(app);
+        }
+        PendingMutation::DeleteHeader(id) => {
+            app.apply_outcome(
+                handler
+                    .handle_delete_header(&app.mutation_context(), id)
+                    .await,
+            );
+            clamp_task_selection(app);
+        }
+    }
+    // A mutation (or undo/redo) ran — a push will follow, but only if there is
+    // a sync service to run it. The sync-race guard also re-checks per-entity
+    // store state, so an eager flag is harmless; a flag that nothing can ever
+    // clear is not.
+    app.sync.in_flight = app.sync.enabled;
+    app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
+    true // Mutation handled, continue loop
+}
+
+/// Undo/redo, App half: honour the sync-race guard's cooldown, resolve the
+/// view (per-view, cross-view fallback) and peek its entry; the handler
+/// replays it and the outcome moves it between stacks only if it all landed.
+pub(crate) async fn run_history(app: &mut App, handler: &dyn MutationHandler, dir: Direction) {
+    // An active post-block cooldown: re-arm and return cheaply without
+    // re-checking the store every tick.
+    if let Some(t) = app.undo.cooldown_until {
+        if Instant::now() < t {
+            app.requeue_mutation_front(match dir {
+                Direction::Undo => PendingMutation::Undo,
+                Direction::Redo => PendingMutation::Redo,
+            });
+            return;
+        }
+        app.undo.cooldown_until = None;
+    }
+    let cur = app.current_view_key();
+    let resolved = match dir {
+        Direction::Undo => app.undo.history.resolve_undo_view(&cur),
+        Direction::Redo => app.undo.history.resolve_redo_view(&cur),
+    };
+    let Some(view) = resolved else {
+        app.apply_outcome(MutationOutcome {
+            feedback: Some(match dir {
+                Direction::Undo => Feedback::NothingToUndo,
+                Direction::Redo => Feedback::NothingToRedo,
+            }),
+            ..MutationOutcome::default()
+        });
+        return;
+    };
+    let peeked = match dir {
+        Direction::Undo => app.undo.history.peek_undo(&view),
+        Direction::Redo => app.undo.history.peek_redo(&view),
+    };
+    let Some(entry) = peeked.cloned() else { return };
+    let request = HistoryRequest { dir, view, entry };
+    app.apply_outcome(
+        handler
+            .handle_history(&app.mutation_context(), request)
+            .await,
+    );
+}
+
+/// Hand a reorder drop to its handler as the matching rank patch.
+async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: ReorderDrop) {
+    match drop {
+        ReorderDrop::Task {
+            task_id,
+            new_order,
+            new_project_id,
+            new_area_id,
+            new_parent,
+            restore_status,
+            carried,
+        } => {
+            app.apply_outcome(
+                handler
+                    .handle_reorder_task(
+                        &app.mutation_context(),
+                        task_id,
+                        TaskReorderPatch {
+                            order: new_order,
+                            project_id: new_project_id,
+                            area_id: new_area_id,
+                            parent: new_parent,
+                            restore_status,
+                            carried,
+                        },
+                    )
+                    .await,
+            );
+        }
+        ReorderDrop::Project {
+            project_id,
+            new_order,
+            new_area_id,
+        } => {
+            app.apply_outcome(
+                handler
+                    .handle_reorder_project(
+                        &app.mutation_context(),
+                        project_id,
+                        ProjectReorderPatch {
+                            order: new_order,
+                            area_id: new_area_id,
+                        },
+                    )
+                    .await,
+            );
+        }
+        ReorderDrop::Area { area_id, new_order } => {
+            app.apply_outcome(
+                handler
+                    .handle_reorder_area(
+                        &app.mutation_context(),
+                        area_id,
+                        AreaReorderPatch { order: new_order },
+                    )
+                    .await,
+            );
+        }
+    }
+}
+
+/// Run an attachment or repeat-rule call — the server writes these directly
+/// (rule writes also clear their in-flight ids afterwards). Returns the
+/// mutation untouched when it is not one of them.
+async fn run_direct_call(
+    app: &mut App,
+    handler: &dyn MutationHandler,
+    mutation: PendingMutation,
+) -> Option<PendingMutation> {
+    match mutation {
+        PendingMutation::UploadAttachment(parent, path) => {
+            app.apply_outcome(
+                handler
+                    .handle_upload_attachment(&app.mutation_context(), parent, path)
+                    .await,
+            );
+        }
+        PendingMutation::DeleteAttachment(parent, id) => {
+            app.apply_outcome(
+                handler
+                    .handle_delete_attachment(&app.mutation_context(), parent, id)
+                    .await,
+            );
+        }
+        PendingMutation::SetRecurrence(write) => {
+            let ids = [write.target_id.clone(), write.focus_id.clone()];
+            app.apply_outcome(
+                handler
+                    .handle_set_recurrence(&app.mutation_context(), *write)
+                    .await,
+            );
+            app.repeat.finish(&[&ids[0], &ids[1]]);
+        }
+        PendingMutation::StopRecurrence(template_id, focus_id) => {
+            app.apply_outcome(
+                handler
+                    .handle_stop_recurrence(&app.mutation_context(), template_id.clone())
+                    .await,
+            );
+            app.repeat.finish(&[&template_id, &focus_id]);
+        }
+        PendingMutation::FetchTemplateOf(instance_id) => {
+            app.apply_outcome(
+                handler
+                    .handle_fetch_template(&app.mutation_context(), instance_id)
+                    .await,
+            );
+        }
+        other => return Some(other),
+    }
+    None
+}
+
+/// Keep `task_list.state.select` pointing at a valid row after the list shrank.
+fn clamp_task_selection(app: &mut App) {
+    let items_len = app.get_grouped_tasks().len();
+    if let Some(sel) = app.task_list.state.selected()
+        && sel >= items_len
+    {
+        app.task_list
+            .state
+            .select(Some(items_len.saturating_sub(1)));
+    }
+    app.update_info_items();
+}
+
+/// Keep the sidebar cursor on a valid row after the sidebar was rebuilt.
+fn clamp_sidebar_selection(app: &mut App) {
+    if app.sidebar.index >= app.sidebar.items.len() {
+        app.sidebar.index = app.sidebar.items.len().saturating_sub(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::account::AccountStanding;
+    use crate::models::Task;
+    use crate::runtime::mutations::MockHandler;
+
+    fn task(id: &str) -> Task {
+        Task {
+            id: id.to_string(),
+            title: "Task".to_string(),
+            is_in_inbox: true,
+            ..Default::default()
+        }
+    }
+
+    fn app_with_task() -> App {
+        App::new(vec![], vec![], vec![task("t1")], vec![], None)
+    }
+
+    #[tokio::test]
+    async fn dispatches_pending_toggle_and_marks_sync_in_flight() {
+        let mut app = app_with_task();
+        app.sync.enabled = true;
+        app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
+
+        let handled = process_next_mutation(&mut app, &MockHandler).await;
+
+        assert!(handled);
+        assert!(!app.has_pending_mutations());
+        assert!(app.data.tasks[0].is_flagged);
+        assert!(app.sync.in_flight);
+        assert!(!app.loop_flags.should_quit);
+    }
+
+    #[tokio::test]
+    async fn a_lapsed_account_refuses_local_edits_and_says_why() {
+        for standing in [
+            AccountStanding::ReadOnly { until: None },
+            AccountStanding::Locked,
+        ] {
+            let mut app = app_with_task();
+            app.sync.enabled = true;
+            app.sync.account = standing.clone();
+            app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
+            app.enqueue_mutation(PendingMutation::Undo);
+
+            assert!(process_next_mutation(&mut app, &MockHandler).await);
+            assert!(process_next_mutation(&mut app, &MockHandler).await);
+
+            assert!(
+                !app.data.tasks[0].is_flagged,
+                "{standing:?}: nothing written"
+            );
+            assert!(!app.sync.in_flight, "no push signalled");
+            assert!(!app.has_pending_mutations());
+            assert_eq!(app.undo.feedback, standing.notice());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lapsed_account_still_runs_reads() {
+        let mut app = app_with_task();
+        app.sync.account = AccountStanding::Locked;
+        app.enqueue_mutation(PendingMutation::ImagePreview);
+
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+
+        assert_ne!(app.undo.feedback, AccountStanding::Locked.notice());
+    }
+
+    #[tokio::test]
+    async fn mutation_without_a_sync_service_leaves_sync_in_flight_clear() {
+        // Offline (and no-stored-auth) sessions get no `PushComplete`, so a
+        // raised flag would never come down: the undo sync-race guard would
+        // defer for ever and requeue at the front, starving the queue.
+        let mut app = app_with_task();
+        assert!(!app.sync.enabled, "no sync service by default");
+        app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
+
+        let handled = process_next_mutation(&mut app, &MockHandler).await;
+
+        assert!(handled);
+        assert!(app.data.tasks[0].is_flagged);
+        assert!(!app.sync.in_flight, "nothing could ever clear it");
+    }
+
+    #[tokio::test]
+    async fn attachment_mutations_leave_sync_in_flight_clear_and_record_no_undo() {
+        // They queue no push, so a raised flag would never come down and the
+        // undo sync-race guard would defer for ever.
+        let mut app = app_with_task();
+        app.sync.enabled = true;
+        app.enqueue_mutation(PendingMutation::UploadAttachment(
+            crate::core::attachments::AttachParent::Task("t1".to_string()),
+            std::path::PathBuf::from("/nope"),
+        ));
+        app.enqueue_mutation(PendingMutation::DeleteAttachment(
+            crate::core::attachments::AttachParent::Task("t1".to_string()),
+            "a1".to_string(),
+        ));
+
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+
+        assert!(!app.sync.in_flight);
+        assert!(!app.has_pending_mutations());
+        assert!(
+            app.undo
+                .history
+                .peek_undo(&app.current_view_key())
+                .is_none()
+        );
+        assert!(app.undo.feedback.as_deref().unwrap().contains("connection"));
+    }
+
+    #[tokio::test]
+    async fn rule_writes_record_no_undo_leave_sync_in_flight_clear_and_release_the_busy_ids() {
+        let mut app = app_with_task();
+        app.sync.enabled = true;
+        let write = crate::app::RecurrenceWrite {
+            target_id: "t1".to_string(),
+            focus_id: "t1".to_string(),
+            config: crate::core::recurrence::RepeatConfig::default(),
+            timezone: "UTC".to_string(),
+        };
+        app.repeat.begin(&["t1", "tpl"]);
+        app.enqueue_mutation(PendingMutation::SetRecurrence(Box::new(write)));
+        app.enqueue_mutation(PendingMutation::StopRecurrence(
+            "tpl".to_string(),
+            "t1".to_string(),
+        ));
+        app.enqueue_mutation(PendingMutation::FetchTemplateOf("t1".to_string()));
+
+        for _ in 0..3 {
+            assert!(process_next_mutation(&mut app, &MockHandler).await);
+        }
+
+        assert!(!app.sync.in_flight);
+        assert!(!app.has_pending_mutations());
+        assert!(!app.repeat_busy("t1") && !app.repeat_busy("tpl"));
+        assert!(
+            app.undo
+                .history
+                .peek_undo(&app.current_view_key())
+                .is_none()
+        );
+        assert!(app.undo.feedback.as_deref().unwrap().contains("connection"));
+    }
+
+    #[tokio::test]
+    async fn undo_takes_priority_over_entity_mutations() {
+        let mut app = app_with_task();
+        app.enqueue_mutation(PendingMutation::Undo);
+        app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
+
+        let handled = process_next_mutation(&mut app, &MockHandler).await;
+
+        assert!(handled);
+        assert!(app.has_pending_mutations());
+        assert!(!app.data.tasks[0].is_flagged);
+        assert_eq!(app.undo.feedback.as_deref(), Some("Nothing to undo"));
+    }
+
+    #[tokio::test]
+    async fn dispatcher_wakeup_does_not_clear_quit_intent() {
+        let mut app = app_with_task();
+        app.loop_flags.should_quit = true;
+        app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
+
+        let handled = process_next_mutation(&mut app, &MockHandler).await;
+
+        assert!(handled);
+        assert!(app.loop_flags.should_quit);
+        assert!(!app.loop_flags.dispatcher_wakeup);
+        assert!(app.data.tasks[0].is_flagged);
+    }
+}

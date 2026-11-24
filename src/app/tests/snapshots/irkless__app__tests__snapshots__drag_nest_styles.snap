@@ -1,0 +1,11 @@
+---
+source: src/app/tests/snapshots.rs
+expression: "emphasis(&buf, app.rects.tasks)"
+---
+ 1 fg=Rgb(137, 220, 235) bg=Rgb(30, 30, 46) bold dim
+ 2 fg=Rgb(249, 226, 175) bg=Rgb(30, 30, 46) dim
+ 3 fg=Rgb(166, 173, 200) bg=Rgb(30, 30, 46) dim
+ 4 fg=Rgb(205, 214, 244) bg=Rgb(49, 50, 68) bold dim
+ 7 fg=Rgb(137, 220, 235) bg=Rgb(30, 30, 46) bold dim
+ 8 fg=Rgb(249, 226, 175) bg=Rgb(30, 30, 46) dim
+ 9 fg=Rgb(166, 173, 200) bg=Rgb(30, 30, 46) dim

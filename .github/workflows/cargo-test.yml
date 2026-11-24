@@ -1,0 +1,39 @@
+name: Cargo Test
+# Runs the full test suite — including the vendored rank-ordering conformance
+# fixtures (tests/fixtures/conformance/lexorank, pinned by SHA256SUMS) — on
+# every PR to main and every push to release/** (freeze fixes land there
+# without a PR; docs-only pushes skip). The `lint` job gates
+# cargo fmt + clippy (-D warnings). The drift check against ../app is skipped
+# here (no sibling checkout); it runs on developer machines.
+# The toolchain is pinned to the one the local gate uses (rustc 1.91.1):
+# newer stable clippy adds lints (and suggests if-let guards 1.91 can't
+# compile), so CI and the local gate would disagree. Bump both together.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['release/**']
+    paths-ignore: ['docs/**', '**/*.md']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --locked -- -D warnings

@@ -1,0 +1,199 @@
+//! Undo/redo replay: snapshots written straight to the store (never
+//! re-recorded), plus the D4 follow-up guard (`cli-task-options`): undoing a
+//! completion keeps a follow-up the user edited since it was created, and
+//! redo re-puts only the follow-ups undo removed.
+
+use super::StoreHandler;
+use crate::core::entity::EntityKind;
+use crate::core::task_options::{follow_up_content_eq, is_follow_up};
+use crate::models::{Area, Collection, Plan, Project, Tag, Task};
+use crate::store::{Store, StoredEntity};
+use crate::undo::{Direction, EntitySnapshot, UndoOp};
+
+impl StoreHandler {
+    /// Upsert one snapshot into the store. Implemented as remove-then-add so
+    /// the entity always ends up `New` (the sync layer upserts `New` and
+    /// `Updated` identically) — this also resurrects soft-deleted entities.
+    /// Returns `false` when either write failed (already logged).
+    pub(super) fn put(store: &Store, snap: &EntitySnapshot) -> bool {
+        match snap {
+            EntitySnapshot::Task(t) => Self::put_as(store, "task", &**t),
+            EntitySnapshot::Project(p) => Self::put_as(store, "project", &**p),
+            EntitySnapshot::Area(a) => Self::put_as(store, "area", &**a),
+            EntitySnapshot::Tag(t) => Self::put_as(store, "tag", &**t),
+            EntitySnapshot::Plan(p) => Self::put_as(store, "plan", &**p),
+        }
+    }
+
+    fn put_as<T: StoredEntity>(store: &Store, what: &str, entity: &T) -> bool {
+        let removed = Self::log_store_result(
+            &format!("remove {what} before replay put"),
+            store.remove_entity::<T>(entity.id()),
+        )
+        .is_some();
+        let added = Self::log_store_result(
+            &format!("add {what} during replay"),
+            store.add_entity(entity.clone()),
+        )
+        .is_some();
+        removed && added
+    }
+
+    /// Delete one snapshot's entity (soft-delete if synced, hard-remove if it
+    /// was never synced) so the sync layer pushes the delete. Returns `false`
+    /// when the write failed (already logged).
+    pub(super) fn remove(store: &Store, snap: &EntitySnapshot) -> bool {
+        let id = snap.id();
+        match snap.kind() {
+            EntityKind::Tasks => Self::remove_as::<Task>(store, "task", id),
+            EntityKind::Projects => Self::remove_as::<Project>(store, "project", id),
+            EntityKind::Areas => Self::remove_as::<Area>(store, "area", id),
+            EntityKind::Tags => Self::remove_as::<Tag>(store, "tag", id),
+            EntityKind::Plans => Self::remove_as::<Plan>(store, "plan", id),
+            // EntitySnapshot never carries collections (no undo support).
+            EntityKind::Collections => true,
+        }
+    }
+
+    fn remove_as<T: StoredEntity>(store: &Store, what: &str, id: &str) -> bool {
+        Self::log_store_result(
+            &format!("mark {what} deleted during replay"),
+            store.mark_deleted::<T>(id),
+        )
+        .is_some()
+    }
+
+    /// Whether an entity currently needs syncing (a push may be mid-flight).
+    pub(super) fn kind_needs_sync(store: &Store, kind: EntityKind, id: &str) -> bool {
+        fn dirty<T: StoredEntity>(store: &Store, id: &str) -> bool {
+            store
+                .get_needing_sync::<T>()
+                .is_ok_and(|v| v.iter().any(|w| w.entity.id() == id))
+        }
+        match kind {
+            EntityKind::Tasks => dirty::<Task>(store, id),
+            EntityKind::Projects => dirty::<Project>(store, id),
+            EntityKind::Areas => dirty::<Area>(store, id),
+            EntityKind::Tags => dirty::<Tag>(store, id),
+            EntityKind::Collections => dirty::<Collection>(store, id),
+            EntityKind::Plans => dirty::<Plan>(store, id),
+        }
+    }
+
+    /// Apply one recorded entry to the store. Undo reverses op order (so a
+    /// cascade restores parents before children); redo keeps original order.
+    /// Replay writes snapshots directly and is therefore never re-recorded.
+    /// Every op is attempted even after a failed write; the outcome says so.
+    pub(super) async fn replay(&self, entry: &crate::undo::UndoEntry, dir: Direction) -> Replay {
+        let store = self.store.lock().await;
+        let mut ok = true;
+        let live = match store.load_workspace() {
+            Ok(w) => w.tasks,
+            Err(e) => {
+                log::error!("Failed to load the workspace before replay: {e:#}");
+                ok = false;
+                Vec::new()
+            }
+        };
+        let mut kept = Vec::new();
+        let mut ops: Vec<&UndoOp> = entry.ops.iter().collect();
+        if dir == Direction::Undo {
+            ops.reverse();
+        }
+        for op in ops {
+            match (op, dir) {
+                (UndoOp::Create { after }, Direction::Undo) => {
+                    if let Some(title) = edited_follow_up(&live, after) {
+                        kept.push(title);
+                    } else {
+                        ok &= Self::remove(&store, after);
+                    }
+                }
+                (UndoOp::Create { after }, Direction::Redo) => {
+                    // A follow-up still live was kept by the undo: leave it.
+                    if !(is_follow_up_snapshot(after) && live.iter().any(|t| t.id == after.id())) {
+                        ok &= Self::put(&store, after);
+                    }
+                }
+                (UndoOp::Update { before, .. }, Direction::Undo) => ok &= Self::put(&store, before),
+                (UndoOp::Update { after, .. }, Direction::Redo) => ok &= Self::put(&store, after),
+                (UndoOp::Delete { before }, Direction::Undo) => ok &= Self::put(&store, before),
+                (UndoOp::Delete { before }, Direction::Redo) => ok &= Self::remove(&store, before),
+                (UndoOp::Reorder { before, .. }, Direction::Undo) => {
+                    for s in before {
+                        ok &= Self::put(&store, s);
+                    }
+                }
+                (UndoOp::Reorder { after, .. }, Direction::Redo) => {
+                    for s in after {
+                        ok &= Self::put(&store, s);
+                    }
+                }
+                (UndoOp::TagLinks { tag, task_ids }, Direction::Undo) => {
+                    // The only replay that dirties tasks for a tag change:
+                    // exactly those that carried the tag (see the op's docs).
+                    for id in task_ids {
+                        let tag = (**tag).clone();
+                        ok &= Self::log_store_result(
+                            "restore tag link during replay",
+                            store.update_entity::<Task>(id, |t| {
+                                if t.tags.iter().all(|g| g.id != tag.id) {
+                                    t.tags.push(tag);
+                                }
+                            }),
+                        )
+                        .is_some();
+                    }
+                }
+                (UndoOp::TagLinks { tag, .. }, Direction::Redo) => {
+                    ok &= Self::log_store_result(
+                        "strip tag copies during replay",
+                        store.strip_embedded_tag(&tag.id),
+                    )
+                    .is_some();
+                }
+            }
+        }
+        // Tag edits keep the task-embedded copies quietly in line with the
+        // restored tags (no task is dirtied by this).
+        if entry.ops.iter().any(|op| match op {
+            UndoOp::Create { after } => after.kind() == EntityKind::Tags,
+            UndoOp::Update { after, .. } => after.kind() == EntityKind::Tags,
+            UndoOp::Delete { before } => before.kind() == EntityKind::Tags,
+            UndoOp::Reorder { .. } | UndoOp::TagLinks { .. } => false,
+        }) {
+            ok &= Self::log_store_result(
+                "refresh tag copies",
+                store
+                    .load_workspace()
+                    .and_then(|w| store.refresh_embedded_tags(&w.tags)),
+            )
+            .is_some();
+        }
+        Replay { kept, ok }
+    }
+}
+
+/// What a replay did: the titles of follow-ups an undo kept because they
+/// were edited since their creation (D4), and whether every write landed.
+pub(super) struct Replay {
+    pub(super) kept: Vec<String>,
+    pub(super) ok: bool,
+}
+
+fn is_follow_up_snapshot(snap: &EntitySnapshot) -> bool {
+    matches!(snap, EntitySnapshot::Task(t) if is_follow_up(t))
+}
+
+/// The stored title of a follow-up created by `snap` whose content no
+/// longer matches the snapshot (edited since), or `None` to remove it.
+fn edited_follow_up(live: &[Task], snap: &EntitySnapshot) -> Option<String> {
+    let EntitySnapshot::Task(created) = snap else {
+        return None;
+    };
+    if !is_follow_up(created) {
+        return None;
+    }
+    let stored = live.iter().find(|t| t.id == created.id)?;
+    (!follow_up_content_eq(stored, created)).then(|| stored.title.clone())
+}

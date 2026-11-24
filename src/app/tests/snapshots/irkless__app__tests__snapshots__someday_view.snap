@@ -1,0 +1,34 @@
+---
+source: src/app/tests/snapshots.rs
+expression: "view(&SidebarItem::SomedayMaybe)"
+---
+┌Lists─────────────┐┌ Tasks ── 󰭎 Someday / Maybe ─────────────󰄴 All Tasks ┐┌ Info ── 💭  Someday ───┐
+│󰇰 Inbox         󰲢 ││  󱥸 Learn the cello                                  ││Learn the cello        │
+│────────────────  ││                                                     ││                       │
+│󰓎 Today         󰲢 ││                                                     ││                       │
+│󰃭 Upcoming      󰲠 ││                                                     ││                       │
+│󰇙 Anytime       󰲤 ││                                                     ││─────────────────────  │
+│󰭎 Someday / Maybe ││                                                     ││            󰭎 Someday  │
+│󰏤 Waiting For     ││                                                     ││                       │
+│󰀄 Delegated       ││                                                     ││─────────────────────  │
+│────────────────  ││                                                     ││                       │
+│󰏖 Work            ││                                                     ││                       │
+│   ○ Website relau││                                                     ││─────────────────────  │
+│󰏖 Home            ││                                                     ││Order        0|l       │
+│   ○ Garden     󰲠 ││                                                     ││  ↑ prev     0|k Plan s│
+│                  ││                                                     ││  ↓ next     0|m File 2│
+│                  ││                                                     ││─────────────────────  │
+│                  ││                                                     ││Attachments            │
+│                  ││                                                     ││＋  Attach file…        │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│     󰉹 Lists      ││                                                     ││ Profile Default (defau│
+└ 1 󰉹  2 󰓹  3 󰅶  4 ┘└ n New  e Edit  / Find  ; Leap  ␣ Complete  M Move  m┘└───────────────────────┘

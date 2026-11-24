@@ -1,0 +1,1020 @@
+{
+  "op": "rebalance",
+  "version": 1,
+  "cases": [
+    {
+      "name": "three rows into bucket 1",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          },
+          {
+            "id": "r2",
+            "rank": "0|t"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ],
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bucket 2 rotates to 0",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "2|a"
+          },
+          {
+            "id": "r1",
+            "rank": "2|b"
+          }
+        ],
+        "epoch": "2"
+      },
+      "expected": {
+        "epoch": "0",
+        "ranks": [
+          {
+            "id": "r0",
+            "rank": "0|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "0|hz"
+          }
+        ],
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "2|a",
+            "newRank": "0|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "2|b",
+            "newRank": "0|hz"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ties keep createdAt then id order",
+      "input": {
+        "sequence": [
+          {
+            "id": "b",
+            "rank": "0|m",
+            "createdAt": "2026-01-01T00:00:00Z"
+          },
+          {
+            "id": "a",
+            "rank": "0|m",
+            "createdAt": "2026-01-01T00:00:00Z"
+          },
+          {
+            "id": "c",
+            "rank": "0|m",
+            "createdAt": "2025-12-31T00:00:00Z"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [
+          {
+            "id": "c",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "a",
+            "rank": "1|hz"
+          },
+          {
+            "id": "b",
+            "rank": "1|hz1"
+          }
+        ],
+        "remap": [
+          {
+            "id": "c",
+            "oldRank": "0|m",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "a",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "b",
+            "oldRank": "0|m",
+            "newRank": "1|hz1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "displaced subtask is placed inside its parent block",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          },
+          {
+            "id": "C3",
+            "rank": "0|y",
+            "parentId": "P"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [
+          {
+            "id": "R",
+            "rank": "1|hyx"
+          },
+          {
+            "id": "P",
+            "rank": "1|hyy"
+          },
+          {
+            "id": "C1",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "C2",
+            "rank": "1|hz"
+          },
+          {
+            "id": "C3",
+            "rank": "1|hz1"
+          },
+          {
+            "id": "Q",
+            "rank": "1|hz2"
+          },
+          {
+            "id": "Z",
+            "rank": "1|hz3"
+          }
+        ],
+        "remap": [
+          {
+            "id": "R",
+            "oldRank": "0|h",
+            "newRank": "1|hyx"
+          },
+          {
+            "id": "P",
+            "oldRank": "0|m",
+            "newRank": "1|hyy"
+          },
+          {
+            "id": "C1",
+            "oldRank": "0|mi",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "C2",
+            "oldRank": "0|mr",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "Q",
+            "oldRank": "0|t",
+            "newRank": "1|hz2"
+          },
+          {
+            "id": "Z",
+            "oldRank": "0|w",
+            "newRank": "1|hz3"
+          },
+          {
+            "id": "C3",
+            "oldRank": "0|y",
+            "newRank": "1|hz1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "subtask ranked before its parent",
+      "input": {
+        "sequence": [
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C",
+            "rank": "0|a",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [
+          {
+            "id": "P",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "C",
+            "rank": "1|hz"
+          },
+          {
+            "id": "Q",
+            "rank": "1|hz1"
+          }
+        ],
+        "remap": [
+          {
+            "id": "C",
+            "oldRank": "0|a",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "P",
+            "oldRank": "0|m",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "Q",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "orphan subtask is a root",
+      "input": {
+        "sequence": [
+          {
+            "id": "A",
+            "rank": "0|m"
+          },
+          {
+            "id": "C",
+            "rank": "0|a",
+            "parentId": "gone"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [
+          {
+            "id": "C",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "A",
+            "rank": "1|hz"
+          }
+        ],
+        "remap": [
+          {
+            "id": "C",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "A",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unranked and invalid rows go last by createdAt",
+      "input": {
+        "sequence": [
+          {
+            "id": "u2",
+            "rank": null,
+            "createdAt": "2026-01-02T00:00:00Z"
+          },
+          {
+            "id": "A",
+            "rank": "0|m"
+          },
+          {
+            "id": "u1",
+            "rank": "bogus",
+            "createdAt": "2026-01-01T00:00:00Z"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [
+          {
+            "id": "A",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "u1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "u2",
+            "rank": "1|hz1"
+          }
+        ],
+        "remap": [
+          {
+            "id": "A",
+            "oldRank": "0|m",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "u1",
+            "oldRank": null,
+            "newRank": "1|hz"
+          },
+          {
+            "id": "u2",
+            "oldRank": null,
+            "newRank": "1|hz1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "rows from a stale bucket",
+      "input": {
+        "sequence": [
+          {
+            "id": "A",
+            "rank": "0|m"
+          },
+          {
+            "id": "B",
+            "rank": "2|a"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [
+          {
+            "id": "A",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "B",
+            "rank": "1|hz"
+          }
+        ],
+        "remap": [
+          {
+            "id": "A",
+            "oldRank": "0|m",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "B",
+            "oldRank": "2|a",
+            "newRank": "1|hz"
+          }
+        ]
+      }
+    },
+    {
+      "name": "single row",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|q"
+          }
+        ],
+        "epoch": "1"
+      },
+      "expected": {
+        "epoch": "2",
+        "ranks": [
+          {
+            "id": "r0",
+            "rank": "2|hz"
+          }
+        ],
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|q",
+            "newRank": "2|hz"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty sequence",
+      "input": {
+        "sequence": [],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [],
+        "remap": []
+      }
+    },
+    {
+      "name": "incident set",
+      "input": {
+        "sequence": [
+          {
+            "id": "t00",
+            "rank": "0|1jq",
+            "createdAt": "2026-09-03T00:00:00Z"
+          },
+          {
+            "id": "t01",
+            "rank": "0|1kx",
+            "createdAt": "2026-09-03T00:00:01Z"
+          },
+          {
+            "id": "t02",
+            "rank": "0|1m",
+            "createdAt": "2026-09-03T00:00:02Z"
+          },
+          {
+            "id": "t03",
+            "rank": "0|3f",
+            "createdAt": "2026-09-03T00:00:03Z"
+          },
+          {
+            "id": "t04",
+            "rank": "0|5qzi",
+            "createdAt": "2026-09-03T00:00:04Z"
+          },
+          {
+            "id": "t05",
+            "rank": "0|60",
+            "createdAt": "2026-09-03T00:00:05Z"
+          },
+          {
+            "id": "t06",
+            "rank": "0|70",
+            "createdAt": "2026-09-03T00:00:06Z"
+          },
+          {
+            "id": "t07",
+            "rank": "0|74",
+            "createdAt": "2026-09-03T00:00:07Z"
+          },
+          {
+            "id": "t08",
+            "rank": "0|76",
+            "createdAt": "2026-09-03T00:00:08Z"
+          },
+          {
+            "id": "t09",
+            "rank": "0|79",
+            "createdAt": "2026-09-03T00:00:09Z"
+          },
+          {
+            "id": "t10",
+            "rank": "0|8i",
+            "createdAt": "2026-09-03T00:00:10Z"
+          },
+          {
+            "id": "t11",
+            "rank": "0|90",
+            "createdAt": "2026-09-03T00:00:11Z"
+          },
+          {
+            "id": "t12",
+            "rank": "0|99",
+            "createdAt": "2026-09-03T00:00:12Z"
+          },
+          {
+            "id": "t13",
+            "rank": "0|9i",
+            "createdAt": "2026-09-03T00:00:13Z"
+          },
+          {
+            "id": "t14",
+            "rank": "0|ef",
+            "createdAt": "2026-09-03T00:00:14Z"
+          },
+          {
+            "id": "t15",
+            "rank": "0|hz",
+            "createdAt": "2026-09-03T00:00:15Z"
+          },
+          {
+            "id": "t16",
+            "rank": "0|hz0",
+            "createdAt": "2026-09-03T00:00:16Z"
+          },
+          {
+            "id": "t17",
+            "rank": "0|hz00",
+            "createdAt": "2026-09-03T00:00:17Z"
+          },
+          {
+            "id": "t18",
+            "rank": "0|hz0000",
+            "createdAt": "2026-09-03T00:00:18Z"
+          },
+          {
+            "id": "t19",
+            "rank": "0|hz00000",
+            "createdAt": "2026-09-03T00:00:19Z"
+          },
+          {
+            "id": "t20",
+            "rank": "0|hz000000",
+            "createdAt": "2026-09-03T00:00:20Z"
+          },
+          {
+            "id": "t21",
+            "rank": "0|hz0000000",
+            "createdAt": "2026-09-03T00:00:21Z"
+          },
+          {
+            "id": "t22",
+            "rank": "0|kt",
+            "createdAt": "2026-09-03T00:00:22Z"
+          },
+          {
+            "id": "t23",
+            "rank": "0|kz",
+            "createdAt": "2026-09-03T00:00:23Z"
+          },
+          {
+            "id": "t24",
+            "rank": "0|l5",
+            "createdAt": "2026-09-03T00:00:24Z"
+          },
+          {
+            "id": "t25",
+            "rank": "0|li",
+            "createdAt": "2026-09-03T00:00:25Z"
+          },
+          {
+            "id": "t26",
+            "rank": "0|m0",
+            "createdAt": "2026-09-03T00:00:26Z"
+          },
+          {
+            "id": "t27",
+            "rank": "0|n9",
+            "createdAt": "2026-09-03T00:00:27Z"
+          },
+          {
+            "id": "t28",
+            "rank": "0|qr",
+            "createdAt": "2026-09-03T00:00:28Z"
+          },
+          {
+            "id": "t29",
+            "rank": "0|s9",
+            "createdAt": "2026-09-03T00:00:29Z"
+          },
+          {
+            "id": "t30",
+            "rank": "0|si",
+            "createdAt": "2026-09-03T00:00:30Z"
+          },
+          {
+            "id": "t31",
+            "rank": "0|t0",
+            "createdAt": "2026-09-03T00:00:31Z"
+          },
+          {
+            "id": "t32",
+            "rank": "0|tm",
+            "createdAt": "2026-09-03T00:00:32Z"
+          },
+          {
+            "id": "t33",
+            "rank": "0|u9",
+            "createdAt": "2026-09-03T00:00:33Z"
+          },
+          {
+            "id": "t34",
+            "rank": "0|ur",
+            "createdAt": "2026-09-03T00:00:34Z"
+          },
+          {
+            "id": "t35",
+            "rank": "0|v9",
+            "createdAt": "2026-09-03T00:00:35Z"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "epoch": "1",
+        "ranks": [
+          {
+            "id": "t00",
+            "rank": "1|hyi"
+          },
+          {
+            "id": "t01",
+            "rank": "1|hyj"
+          },
+          {
+            "id": "t02",
+            "rank": "1|hyk"
+          },
+          {
+            "id": "t03",
+            "rank": "1|hyl"
+          },
+          {
+            "id": "t04",
+            "rank": "1|hym"
+          },
+          {
+            "id": "t05",
+            "rank": "1|hyn"
+          },
+          {
+            "id": "t06",
+            "rank": "1|hyo"
+          },
+          {
+            "id": "t07",
+            "rank": "1|hyp"
+          },
+          {
+            "id": "t08",
+            "rank": "1|hyq"
+          },
+          {
+            "id": "t09",
+            "rank": "1|hyr"
+          },
+          {
+            "id": "t10",
+            "rank": "1|hys"
+          },
+          {
+            "id": "t11",
+            "rank": "1|hyt"
+          },
+          {
+            "id": "t12",
+            "rank": "1|hyu"
+          },
+          {
+            "id": "t13",
+            "rank": "1|hyv"
+          },
+          {
+            "id": "t14",
+            "rank": "1|hyw"
+          },
+          {
+            "id": "t15",
+            "rank": "1|hyx"
+          },
+          {
+            "id": "t16",
+            "rank": "1|hyy"
+          },
+          {
+            "id": "t17",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "t18",
+            "rank": "1|hz"
+          },
+          {
+            "id": "t19",
+            "rank": "1|hz1"
+          },
+          {
+            "id": "t20",
+            "rank": "1|hz2"
+          },
+          {
+            "id": "t21",
+            "rank": "1|hz3"
+          },
+          {
+            "id": "t22",
+            "rank": "1|hz4"
+          },
+          {
+            "id": "t23",
+            "rank": "1|hz5"
+          },
+          {
+            "id": "t24",
+            "rank": "1|hz6"
+          },
+          {
+            "id": "t25",
+            "rank": "1|hz7"
+          },
+          {
+            "id": "t26",
+            "rank": "1|hz8"
+          },
+          {
+            "id": "t27",
+            "rank": "1|hz9"
+          },
+          {
+            "id": "t28",
+            "rank": "1|hza"
+          },
+          {
+            "id": "t29",
+            "rank": "1|hzb"
+          },
+          {
+            "id": "t30",
+            "rank": "1|hzc"
+          },
+          {
+            "id": "t31",
+            "rank": "1|hzd"
+          },
+          {
+            "id": "t32",
+            "rank": "1|hze"
+          },
+          {
+            "id": "t33",
+            "rank": "1|hzf"
+          },
+          {
+            "id": "t34",
+            "rank": "1|hzg"
+          },
+          {
+            "id": "t35",
+            "rank": "1|hzh"
+          }
+        ],
+        "remap": [
+          {
+            "id": "t00",
+            "oldRank": "0|1jq",
+            "newRank": "1|hyi"
+          },
+          {
+            "id": "t01",
+            "oldRank": "0|1kx",
+            "newRank": "1|hyj"
+          },
+          {
+            "id": "t02",
+            "oldRank": "0|1m",
+            "newRank": "1|hyk"
+          },
+          {
+            "id": "t03",
+            "oldRank": "0|3f",
+            "newRank": "1|hyl"
+          },
+          {
+            "id": "t04",
+            "oldRank": "0|5qzi",
+            "newRank": "1|hym"
+          },
+          {
+            "id": "t05",
+            "oldRank": "0|6",
+            "newRank": "1|hyn"
+          },
+          {
+            "id": "t06",
+            "oldRank": "0|7",
+            "newRank": "1|hyo"
+          },
+          {
+            "id": "t07",
+            "oldRank": "0|74",
+            "newRank": "1|hyp"
+          },
+          {
+            "id": "t08",
+            "oldRank": "0|76",
+            "newRank": "1|hyq"
+          },
+          {
+            "id": "t09",
+            "oldRank": "0|79",
+            "newRank": "1|hyr"
+          },
+          {
+            "id": "t10",
+            "oldRank": "0|8i",
+            "newRank": "1|hys"
+          },
+          {
+            "id": "t11",
+            "oldRank": "0|9",
+            "newRank": "1|hyt"
+          },
+          {
+            "id": "t12",
+            "oldRank": "0|99",
+            "newRank": "1|hyu"
+          },
+          {
+            "id": "t13",
+            "oldRank": "0|9i",
+            "newRank": "1|hyv"
+          },
+          {
+            "id": "t14",
+            "oldRank": "0|ef",
+            "newRank": "1|hyw"
+          },
+          {
+            "id": "t15",
+            "oldRank": "0|hz",
+            "newRank": "1|hyx"
+          },
+          {
+            "id": "t16",
+            "oldRank": "0|hz",
+            "newRank": "1|hyy"
+          },
+          {
+            "id": "t17",
+            "oldRank": "0|hz",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "t18",
+            "oldRank": "0|hz",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "t19",
+            "oldRank": "0|hz",
+            "newRank": "1|hz1"
+          },
+          {
+            "id": "t20",
+            "oldRank": "0|hz",
+            "newRank": "1|hz2"
+          },
+          {
+            "id": "t21",
+            "oldRank": "0|hz",
+            "newRank": "1|hz3"
+          },
+          {
+            "id": "t22",
+            "oldRank": "0|kt",
+            "newRank": "1|hz4"
+          },
+          {
+            "id": "t23",
+            "oldRank": "0|kz",
+            "newRank": "1|hz5"
+          },
+          {
+            "id": "t24",
+            "oldRank": "0|l5",
+            "newRank": "1|hz6"
+          },
+          {
+            "id": "t25",
+            "oldRank": "0|li",
+            "newRank": "1|hz7"
+          },
+          {
+            "id": "t26",
+            "oldRank": "0|m",
+            "newRank": "1|hz8"
+          },
+          {
+            "id": "t27",
+            "oldRank": "0|n9",
+            "newRank": "1|hz9"
+          },
+          {
+            "id": "t28",
+            "oldRank": "0|qr",
+            "newRank": "1|hza"
+          },
+          {
+            "id": "t29",
+            "oldRank": "0|s9",
+            "newRank": "1|hzb"
+          },
+          {
+            "id": "t30",
+            "oldRank": "0|si",
+            "newRank": "1|hzc"
+          },
+          {
+            "id": "t31",
+            "oldRank": "0|t",
+            "newRank": "1|hzd"
+          },
+          {
+            "id": "t32",
+            "oldRank": "0|tm",
+            "newRank": "1|hze"
+          },
+          {
+            "id": "t33",
+            "oldRank": "0|u9",
+            "newRank": "1|hzf"
+          },
+          {
+            "id": "t34",
+            "oldRank": "0|ur",
+            "newRank": "1|hzg"
+          },
+          {
+            "id": "t35",
+            "oldRank": "0|v9",
+            "newRank": "1|hzh"
+          }
+        ]
+      }
+    }
+  ]
+}

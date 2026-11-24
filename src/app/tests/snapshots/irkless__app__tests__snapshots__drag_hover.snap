@@ -1,0 +1,34 @@
+---
+source: src/app/tests/snapshots.rs
+expression: text(&buf)
+---
+┌Lists─────────────┐┌ Tasks ── 󰇙 Anytime ─────────────────────󰄴 All Tasks ┐┌ Info ── ● Active ─────┐
+│󰇰 Inbox         󰲢 ││WORK                                                 ││Review homepage copy   │
+│────────────────  ││Website relaunch ────────────────────────────────────││                       │
+│󰓎 Today         󰲢 ││  󰄰 Check analytics                                  ││                       │
+│󰃭 Upcoming      󰲠 ││  󰦤 Review homepage copy                             ││                       │
+│󰇙 Anytime       󰲤 ││                                                     ││─────────────────────  │
+│󰭎 Someday / Maybe ││                                                     ││              󰓎 Today  │
+│󰏤 Waiting For     ││HOME                                                 ││○ Website re           │
+│󰀄 Delegated       ││Garden ──────────────────────────────────────────────││─────────────────────  │
+│────────────────  ││  󰄰 Prune the roses                                  ││                       │
+│󰏖 Work            ││                                                     ││                       │
+│   ○ Website relau││                                                     ││─────────────────────  │
+│󰏖 Home            ││                                                     ││Order        0|i       │
+│   ○ Garden     󰲠 ││                                                     ││  ↑ prev     0|i Book d│
+│                  ││                                                     ││  ↓ next     0|j Check │
+│                  ││                                                     ││─────────────────────  │
+│                  ││                                                     ││Attachments            │
+│                  ││                                                     ││＋  Attach file…        │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│     󰉹 Lists      ││                                                     ││ Profile Default (defau│
+└ 1 󰉹  2 󰓹  3 󰅶  4 ┘└ j/k Move  l/h Nest  ↵ Drop  Esc Cancel ─────────────┘└───────────────────────┘

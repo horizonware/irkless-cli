@@ -1,0 +1,507 @@
+//! TUI start-up: offline straight from the local store, online after a full
+//! fetch merged into it, or on bundled mock data; then the event loop.
+
+use anyhow::{Context, Result};
+use log::{error, info, warn};
+use std::sync::Arc;
+use tokio::sync::{Mutex, mpsc};
+
+use crate::api::wire::SyncData;
+use crate::api::{Client, MockData};
+use crate::app::{AccountMode, App, ProfileUiState, SyncStatus};
+use crate::auth_commands::authenticate_client;
+use crate::core::account::AccountStanding;
+use crate::core::workspace::WorkspaceData;
+use crate::environment::Environment;
+use crate::models::Collection;
+use crate::profile::{ProfileMode, ResolvedProfile};
+use crate::runtime::{MockHandler, StoreHandler, restore_terminal, run_event_loop, setup_terminal};
+use crate::store::Store;
+use crate::{config, emoji, sync, welcome};
+
+/// Boot the TUI: offline straight from the local store, otherwise
+/// authenticate, do a full fetch, then hand over to the online loop.
+pub(crate) async fn run_tui(
+    profile: &ResolvedProfile,
+    offline_override: bool,
+    credential_stdin: bool,
+    simulate_first_run: bool,
+) -> Result<()> {
+    let offline = offline_override || profile.is_offline();
+    let mut store = Store::new_at(profile.data_dir.clone())?;
+    // Trash retention: server header (from a previous probe) → config → 30.
+    let cfg = config::load_config(&profile.data_dir);
+    store.resolve_trash_retention_days(cfg.trash_retention_days)?;
+    let store = Arc::new(Mutex::new(store));
+
+    if offline {
+        return run_tui_offline(profile, &store, offline_override, simulate_first_run).await;
+    }
+    // Before any network work: the full fetch merges into these files.
+    load_cache(&*store.lock().await)?;
+
+    let client = authenticate_client(profile, credential_stdin).await?;
+    let account = match fetch_and_cache_workspace(profile, &store, &client).await? {
+        // The 402 gate refused the startup fetch: boot from the cache.
+        Some(refused) => refused,
+        None => initial_account_standing(&client).await,
+    };
+    run_tui_online(profile, store, client, simulate_first_run, account).await
+}
+
+/// The standing the billing summary reports at launch. Best-effort: an error
+/// or an older backend reads as full, and the first 402 corrects it.
+async fn initial_account_standing(client: &Client) -> AccountStanding {
+    match client.fetch_account_standing().await {
+        Ok(Some(standing)) => standing,
+        Ok(None) => AccountStanding::Full,
+        Err(e) => {
+            warn!("Billing summary unavailable at launch; assuming full access: {e:#}");
+            AccountStanding::Full
+        }
+    }
+}
+
+/// Offline mode: load from local JSON, no auth or API.
+async fn run_tui_offline(
+    profile: &ResolvedProfile,
+    store: &Arc<Mutex<Store>>,
+    offline_override: bool,
+    simulate_first_run: bool,
+) -> Result<()> {
+    let env = &profile.environment;
+    info!("Running in offline mode — loading data from local JSON");
+    let s = store.lock().await;
+    let data_dir = s.data_dir().to_path_buf();
+    let (workspace, collections) = load_cache(&s)?;
+    drop(s);
+
+    if offline_override
+        && !profile.is_offline()
+        && (workspace.is_empty() || (workspace.tasks.is_empty() && workspace.areas.is_empty()))
+    {
+        eprintln!("No local data found. Run once online to fetch data first.");
+        return Ok(());
+    }
+
+    info!(
+        "Loaded from local JSON - Areas: {}, Projects: {}, Tasks: {}, Tags: {}",
+        workspace.areas.len(),
+        workspace.projects.len(),
+        workspace.tasks.len(),
+        workspace.tags.len()
+    );
+
+    // Create a dummy sync channel (won't be used but StoreHandler needs it)
+    let (sync_cmd_tx, _sync_cmd_rx) = mpsc::channel(16);
+    let handler = StoreHandler {
+        store: store.clone(),
+        sync_cmd_tx,
+        client: None,
+    };
+
+    let mut terminal = setup_terminal()?;
+    let _ = welcome::show_first_run(
+        &mut terminal,
+        &data_dir,
+        env,
+        true,
+        Some(&profile.root_dir),
+        simulate_first_run,
+    )
+    .await;
+    let mut app = App::new_with_profile(
+        workspace,
+        Some(data_dir),
+        profile_ui_state(profile, AccountMode::Offline),
+        SyncStatus::Offline,
+    );
+    app.set_collections(collections);
+    let plans_enabled = store.lock().await.plans_enabled();
+    app.set_plans_enabled(plans_enabled);
+    app.sync.trash_retention_days = store.lock().await.trash_retention_days();
+
+    run_event_loop(&mut app, &mut terminal, &handler, None, Some(store.clone())).await?;
+    restore_terminal()?;
+    Ok(())
+}
+
+/// The cached workspace and collections, or an error that stops start-up.
+/// A corrupt file must not boot an empty TUI: every view would be blank and
+/// each write (which re-loads the file) would fail silently.
+fn load_cache(s: &Store) -> Result<(WorkspaceData, Vec<Collection>)> {
+    let workspace = s.load_workspace();
+    let loaded = workspace.and_then(|ws| Ok((ws, s.load_collections()?)));
+    loaded.with_context(|| {
+        format!(
+            "Local data in {} is unreadable, so irkless will not start. Nothing was \
+             changed. Repair or restore the file named below; on an online profile, \
+             moving it aside re-fetches it from the server (unpushed edits in it are lost)",
+            s.data_dir().display()
+        )
+    })
+}
+
+/// Full fetch from the API, merged into the local store along with the
+/// sync-state bookkeeping. `Some(standing)`: the 402 gate refused the fetch
+/// (a locked account) — the cache is kept as it is and the TUI boots on it.
+async fn fetch_and_cache_workspace(
+    profile: &ResolvedProfile,
+    store: &Arc<Mutex<Store>>,
+    client: &Client,
+) -> Result<Option<AccountStanding>> {
+    let env = &profile.environment;
+    info!("Fetching data from API...");
+    let sync_data = match client.fetch_sync_data().await {
+        Ok(sync_data) => sync_data,
+        Err(e) => {
+            if let Some(standing) = crate::api::account_refusal(&e, true) {
+                warn!("Startup fetch refused (account {standing:?}); using the local cache");
+                return Ok(Some(standing));
+            }
+            error!("Failed to fetch data: {e}");
+            eprintln!("Failed to fetch data: {e}. Please check your token with 'irkless login'");
+            return Err(fetch_sync_data_error(profile, env, e));
+        }
+    };
+
+    // Write fetched data to local JSON store (preserving any local modifications)
+    {
+        let s = store.lock().await;
+        let SyncData {
+            tasks,
+            projects,
+            areas,
+            tags,
+            collections,
+            plans,
+            server_time,
+        } = sync_data;
+        if let Err(e) = s.merge_workspace_from_server(WorkspaceData {
+            areas,
+            projects,
+            tasks,
+            tags,
+            plans: Vec::new(),
+        }) {
+            warn!("Failed to merge fetched workspace into local store: {e}");
+        }
+        // Full snapshot — merge, preserving locally-edited collections.
+        if let Err(e) = s.merge_snapshot(collections) {
+            warn!("Failed to cache collections from full fetch: {e}");
+        }
+        if let Err(e) = s.adopt_plans_snapshot(plans) {
+            warn!("Failed to cache plans from full fetch: {e}");
+        }
+
+        // Save sync state
+        let mut sync_state = s.load_sync_state().unwrap_or_default();
+        sync_state.last_sync_time = server_time;
+        sync_state.last_full_fetch = Some(chrono::Utc::now().to_rfc3339());
+        if let Err(e) = s.save_sync_state(&sync_state) {
+            warn!("Failed to save sync state after full fetch: {e}");
+        }
+    }
+    Ok(None)
+}
+
+/// Online mode: start the background sync service (when authenticated), then
+/// run the event loop and shut the service down again.
+async fn run_tui_online(
+    profile: &ResolvedProfile,
+    store: Arc<Mutex<Store>>,
+    client: Client,
+    simulate_first_run: bool,
+    account: AccountStanding,
+) -> Result<()> {
+    let env = &profile.environment;
+    // Load from store (filters deleted, strips sync metadata)
+    let s = store.lock().await;
+    let data_dir = s.data_dir().to_path_buf();
+    let (mut workspace, collections) = load_cache(&s)?;
+    drop(s);
+
+    normalize_workspace_for_terminal(&mut workspace);
+
+    info!(
+        "Data ready - Areas: {}, Projects: {}, Tasks: {}, Tags: {}",
+        workspace.areas.len(),
+        workspace.projects.len(),
+        workspace.tasks.len(),
+        workspace.tags.len()
+    );
+
+    // Set up sync channels
+    let (sync_cmd_tx, sync_cmd_rx) = mpsc::channel::<sync::SyncCommand>(32);
+    let (sync_event_tx, sync_event_rx) = mpsc::channel::<sync::SyncEvent>(32);
+
+    // Start background sync service only when the sync client is authenticated.
+    let sync_client_inner = Arc::new(
+        Client::new(env.base_url())
+            .with_environment(*env)
+            .with_token_dir(profile.root_dir.clone()),
+    );
+    // Rank epoch resync gate: the sync service holds it while it replaces the
+    // local rank sets; the TUI's rank-writing actions wait / refuse meanwhile.
+    let rank_gate = crate::core::rank::epoch::RankGate::new();
+    let (sync_handle, sync_event_rx) =
+        match crate::api::token_store::load_client_auth(&sync_client_inner, env) {
+            Ok(true) => {
+                let sync_service = sync::SyncService::new(store.clone(), sync_client_inner)
+                    .with_rank_gate(rank_gate.clone())
+                    .with_account(account.clone());
+                let handle = tokio::spawn(async move {
+                    sync_service.run(sync_cmd_rx, sync_event_tx).await;
+                });
+                (Some(handle), Some(sync_event_rx))
+            }
+            Ok(false) => {
+                warn!("No stored auth found for background sync; sync disabled for this run");
+                (None, None)
+            }
+            Err(e) => {
+                warn!("Failed to load stored auth for background sync; sync disabled: {e}");
+                (None, None)
+            }
+        };
+
+    let handler = StoreHandler {
+        store: store.clone(),
+        sync_cmd_tx: sync_cmd_tx.clone(),
+        client: Some(client),
+    };
+
+    let mut terminal = setup_terminal()?;
+    let _ = welcome::show_first_run(
+        &mut terminal,
+        &data_dir,
+        env,
+        false,
+        Some(&profile.root_dir),
+        simulate_first_run,
+    )
+    .await;
+    let mut app = App::new_with_profile(
+        workspace,
+        Some(data_dir),
+        profile_ui_state(profile, AccountMode::Online),
+        SyncStatus::Synced,
+    );
+    app.set_collections(collections);
+    let plans_enabled = store.lock().await.plans_enabled();
+    app.set_plans_enabled(plans_enabled);
+    app.sync.trash_retention_days = store.lock().await.trash_retention_days();
+    app.sync.rank_gate = rank_gate;
+    app.undo.feedback = account.notice();
+    app.sync.account = account;
+
+    run_event_loop(
+        &mut app,
+        &mut terminal,
+        &handler,
+        sync_event_rx,
+        Some(store),
+    )
+    .await?;
+    restore_terminal()?;
+
+    // Shutdown sync service
+    if let Some(sync_handle) = sync_handle {
+        let _ = sync_cmd_tx.send(sync::SyncCommand::Shutdown).await;
+        let _ = sync_handle.await;
+    }
+
+    Ok(())
+}
+
+/// Run TUI with mock data (no API connection needed)
+pub(crate) async fn run_tui_with_mock(file: Option<String>) -> Result<()> {
+    let mock_data = if let Some(path) = file {
+        MockData::load_from_file(&path)?
+    } else {
+        MockData::load_default()?
+    };
+
+    info!(
+        "Running with mock data: {} tasks, {} projects, {} areas",
+        mock_data.tasks.len(),
+        mock_data.projects.len(),
+        mock_data.areas.len()
+    );
+
+    let mut workspace = WorkspaceData {
+        areas: mock_data.areas,
+        projects: mock_data.projects,
+        tasks: mock_data.tasks,
+        tags: mock_data.tags,
+        plans: Vec::new(),
+    };
+    normalize_workspace_for_terminal(&mut workspace);
+
+    let mut terminal = setup_terminal()?;
+    let mut app = App::new_with_profile(workspace, None, ProfileUiState::mock(), SyncStatus::Mock);
+    let handler = MockHandler;
+
+    run_event_loop(&mut app, &mut terminal, &handler, None, None).await?;
+    restore_terminal()?;
+
+    Ok(())
+}
+
+fn fetch_sync_data_error(
+    profile: &ResolvedProfile,
+    env: &Environment,
+    source: anyhow::Error,
+) -> anyhow::Error {
+    source.context(format!(
+        "Failed to fetch startup sync data for online profile '{}' at {} in {env} environment",
+        profile.display_name(),
+        profile.root_dir.display()
+    ))
+}
+
+fn profile_ui_state(profile: &ResolvedProfile, mode: AccountMode) -> ProfileUiState {
+    ProfileUiState {
+        slug: profile.slug().to_string(),
+        name: profile.display_name().to_string(),
+        mode,
+        environment_label: if profile.config.mode == ProfileMode::Offline {
+            None
+        } else {
+            Some(profile.environment.label().to_string())
+        },
+        username: profile.config.username.clone(),
+    }
+}
+
+fn normalize_workspace_for_terminal(workspace: &mut WorkspaceData) {
+    for area in &mut workspace.areas {
+        area.name = emoji::normalize_emoji_widths(&area.name);
+    }
+    for project in &mut workspace.projects {
+        project.name = emoji::normalize_emoji_widths(&project.name);
+    }
+    for task in &mut workspace.tasks {
+        task.title = emoji::normalize_emoji_widths(&task.title);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::ProfileMode;
+    use crate::{models, profile};
+    use std::path::PathBuf;
+
+    fn resolved_profile(root_dir: &str) -> ResolvedProfile {
+        ResolvedProfile {
+            config: profile::ProfileConfig {
+                slug: "default".to_string(),
+                name: "Default".to_string(),
+                mode: ProfileMode::Online,
+                environment: Some(Environment::Qa),
+                username: None,
+            },
+            root_dir: PathBuf::from(root_dir),
+            data_dir: profile::profile_data_dir(&PathBuf::from(root_dir), Environment::Qa),
+            environment: Environment::Qa,
+        }
+    }
+
+    #[test]
+    fn fetch_sync_data_error_preserves_source_and_startup_context() {
+        let profile = resolved_profile("/tmp/irkless-profile");
+        let error =
+            fetch_sync_data_error(&profile, &Environment::Qa, anyhow::anyhow!("upstream 401"));
+        let message = format!("{error:#}");
+
+        assert!(message.contains("Failed to fetch startup sync data"));
+        assert!(message.contains("Default"));
+        assert!(message.contains("/tmp/irkless-profile"));
+        assert!(message.contains("qa environment"));
+        assert!(message.contains("upstream 401"));
+    }
+
+    #[test]
+    fn load_cache_refuses_a_corrupt_entity_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Store::new_at(dir.path().to_path_buf()).unwrap();
+        assert!(load_cache(&store).is_ok());
+
+        let tasks = dir.path().join("tasks.json");
+        std::fs::write(&tasks, "{not json").unwrap();
+        let message = format!("{:#}", load_cache(&store).unwrap_err());
+
+        assert!(message.contains("will not start"));
+        assert!(message.contains(&tasks.display().to_string()));
+        assert_eq!(std::fs::read_to_string(&tasks).unwrap(), "{not json");
+    }
+
+    #[test]
+    fn load_cache_refuses_a_corrupt_collections_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Store::new_at(dir.path().to_path_buf()).unwrap();
+        std::fs::write(dir.path().join("collections.json"), "[1,").unwrap();
+        let message = format!("{:#}", load_cache(&store).unwrap_err());
+        assert!(message.contains("collections.json"));
+    }
+
+    /// The pre-2026-07-22 plain-array collections file is no longer
+    /// migrated (store-api D1): start-up names it and leaves it alone.
+    #[test]
+    fn load_cache_refuses_a_legacy_collections_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Store::new_at(dir.path().to_path_buf()).unwrap();
+        let path = dir.path().join("collections.json");
+        let legacy = r#"[{"id": "c1", "name": "Errands"}]"#;
+        std::fs::write(&path, legacy).unwrap();
+
+        let message = format!("{:#}", load_cache(&store).unwrap_err());
+
+        assert!(message.contains("will not start"));
+        assert!(message.contains(&path.display().to_string()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
+    }
+
+    #[test]
+    fn terminal_normalization_lives_at_runtime_boundary() {
+        let area_name = "Area 👨‍👩‍👧‍👦".to_string();
+        let project_name = "Project 👨‍👩‍👧‍👦".to_string();
+        let task_title = "Task 👨‍👩‍👧‍👦".to_string();
+        let mut workspace = WorkspaceData {
+            areas: vec![models::Area {
+                name: area_name.clone(),
+                ..Default::default()
+            }],
+            projects: vec![models::Project {
+                name: project_name.clone(),
+                ..Default::default()
+            }],
+            tasks: vec![models::Task {
+                title: task_title.clone(),
+                ..Default::default()
+            }],
+            tags: vec![models::Tag {
+                name: "Tag 👨‍👩‍👧‍👦".to_string(),
+                ..Default::default()
+            }],
+            plans: Vec::new(),
+        };
+
+        normalize_workspace_for_terminal(&mut workspace);
+
+        assert_eq!(
+            workspace.areas[0].name,
+            emoji::normalize_emoji_widths(&area_name)
+        );
+        assert_eq!(
+            workspace.projects[0].name,
+            emoji::normalize_emoji_widths(&project_name)
+        );
+        assert_eq!(
+            workspace.tasks[0].title,
+            emoji::normalize_emoji_widths(&task_title)
+        );
+        assert_eq!(workspace.tags[0].name, "Tag 👨‍👩‍👧‍👦");
+    }
+}

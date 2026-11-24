@@ -1,0 +1,693 @@
+{
+  "op": "resolveGap",
+  "version": 1,
+  "cases": [
+    {
+      "name": "hidden row between visible neighbours",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          },
+          {
+            "id": "r2",
+            "rank": "0|t"
+          }
+        ],
+        "before": "0|a",
+        "after": "0|t",
+        "exclude": []
+      },
+      "expected": {
+        "kind": "closed",
+        "lo": "0|a",
+        "hi": "0|m"
+      }
+    },
+    {
+      "name": "visible neighbours share a value",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|hz"
+          },
+          {
+            "id": "r1",
+            "rank": "0|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "0|i"
+          }
+        ],
+        "before": "0|hz",
+        "after": "0|hz",
+        "exclude": []
+      },
+      "expected": {
+        "kind": "closed",
+        "lo": "0|hz",
+        "hi": "0|i"
+      }
+    },
+    {
+      "name": "inverted visible bounds",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          },
+          {
+            "id": "r2",
+            "rank": "0|t"
+          },
+          {
+            "id": "r3",
+            "rank": "0|z"
+          }
+        ],
+        "before": "0|t",
+        "after": "0|a",
+        "exclude": []
+      },
+      "expected": {
+        "kind": "closed",
+        "lo": "0|t",
+        "hi": "0|z"
+      }
+    },
+    {
+      "name": "tail after the last rank",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          }
+        ],
+        "before": "0|m",
+        "after": null,
+        "exclude": []
+      },
+      "expected": {
+        "kind": "tail",
+        "lo": "0|m",
+        "hi": null
+      }
+    },
+    {
+      "name": "head before the first rank",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          }
+        ],
+        "before": null,
+        "after": "0|a",
+        "exclude": []
+      },
+      "expected": {
+        "kind": "head",
+        "lo": null,
+        "hi": "0|a"
+      }
+    },
+    {
+      "name": "head of a view with hidden rows above",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          },
+          {
+            "id": "r2",
+            "rank": "0|t"
+          }
+        ],
+        "before": null,
+        "after": "0|t",
+        "exclude": []
+      },
+      "expected": {
+        "kind": "closed",
+        "lo": "0|m",
+        "hi": "0|t"
+      }
+    },
+    {
+      "name": "empty container appends after the global last",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          }
+        ],
+        "before": null,
+        "after": null,
+        "exclude": []
+      },
+      "expected": {
+        "kind": "tail",
+        "lo": "0|m",
+        "hi": null
+      }
+    },
+    {
+      "name": "empty sequence",
+      "input": {
+        "sequence": [],
+        "before": null,
+        "after": null,
+        "exclude": []
+      },
+      "expected": {
+        "kind": "empty",
+        "lo": null,
+        "hi": null
+      }
+    },
+    {
+      "name": "moved rows are excluded",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          },
+          {
+            "id": "r2",
+            "rank": "0|t"
+          }
+        ],
+        "before": "0|a",
+        "after": "0|t",
+        "exclude": [
+          "r1"
+        ]
+      },
+      "expected": {
+        "kind": "closed",
+        "lo": "0|a",
+        "hi": "0|t"
+      }
+    },
+    {
+      "name": "non-canonical bound",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|hz"
+          },
+          {
+            "id": "r1",
+            "rank": "0|i"
+          }
+        ],
+        "before": "0|hz0",
+        "after": null,
+        "exclude": []
+      },
+      "expected": {
+        "kind": "closed",
+        "lo": "0|hz",
+        "hi": "0|i"
+      }
+    },
+    {
+      "name": "equal bounds, nothing greater",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          }
+        ],
+        "before": "0|m",
+        "after": "0|m0",
+        "exclude": []
+      },
+      "expected": {
+        "kind": "tail",
+        "lo": "0|m",
+        "hi": null
+      }
+    },
+    {
+      "name": "unranked rows are not in the sequence",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": null
+          },
+          {
+            "id": "r2",
+            "rank": "0|t"
+          }
+        ],
+        "before": "0|a",
+        "after": null,
+        "exclude": []
+      },
+      "expected": {
+        "kind": "closed",
+        "lo": "0|a",
+        "hi": "0|t"
+      }
+    },
+    {
+      "name": "incident: equal hz chain resolves to the next distinct rank",
+      "input": {
+        "sequence": [
+          {
+            "id": "t00",
+            "rank": "0|1jq",
+            "createdAt": "2026-09-03T00:00:00Z"
+          },
+          {
+            "id": "t01",
+            "rank": "0|1kx",
+            "createdAt": "2026-09-03T00:00:01Z"
+          },
+          {
+            "id": "t02",
+            "rank": "0|1m",
+            "createdAt": "2026-09-03T00:00:02Z"
+          },
+          {
+            "id": "t03",
+            "rank": "0|3f",
+            "createdAt": "2026-09-03T00:00:03Z"
+          },
+          {
+            "id": "t04",
+            "rank": "0|5qzi",
+            "createdAt": "2026-09-03T00:00:04Z"
+          },
+          {
+            "id": "t05",
+            "rank": "0|60",
+            "createdAt": "2026-09-03T00:00:05Z"
+          },
+          {
+            "id": "t06",
+            "rank": "0|70",
+            "createdAt": "2026-09-03T00:00:06Z"
+          },
+          {
+            "id": "t07",
+            "rank": "0|74",
+            "createdAt": "2026-09-03T00:00:07Z"
+          },
+          {
+            "id": "t08",
+            "rank": "0|76",
+            "createdAt": "2026-09-03T00:00:08Z"
+          },
+          {
+            "id": "t09",
+            "rank": "0|79",
+            "createdAt": "2026-09-03T00:00:09Z"
+          },
+          {
+            "id": "t10",
+            "rank": "0|8i",
+            "createdAt": "2026-09-03T00:00:10Z"
+          },
+          {
+            "id": "t11",
+            "rank": "0|90",
+            "createdAt": "2026-09-03T00:00:11Z"
+          },
+          {
+            "id": "t12",
+            "rank": "0|99",
+            "createdAt": "2026-09-03T00:00:12Z"
+          },
+          {
+            "id": "t13",
+            "rank": "0|9i",
+            "createdAt": "2026-09-03T00:00:13Z"
+          },
+          {
+            "id": "t14",
+            "rank": "0|ef",
+            "createdAt": "2026-09-03T00:00:14Z"
+          },
+          {
+            "id": "t15",
+            "rank": "0|hz",
+            "createdAt": "2026-09-03T00:00:15Z"
+          },
+          {
+            "id": "t16",
+            "rank": "0|hz0",
+            "createdAt": "2026-09-03T00:00:16Z"
+          },
+          {
+            "id": "t17",
+            "rank": "0|hz00",
+            "createdAt": "2026-09-03T00:00:17Z"
+          },
+          {
+            "id": "t18",
+            "rank": "0|hz0000",
+            "createdAt": "2026-09-03T00:00:18Z"
+          },
+          {
+            "id": "t19",
+            "rank": "0|hz00000",
+            "createdAt": "2026-09-03T00:00:19Z"
+          },
+          {
+            "id": "t20",
+            "rank": "0|hz000000",
+            "createdAt": "2026-09-03T00:00:20Z"
+          },
+          {
+            "id": "t21",
+            "rank": "0|hz0000000",
+            "createdAt": "2026-09-03T00:00:21Z"
+          },
+          {
+            "id": "t22",
+            "rank": "0|kt",
+            "createdAt": "2026-09-03T00:00:22Z"
+          },
+          {
+            "id": "t23",
+            "rank": "0|kz",
+            "createdAt": "2026-09-03T00:00:23Z"
+          },
+          {
+            "id": "t24",
+            "rank": "0|l5",
+            "createdAt": "2026-09-03T00:00:24Z"
+          },
+          {
+            "id": "t25",
+            "rank": "0|li",
+            "createdAt": "2026-09-03T00:00:25Z"
+          },
+          {
+            "id": "t26",
+            "rank": "0|m0",
+            "createdAt": "2026-09-03T00:00:26Z"
+          },
+          {
+            "id": "t27",
+            "rank": "0|n9",
+            "createdAt": "2026-09-03T00:00:27Z"
+          },
+          {
+            "id": "t28",
+            "rank": "0|qr",
+            "createdAt": "2026-09-03T00:00:28Z"
+          },
+          {
+            "id": "t29",
+            "rank": "0|s9",
+            "createdAt": "2026-09-03T00:00:29Z"
+          },
+          {
+            "id": "t30",
+            "rank": "0|si",
+            "createdAt": "2026-09-03T00:00:30Z"
+          },
+          {
+            "id": "t31",
+            "rank": "0|t0",
+            "createdAt": "2026-09-03T00:00:31Z"
+          },
+          {
+            "id": "t32",
+            "rank": "0|tm",
+            "createdAt": "2026-09-03T00:00:32Z"
+          },
+          {
+            "id": "t33",
+            "rank": "0|u9",
+            "createdAt": "2026-09-03T00:00:33Z"
+          },
+          {
+            "id": "t34",
+            "rank": "0|ur",
+            "createdAt": "2026-09-03T00:00:34Z"
+          },
+          {
+            "id": "t35",
+            "rank": "0|v9",
+            "createdAt": "2026-09-03T00:00:35Z"
+          }
+        ],
+        "before": "0|hz",
+        "after": "0|hz0000000",
+        "exclude": []
+      },
+      "expected": {
+        "kind": "closed",
+        "lo": "0|hz",
+        "hi": "0|kt"
+      }
+    },
+    {
+      "name": "incident: append after the global last",
+      "input": {
+        "sequence": [
+          {
+            "id": "t00",
+            "rank": "0|1jq",
+            "createdAt": "2026-09-03T00:00:00Z"
+          },
+          {
+            "id": "t01",
+            "rank": "0|1kx",
+            "createdAt": "2026-09-03T00:00:01Z"
+          },
+          {
+            "id": "t02",
+            "rank": "0|1m",
+            "createdAt": "2026-09-03T00:00:02Z"
+          },
+          {
+            "id": "t03",
+            "rank": "0|3f",
+            "createdAt": "2026-09-03T00:00:03Z"
+          },
+          {
+            "id": "t04",
+            "rank": "0|5qzi",
+            "createdAt": "2026-09-03T00:00:04Z"
+          },
+          {
+            "id": "t05",
+            "rank": "0|60",
+            "createdAt": "2026-09-03T00:00:05Z"
+          },
+          {
+            "id": "t06",
+            "rank": "0|70",
+            "createdAt": "2026-09-03T00:00:06Z"
+          },
+          {
+            "id": "t07",
+            "rank": "0|74",
+            "createdAt": "2026-09-03T00:00:07Z"
+          },
+          {
+            "id": "t08",
+            "rank": "0|76",
+            "createdAt": "2026-09-03T00:00:08Z"
+          },
+          {
+            "id": "t09",
+            "rank": "0|79",
+            "createdAt": "2026-09-03T00:00:09Z"
+          },
+          {
+            "id": "t10",
+            "rank": "0|8i",
+            "createdAt": "2026-09-03T00:00:10Z"
+          },
+          {
+            "id": "t11",
+            "rank": "0|90",
+            "createdAt": "2026-09-03T00:00:11Z"
+          },
+          {
+            "id": "t12",
+            "rank": "0|99",
+            "createdAt": "2026-09-03T00:00:12Z"
+          },
+          {
+            "id": "t13",
+            "rank": "0|9i",
+            "createdAt": "2026-09-03T00:00:13Z"
+          },
+          {
+            "id": "t14",
+            "rank": "0|ef",
+            "createdAt": "2026-09-03T00:00:14Z"
+          },
+          {
+            "id": "t15",
+            "rank": "0|hz",
+            "createdAt": "2026-09-03T00:00:15Z"
+          },
+          {
+            "id": "t16",
+            "rank": "0|hz0",
+            "createdAt": "2026-09-03T00:00:16Z"
+          },
+          {
+            "id": "t17",
+            "rank": "0|hz00",
+            "createdAt": "2026-09-03T00:00:17Z"
+          },
+          {
+            "id": "t18",
+            "rank": "0|hz0000",
+            "createdAt": "2026-09-03T00:00:18Z"
+          },
+          {
+            "id": "t19",
+            "rank": "0|hz00000",
+            "createdAt": "2026-09-03T00:00:19Z"
+          },
+          {
+            "id": "t20",
+            "rank": "0|hz000000",
+            "createdAt": "2026-09-03T00:00:20Z"
+          },
+          {
+            "id": "t21",
+            "rank": "0|hz0000000",
+            "createdAt": "2026-09-03T00:00:21Z"
+          },
+          {
+            "id": "t22",
+            "rank": "0|kt",
+            "createdAt": "2026-09-03T00:00:22Z"
+          },
+          {
+            "id": "t23",
+            "rank": "0|kz",
+            "createdAt": "2026-09-03T00:00:23Z"
+          },
+          {
+            "id": "t24",
+            "rank": "0|l5",
+            "createdAt": "2026-09-03T00:00:24Z"
+          },
+          {
+            "id": "t25",
+            "rank": "0|li",
+            "createdAt": "2026-09-03T00:00:25Z"
+          },
+          {
+            "id": "t26",
+            "rank": "0|m0",
+            "createdAt": "2026-09-03T00:00:26Z"
+          },
+          {
+            "id": "t27",
+            "rank": "0|n9",
+            "createdAt": "2026-09-03T00:00:27Z"
+          },
+          {
+            "id": "t28",
+            "rank": "0|qr",
+            "createdAt": "2026-09-03T00:00:28Z"
+          },
+          {
+            "id": "t29",
+            "rank": "0|s9",
+            "createdAt": "2026-09-03T00:00:29Z"
+          },
+          {
+            "id": "t30",
+            "rank": "0|si",
+            "createdAt": "2026-09-03T00:00:30Z"
+          },
+          {
+            "id": "t31",
+            "rank": "0|t0",
+            "createdAt": "2026-09-03T00:00:31Z"
+          },
+          {
+            "id": "t32",
+            "rank": "0|tm",
+            "createdAt": "2026-09-03T00:00:32Z"
+          },
+          {
+            "id": "t33",
+            "rank": "0|u9",
+            "createdAt": "2026-09-03T00:00:33Z"
+          },
+          {
+            "id": "t34",
+            "rank": "0|ur",
+            "createdAt": "2026-09-03T00:00:34Z"
+          },
+          {
+            "id": "t35",
+            "rank": "0|v9",
+            "createdAt": "2026-09-03T00:00:35Z"
+          }
+        ],
+        "before": null,
+        "after": null,
+        "exclude": []
+      },
+      "expected": {
+        "kind": "tail",
+        "lo": "0|v9",
+        "hi": null
+      }
+    }
+  ]
+}

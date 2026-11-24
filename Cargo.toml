@@ -1,0 +1,70 @@
+[package]
+name = "irkless"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Keyboard-first GTD task manager for the terminal"
+repository = "https://github.com/horizonware/irkless-cli"
+homepage = "https://www.irkless.com/family/cli/"
+documentation = "https://github.com/horizonware/irkless-cli#readme"
+readme = "README.md"
+rust-version = "1.91"
+keywords = ["gtd", "todo", "tasks", "tui", "productivity"]
+categories = ["command-line-utilities"]
+# Allowlist, so agent config, internal docs and README media never ship.
+include = [
+    "/src/**",
+    "/tests/**",
+    "/mock_data.json",
+    "/LICENSE",
+    "/NOTICE",
+    "/README.md",
+    "/Cargo.toml",
+    "/Cargo.lock",
+]
+
+[dependencies]
+anyhow = "1.0.100"
+chrono = "0.4"
+clap = { version = "4.5.53", features = ["derive", "env"] }
+dirs = "6.0.0"
+env_logger = "0.11.8"
+# Natural-language date fallback behind `core::nl_date` (date literals,
+# "N units ago", …). Our own vocabulary is resolved first — see that module.
+interim = { version = "0.2", features = ["chrono_0_4"] }
+image = { version = "0.24", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "bmp",
+    "webp",
+] }
+log = "0.4.28"
+ratatui = { version = "0.30.0", features = ["widget-calendar"] }
+edtui = { version = "0.11", default-features = false, features = ["mouse-support"] }
+# Only feeds ratatui's calendar widget (task-form date picker); chrono is
+# the date type everywhere else.
+time = "0.3"
+reqwest = { version = "0.12.24", features = ["json", "multipart"] }
+rpassword = "7.4.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+emojis = "0.8"
+
+tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros", "sync", "time"] }
+uuid = { version = "1.0", features = ["v4"] }
+unicode-width = "0.2.2"
+unicode-segmentation = "1.12.0"
+async-trait = "0.1.89"
+num-bigint = "0.4.6"
+
+[dev-dependencies]
+# SHA-256 pin of the vendored rank conformance fixtures (core::rank::conformance).
+sha2 = "0.10"
+tempfile = "3.26.0"
+insta = "1"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

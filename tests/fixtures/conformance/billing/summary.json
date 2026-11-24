@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "description": "GET /api/users/me/billing — the entitlement contract native clients read (openspec add-entitlement-billing-contract). Each case names a server-side account state; `payload` is the subset of the response every client relies on (ids and dates vary and are left out). The server is the reference: tests/Integration/Api/BillingEntitlementApiTest.php builds each state and asserts the live response contains `payload`. Change the server and this file together, then re-pin SHA256SUMS in the app and in every client that vendors it.",
+  "cases": [
+    {
+      "name": "lapsed",
+      "state": "trial-type customer whose local trial ended yesterday, no other subscription",
+      "payload": {
+        "entitlement": "none",
+        "provider": null,
+        "canCancel": false,
+        "canChangePlan": false,
+        "canOpenPortal": false,
+        "userType": "trial",
+        "hasActiveSubscription": false,
+        "isTrialing": false
+      }
+    },
+    {
+      "name": "localTrial",
+      "state": "trial-type customer on a running 30-day local (cardless) trial",
+      "payload": {
+        "entitlement": "trial",
+        "provider": null,
+        "canCancel": true,
+        "canChangePlan": true,
+        "canOpenPortal": false,
+        "userType": "trial",
+        "hasActiveSubscription": true,
+        "isTrialing": true
+      }
+    },
+    {
+      "name": "paddle",
+      "state": "active Paddle subscription with a Paddle customer id",
+      "payload": {
+        "entitlement": "active",
+        "provider": "paddle",
+        "canCancel": true,
+        "canChangePlan": true,
+        "canOpenPortal": true,
+        "userType": "trial",
+        "hasActiveSubscription": true,
+        "isTrialing": false
+      }
+    },
+    {
+      "name": "apple",
+      "state": "active App Store subscription",
+      "payload": {
+        "entitlement": "active",
+        "provider": "apple",
+        "canCancel": false,
+        "canChangePlan": false,
+        "canOpenPortal": false,
+        "userType": "trial",
+        "hasActiveSubscription": true,
+        "isTrialing": false
+      }
+    },
+    {
+      "name": "complimentary",
+      "state": "admin-granted complimentary subscription",
+      "payload": {
+        "entitlement": "active",
+        "provider": null,
+        "canCancel": false,
+        "canChangePlan": false,
+        "canOpenPortal": false,
+        "userType": "trial",
+        "hasActiveSubscription": true,
+        "isTrialing": false
+      }
+    }
+  ]
+}

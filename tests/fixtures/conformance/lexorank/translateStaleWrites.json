@@ -1,0 +1,366 @@
+{
+  "op": "translateStaleWrites",
+  "version": 1,
+  "cases": [
+    {
+      "name": "consecutive creates between two rows keep their order",
+      "input": {
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ],
+        "writes": [
+          {
+            "rank": "0|p",
+            "rowId": "x1",
+            "parentId": null
+          },
+          {
+            "rank": "0|p000i",
+            "rowId": "x2",
+            "parentId": null
+          },
+          {
+            "rank": "0|p001i",
+            "rowId": "x3",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "ranks": [
+          "1|hz0i",
+          "1|hz0r",
+          "1|hz0vi"
+        ]
+      }
+    },
+    {
+      "name": "consecutive creates after every row keep their order",
+      "input": {
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ],
+        "writes": [
+          {
+            "rank": "0|z",
+            "rowId": "x1",
+            "parentId": null
+          },
+          {
+            "rank": "0|z000i",
+            "rowId": "x2",
+            "parentId": null
+          },
+          {
+            "rank": "0|z001i",
+            "rowId": "x3",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "ranks": [
+          "1|hz10i",
+          "1|hz11",
+          "1|hz11i"
+        ]
+      }
+    },
+    {
+      "name": "consecutive creates before every row keep their order",
+      "input": {
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ],
+        "writes": [
+          {
+            "rank": "0|1",
+            "rowId": "x1",
+            "parentId": null
+          },
+          {
+            "rank": "0|1000i",
+            "rowId": "x2",
+            "parentId": null
+          },
+          {
+            "rank": "0|1001i",
+            "rowId": "x3",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "ranks": [
+          "1|hyyzi",
+          "1|hyyzr",
+          "1|hyyzvi"
+        ]
+      }
+    },
+    {
+      "name": "creates from an empty client set keep their order",
+      "input": {
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ],
+        "writes": [
+          {
+            "rank": "0|hz",
+            "rowId": "x1",
+            "parentId": null
+          },
+          {
+            "rank": "0|hz000i",
+            "rowId": "x2",
+            "parentId": null
+          },
+          {
+            "rank": "0|hz001i",
+            "rowId": "x3",
+            "parentId": null
+          },
+          {
+            "rank": "0|hz002i",
+            "rowId": "x4",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "ranks": [
+          "1|hyzi",
+          "1|hyzr",
+          "1|hyzvi",
+          "1|hyzxr"
+        ]
+      }
+    },
+    {
+      "name": "two rows reordered offline keep their order",
+      "input": {
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ],
+        "writes": [
+          {
+            "rank": "0|u",
+            "rowId": "r0",
+            "parentId": null
+          },
+          {
+            "rank": "0|u000i",
+            "rowId": "r1",
+            "parentId": null
+          }
+        ]
+      },
+      "expected": {
+        "ranks": [
+          "1|hz10i",
+          "1|hz11"
+        ]
+      }
+    },
+    {
+      "name": "subtasks created under a translated parent keep their order",
+      "input": {
+        "remap": [
+          {
+            "id": "r0",
+            "oldRank": "0|a",
+            "newRank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "oldRank": "0|m",
+            "newRank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "oldRank": "0|t",
+            "newRank": "1|hz1"
+          }
+        ],
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "1|hyz"
+          },
+          {
+            "id": "r1",
+            "rank": "1|hz"
+          },
+          {
+            "id": "r2",
+            "rank": "1|hz1"
+          }
+        ],
+        "writes": [
+          {
+            "rank": "0|z",
+            "rowId": "P",
+            "parentId": null
+          },
+          {
+            "rank": "0|z000i",
+            "rowId": "C1",
+            "parentId": "P"
+          },
+          {
+            "rank": "0|z001i",
+            "rowId": "C2",
+            "parentId": "P"
+          }
+        ]
+      },
+      "expected": {
+        "ranks": [
+          "1|hz10i",
+          "1|hz11",
+          "1|hz11i"
+        ]
+      }
+    }
+  ]
+}

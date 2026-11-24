@@ -1,0 +1,467 @@
+//! Configuration and workspace persistence.
+//!
+//! Two files stored alongside entity data in the profile's `data/{env}/`:
+//! - `config.json`    — user preferences (theme, startup view), saved on explicit change
+//! - `workspace.json` — transient UI state (collapsed areas, filters), saved automatically
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+use crate::core::view_prefs::{self, LogbookDateFilter, SidebarView, TaskFilter, ViewBeforeTrash};
+use crate::fs_security::{ensure_private_dir, write_private_file};
+
+// ---------------------------------------------------------------------------
+// Config — saved on explicit user action (e.g. theme change)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AppConfig {
+    #[serde(default = "default_theme_id")]
+    pub theme_id: String,
+    #[serde(default = "default_startup_view")]
+    pub startup_view: String,
+    /// Set to true after the welcome / first-run overlay has been dismissed.
+    /// Absent in old config files → user sees the overlay once on next launch.
+    #[serde(default)]
+    pub first_run_completed: bool,
+    /// Max undo/redo steps kept per view. Clamped to `[1, 20]` when applied.
+    #[serde(default = "default_undo_max_steps")]
+    pub undo_max_steps: usize,
+    /// Days a trashed task/project stays visible before the CLI conceals it.
+    /// Overridden by the server's `X-Irkless-Trash-Retention-Days` header
+    /// when present; otherwise this value, otherwise 30.
+    #[serde(default = "default_trash_retention_days")]
+    pub trash_retention_days: u32,
+}
+
+fn default_theme_id() -> String {
+    crate::theme::DEFAULT_THEME_ID.to_string()
+}
+fn default_startup_view() -> String {
+    "inbox".to_string()
+}
+const fn default_undo_max_steps() -> usize {
+    crate::undo::DEFAULT_MAX_STEPS
+}
+const fn default_trash_retention_days() -> u32 {
+    crate::query::trash::DEFAULT_RETENTION_DAYS
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme_id: default_theme_id(),
+            startup_view: default_startup_view(),
+            first_run_completed: false,
+            undo_max_steps: default_undo_max_steps(),
+            trash_retention_days: default_trash_retention_days(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workspace — saved automatically on state changes, restored on startup
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct WorkspaceState {
+    #[serde(default)]
+    pub collapsed_areas: Vec<String>,
+    #[serde(default = "default_task_filter")]
+    pub task_filter: TaskFilter,
+    #[serde(default = "default_sidebar_view")]
+    pub sidebar_view: SidebarView,
+    #[serde(default)]
+    pub selected_column: u8,
+    #[serde(default = "default_logbook_filter")]
+    pub logbook_filter: LogbookDateFilter,
+    /// Sidebar column width as a percentage of the terminal width.
+    /// Sanitized by `ColumnLayout::sanitize` at load.
+    #[serde(default = "default_sidebar_pct")]
+    pub sidebar_pct: u8,
+    /// Info-pane column width as a percentage of the terminal width.
+    /// Sanitized by `ColumnLayout::sanitize` at load.
+    #[serde(default = "default_info_pct")]
+    pub info_pct: u8,
+    /// The view Trash was entered from, for its Back row / `Esc`.
+    #[serde(default)]
+    pub view_before_trash: Option<ViewBeforeTrash>,
+    /// GTD status grouping (`v`): one remembered switch shared by the
+    /// project, area, review and collection views. Off by default.
+    #[serde(default)]
+    pub gtd_status_grouped: bool,
+    /// Area focus (`cli-area-focus`): the area the whole UI is narrowed to.
+    /// Per device and profile; never synced.
+    #[serde(default)]
+    pub focus_area_id: Option<String>,
+    /// The folder the attach picker last uploaded from (`~/…` under home).
+    /// Per device and profile; never synced.
+    #[serde(default)]
+    pub attach_last_dir: Option<String>,
+}
+
+const fn default_task_filter() -> TaskFilter {
+    TaskFilter::All
+}
+const fn default_sidebar_view() -> SidebarView {
+    SidebarView::Lists
+}
+const fn default_logbook_filter() -> LogbookDateFilter {
+    LogbookDateFilter::All
+}
+const fn default_sidebar_pct() -> u8 {
+    view_prefs::DEFAULT_SIDEBAR_PCT
+}
+const fn default_info_pct() -> u8 {
+    view_prefs::DEFAULT_INFO_PCT
+}
+
+impl Default for WorkspaceState {
+    fn default() -> Self {
+        Self {
+            collapsed_areas: Vec::new(),
+            task_filter: default_task_filter(),
+            sidebar_view: default_sidebar_view(),
+            selected_column: 0,
+            logbook_filter: default_logbook_filter(),
+            sidebar_pct: default_sidebar_pct(),
+            info_pct: default_info_pct(),
+            view_before_trash: None,
+            gtd_status_grouped: false,
+            focus_area_id: None,
+            attach_last_dir: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File I/O
+// ---------------------------------------------------------------------------
+
+const CONFIG_FILE: &str = "config.json";
+const WORKSPACE_FILE: &str = "workspace.json";
+
+pub(crate) fn load_config(data_dir: &Path) -> AppConfig {
+    let path = data_dir.join(CONFIG_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(contents) => serde_json::from_str(&contents).unwrap_or_else(|e| {
+            log::warn!("Failed to parse config {}: {e}", path.display());
+            AppConfig::default()
+        }),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("Failed to read config {}: {e}", path.display());
+            }
+            AppConfig::default()
+        }
+    }
+}
+
+pub(crate) fn save_config(data_dir: &Path, config: &AppConfig) {
+    let path = data_dir.join(CONFIG_FILE);
+    match serde_json::to_string_pretty(config) {
+        Ok(json) => {
+            if let Err(e) =
+                ensure_private_dir(data_dir).and_then(|()| write_private_file(&path, json))
+            {
+                log::warn!("Failed to write config {}: {e}", path.display());
+            }
+        }
+        Err(e) => log::warn!("Failed to serialize config {}: {e}", path.display()),
+    }
+}
+
+pub(crate) fn load_workspace(data_dir: &Path) -> WorkspaceState {
+    let path = data_dir.join(WORKSPACE_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(contents) => serde_json::from_str(&contents).unwrap_or_else(|e| {
+            log::warn!("Failed to parse workspace state {}: {e}", path.display());
+            WorkspaceState::default()
+        }),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("Failed to read workspace state {}: {e}", path.display());
+            }
+            WorkspaceState::default()
+        }
+    }
+}
+
+pub(crate) fn save_workspace(data_dir: &Path, state: &WorkspaceState) {
+    let path = data_dir.join(WORKSPACE_FILE);
+    match serde_json::to_string_pretty(state) {
+        Ok(json) => {
+            if let Err(e) =
+                ensure_private_dir(data_dir).and_then(|()| write_private_file(&path, json))
+            {
+                log::warn!("Failed to write workspace state {}: {e}", path.display());
+            }
+        }
+        Err(e) => log::warn!(
+            "Failed to serialize workspace state {}: {e}",
+            path.display()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    // ── AppConfig ────────────────────────────────────────────────────────
+
+    #[test]
+    fn app_config_default_uses_default_theme() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.theme_id, crate::theme::DEFAULT_THEME_ID);
+        assert_eq!(cfg.startup_view, "inbox");
+    }
+
+    #[test]
+    fn load_config_returns_default_when_file_absent() {
+        let dir = TempDir::new().unwrap();
+        let cfg = load_config(dir.path());
+        assert_eq!(cfg.theme_id, AppConfig::default().theme_id);
+    }
+
+    #[test]
+    fn load_config_returns_default_when_file_corrupt() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), "not json").unwrap();
+        let cfg = load_config(dir.path());
+        assert_eq!(cfg.startup_view, "inbox");
+    }
+
+    #[test]
+    fn save_then_load_config_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        let cfg = AppConfig {
+            theme_id: "kanagawa-wave".into(),
+            startup_view: "today".into(),
+            first_run_completed: true,
+            undo_max_steps: 10,
+            trash_retention_days: 30,
+        };
+        save_config(dir.path(), &cfg);
+        let loaded = load_config(dir.path());
+        assert_eq!(loaded.theme_id, "kanagawa-wave");
+        assert_eq!(loaded.startup_view, "today");
+        assert!(loaded.first_run_completed);
+    }
+
+    #[test]
+    fn first_run_completed_defaults_to_false() {
+        assert!(!AppConfig::default().first_run_completed);
+    }
+
+    #[test]
+    fn legacy_config_without_first_run_field_loads_as_first_run() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            r#"{"theme_id":"catppuccin-mocha","startup_view":"inbox"}"#,
+        )
+        .unwrap();
+        let cfg = load_config(dir.path());
+        assert!(
+            !cfg.first_run_completed,
+            "missing field should fall back to false so user sees welcome"
+        );
+    }
+
+    #[test]
+    fn undo_max_steps_defaults_when_absent() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), r#"{"theme_id":"x"}"#).unwrap();
+        let cfg = load_config(dir.path());
+        assert_eq!(cfg.undo_max_steps, crate::undo::DEFAULT_MAX_STEPS);
+    }
+
+    #[test]
+    fn undo_max_steps_roundtrips() {
+        let dir = TempDir::new().unwrap();
+        let cfg = AppConfig {
+            undo_max_steps: 15,
+            trash_retention_days: 30,
+            ..Default::default()
+        };
+        save_config(dir.path(), &cfg);
+        assert_eq!(load_config(dir.path()).undo_max_steps, 15);
+    }
+
+    #[test]
+    fn trash_retention_days_defaults_to_30_and_roundtrips() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), r#"{"theme_id":"x"}"#).unwrap();
+        assert_eq!(load_config(dir.path()).trash_retention_days, 30);
+
+        let cfg = AppConfig {
+            trash_retention_days: 14,
+            ..Default::default()
+        };
+        save_config(dir.path(), &cfg);
+        assert_eq!(load_config(dir.path()).trash_retention_days, 14);
+    }
+
+    #[test]
+    fn load_config_supplies_defaults_for_missing_fields() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), r#"{"theme_id":"only-this"}"#).unwrap();
+        let cfg = load_config(dir.path());
+        assert_eq!(cfg.theme_id, "only-this");
+        assert_eq!(cfg.startup_view, "inbox"); // fell back
+    }
+
+    // ── WorkspaceState ───────────────────────────────────────────────────
+
+    #[test]
+    fn workspace_state_defaults() {
+        let ws = WorkspaceState::default();
+        assert!(ws.collapsed_areas.is_empty());
+        assert_eq!(ws.task_filter, TaskFilter::All);
+        assert_eq!(ws.sidebar_view, SidebarView::Lists);
+        assert_eq!(ws.selected_column, 0);
+        assert_eq!(ws.logbook_filter, LogbookDateFilter::All);
+    }
+
+    #[test]
+    fn load_workspace_returns_default_when_file_absent() {
+        let dir = TempDir::new().unwrap();
+        let ws = load_workspace(dir.path());
+        assert_eq!(ws.task_filter, TaskFilter::All);
+    }
+
+    #[test]
+    fn load_workspace_returns_default_when_file_corrupt() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(WORKSPACE_FILE), "{").unwrap();
+        let ws = load_workspace(dir.path());
+        assert_eq!(ws.sidebar_view, SidebarView::Lists);
+    }
+
+    #[test]
+    fn workspace_without_focus_field_loads_unfocused() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("workspace.json"),
+            r#"{"collapsed_areas": []}"#,
+        )
+        .unwrap();
+        assert!(load_workspace(dir.path()).focus_area_id.is_none());
+        assert!(load_workspace(dir.path()).attach_last_dir.is_none());
+    }
+
+    #[test]
+    fn save_then_load_workspace_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        let ws = WorkspaceState {
+            collapsed_areas: vec!["area-1".into(), "area-2".into()],
+            task_filter: TaskFilter::Available,
+            sidebar_view: SidebarView::Forecast,
+            selected_column: 1,
+            logbook_filter: LogbookDateFilter::ThisWeek,
+            sidebar_pct: 25,
+            info_pct: 30,
+            view_before_trash: Some(ViewBeforeTrash {
+                view: SidebarView::Lists,
+                item: Some("project:p1".into()),
+            }),
+            gtd_status_grouped: true,
+            focus_area_id: Some("area-2".into()),
+            attach_last_dir: Some("~/receipts/".into()),
+        };
+        save_workspace(dir.path(), &ws);
+        let loaded = load_workspace(dir.path());
+        assert_eq!(loaded.collapsed_areas, vec!["area-1", "area-2"]);
+        assert_eq!(loaded.focus_area_id.as_deref(), Some("area-2"));
+        assert_eq!(loaded.attach_last_dir.as_deref(), Some("~/receipts/"));
+        assert_eq!(loaded.task_filter, TaskFilter::Available);
+        assert_eq!(loaded.sidebar_view, SidebarView::Forecast);
+        assert_eq!(loaded.selected_column, 1);
+        assert_eq!(loaded.logbook_filter, LogbookDateFilter::ThisWeek);
+        assert_eq!(loaded.sidebar_pct, 25);
+        assert_eq!(loaded.info_pct, 30);
+        assert_eq!(loaded.view_before_trash, ws.view_before_trash);
+        assert!(
+            loaded.gtd_status_grouped,
+            "the grouping switch is remembered"
+        );
+        let old: WorkspaceState = serde_json::from_str(r#"{"sidebar_view":"lists"}"#).unwrap();
+        assert!(!old.gtd_status_grouped, "absent = off");
+    }
+
+    #[test]
+    fn workspace_pct_defaults_when_absent() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(WORKSPACE_FILE), r"{}").unwrap();
+        let ws = load_workspace(dir.path());
+        assert_eq!(ws.sidebar_pct, view_prefs::DEFAULT_SIDEBAR_PCT);
+        assert_eq!(ws.info_pct, view_prefs::DEFAULT_INFO_PCT);
+    }
+
+    #[test]
+    fn load_workspace_supplies_defaults_for_missing_fields() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join(WORKSPACE_FILE),
+            r#"{"collapsed_areas": ["x"]}"#,
+        )
+        .unwrap();
+        let ws = load_workspace(dir.path());
+        assert_eq!(ws.collapsed_areas, vec!["x"]);
+        assert_eq!(ws.task_filter, TaskFilter::All);
+        assert_eq!(ws.sidebar_view, SidebarView::Lists);
+        assert_eq!(ws.logbook_filter, LogbookDateFilter::All);
+    }
+
+    #[test]
+    fn load_workspace_accepts_legacy_string_values() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join(WORKSPACE_FILE),
+            r#"{
+                "collapsed_areas": ["legacy"],
+                "task_filter": "other_people",
+                "sidebar_view": "logbook",
+                "selected_column": 2,
+                "logbook_filter": "last_year"
+            }"#,
+        )
+        .unwrap();
+        let ws = load_workspace(dir.path());
+        assert_eq!(ws.collapsed_areas, vec!["legacy"]);
+        assert_eq!(ws.task_filter, TaskFilter::OtherPeople);
+        assert_eq!(ws.sidebar_view, SidebarView::Logbook);
+        assert_eq!(ws.selected_column, 2);
+        assert_eq!(ws.logbook_filter, LogbookDateFilter::LastYear);
+    }
+
+    #[test]
+    fn save_overwrites_existing_file() {
+        let dir = TempDir::new().unwrap();
+        save_config(
+            dir.path(),
+            &AppConfig {
+                theme_id: "first".into(),
+                startup_view: "a".into(),
+                first_run_completed: false,
+                undo_max_steps: 10,
+                trash_retention_days: 30,
+            },
+        );
+        save_config(
+            dir.path(),
+            &AppConfig {
+                theme_id: "second".into(),
+                startup_view: "b".into(),
+                first_run_completed: true,
+                undo_max_steps: 10,
+                trash_retention_days: 30,
+            },
+        );
+        let cfg = load_config(dir.path());
+        assert_eq!(cfg.theme_id, "second");
+        assert!(cfg.first_run_completed);
+    }
+}

@@ -1,0 +1,756 @@
+{
+  "op": "preOrderGap",
+  "version": 1,
+  "cases": [
+    {
+      "name": "nest append after the last subtask",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "nestAppend",
+          "parentId": "P"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|mr",
+          "hi": "0|t"
+        },
+        "rank": "0|pvi"
+      }
+    },
+    {
+      "name": "first subtask of a childless parent",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "nestAppend",
+          "parentId": "Q"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|t",
+          "hi": "0|w"
+        },
+        "rank": "0|ui"
+      }
+    },
+    {
+      "name": "first subtask of the global last row",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "nestAppend",
+          "parentId": "Z"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "tail",
+          "lo": "0|w",
+          "hi": null
+        },
+        "rank": "0|w000i"
+      }
+    },
+    {
+      "name": "nest at the start of the block",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "nestAt",
+          "parentId": "P",
+          "beforeId": null,
+          "afterId": "C1"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|m",
+          "hi": "0|mi"
+        },
+        "rank": "0|m9"
+      }
+    },
+    {
+      "name": "nest between siblings",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "nestAt",
+          "parentId": "P",
+          "beforeId": "C1",
+          "afterId": "C2"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|mi",
+          "hi": "0|mr"
+        },
+        "rank": "0|mmi"
+      }
+    },
+    {
+      "name": "nest at the end of the block",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "nestAt",
+          "parentId": "P",
+          "beforeId": "C2",
+          "afterId": null
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|mr",
+          "hi": "0|t"
+        },
+        "rank": "0|pvi"
+      }
+    },
+    {
+      "name": "reorder a subtask to the start of its block",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "nestAt",
+          "parentId": "P",
+          "beforeId": null,
+          "afterId": "C1"
+        },
+        "exclude": [
+          "C2"
+        ]
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|m",
+          "hi": "0|mi"
+        },
+        "rank": "0|m9"
+      }
+    },
+    {
+      "name": "root insert after an expanded parent",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "P",
+          "afterId": "Q"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|mr",
+          "hi": "0|t"
+        },
+        "rank": "0|pvi"
+      }
+    },
+    {
+      "name": "root insert anchored on the last subtask (after block)",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "C2",
+          "afterId": "Q"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|mr",
+          "hi": "0|t"
+        },
+        "rank": "0|pvi"
+      }
+    },
+    {
+      "name": "root insert before a parent",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "R",
+          "afterId": "P"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|h",
+          "hi": "0|m"
+        },
+        "rank": "0|ji"
+      }
+    },
+    {
+      "name": "detach a subtask before its parent",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "R",
+          "afterId": "P"
+        },
+        "exclude": [
+          "C1"
+        ]
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|h",
+          "hi": "0|m"
+        },
+        "rank": "0|ji"
+      }
+    },
+    {
+      "name": "detach the last subtask to directly after the block",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "P",
+          "afterId": "Q"
+        },
+        "exclude": [
+          "C2"
+        ]
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|mi",
+          "hi": "0|t"
+        },
+        "rank": "0|pr"
+      }
+    },
+    {
+      "name": "detach the only subtask past the end of the list",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          }
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "Q",
+          "afterId": null
+        },
+        "exclude": [
+          "C1"
+        ]
+      },
+      "expected": {
+        "gap": {
+          "kind": "tail",
+          "lo": "0|t",
+          "hi": null
+        },
+        "rank": "0|t000i"
+      }
+    },
+    {
+      "name": "displaced subtask does not extend the block",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          },
+          {
+            "id": "C3",
+            "rank": "0|y",
+            "parentId": "P"
+          }
+        ],
+        "slot": {
+          "type": "nestAppend",
+          "parentId": "P"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|mr",
+          "hi": "0|t"
+        },
+        "rank": "0|pvi"
+      }
+    },
+    {
+      "name": "root slot before a subtask stands for its parent",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "root",
+          "beforeId": "R",
+          "afterId": "C1"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "gap": {
+          "kind": "closed",
+          "lo": "0|h",
+          "hi": "0|m"
+        },
+        "rank": "0|ji"
+      }
+    },
+    {
+      "name": "unknown anchor is refused",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "slot": {
+          "type": "nestAppend",
+          "parentId": "X"
+        },
+        "exclude": []
+      },
+      "expected": {
+        "error": "unknownRow"
+      }
+    }
+  ]
+}

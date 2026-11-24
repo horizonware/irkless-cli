@@ -1,0 +1,573 @@
+//! Background sync service for bidirectional API synchronization.
+//!
+//! Polls `HEAD /api/sync/status` (ETag-based) for server changes,
+//! fetches deltas, and pushes locally modified entities to the API.
+//!
+//! Rank contract (change `update-cli-rank-contract`): a pushed task, project
+//! or area is replaced by the server's returned copy (the server may have
+//! repaired its rank), and a new `X-Irkless-Rank-Epoch` on the status poll
+//! triggers a resync — freeze rank generation, push everything, load a full
+//! snapshot (rows with unpushed changes kept), remember the epoch.
+//!
+//! A new `X-Irkless-Data-Generation` (Parity hazard 9: the server removed rows
+//! a delta can't express, e.g. the tutorial dataset) takes the same resync, so
+//! the removed rows leave the store instead of lingering until restart.
+//!
+//! Account standing (`billing-entitlement-guide`, see `account`): a 402 from
+//! the write gate stops the push for good — read-only keeps pulling, locked
+//! stops syncing — until the billing summary reports the account full again.
+
+use anyhow::Result;
+use log::{debug, error, info, warn};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tokio::sync::mpsc;
+
+mod account;
+pub(crate) mod payload;
+mod push;
+mod recovery;
+mod validation;
+
+use crate::api::wire::SyncData;
+use crate::api::{Client, SyncStatusProbe};
+use crate::core::account::AccountStanding;
+use crate::core::entity::EntityKind;
+use crate::core::rank::epoch::{RankGate, parse_rank_epoch, rank_bucket_of};
+use crate::core::sync_metadata::PersistentSyncState;
+use crate::core::workspace::WorkspaceData;
+use crate::store::Store;
+use payload::UpsertPayload;
+
+/// Interval between sync cycles in seconds.
+const SYNC_INTERVAL_SECS: u64 = 30;
+
+/// Messages from the sync task to the TUI.
+#[derive(Debug)]
+pub(crate) enum SyncEvent {
+    /// Server data was merged — TUI should reload from store.
+    ServerDataUpdated,
+    /// Sync push completed — counts of synced entities.
+    PushComplete { synced: usize, failed: usize },
+    /// The server refused a tag write (400 / 422): the local change was
+    /// dropped and the server's tags restored. Carries the server's message.
+    TagRejected(String),
+    /// The account's standing changed (a 402, or the billing summary).
+    AccountStanding(AccountStanding),
+}
+
+/// Tell the TUI to reload from the store after a merge. A closed channel
+/// means the TUI is shutting down; log it and carry on.
+async fn notify_reload(event_tx: &mpsc::Sender<SyncEvent>) {
+    if let Err(e) = event_tx.send(SyncEvent::ServerDataUpdated).await {
+        error!("[sync] Failed to send ServerDataUpdated: {e}");
+    }
+}
+
+/// Messages from the TUI to the sync task.
+#[derive(Debug)]
+pub(crate) enum SyncCommand {
+    /// An entity was modified locally — trigger a push on next cycle.
+    EntityChanged,
+    /// Shutdown the sync loop.
+    Shutdown,
+}
+
+#[async_trait::async_trait]
+pub(crate) trait RemoteSyncApi: Send + Sync {
+    async fn check_sync_status(&self) -> Result<SyncStatusProbe>;
+    async fn fetch_changes_since(&self, since: &str) -> Result<SyncData>;
+    /// `GET /sync/full` — the whole workspace (rank epoch resync).
+    async fn fetch_full_snapshot(&self) -> Result<SyncData>;
+    /// `GET /users/me/billing` → the account's standing (`None`: unknown).
+    async fn fetch_account_standing(&self) -> Result<Option<AccountStanding>>;
+    async fn delete_entity(&self, kind: EntityKind, id: &str) -> Result<()>;
+    /// `PUT` upsert; returns the server's stored entity when it sent one.
+    async fn upsert_entity(
+        &self,
+        kind: EntityKind,
+        id: &str,
+        data: UpsertPayload,
+    ) -> Result<Option<serde_json::Value>>;
+}
+
+#[async_trait::async_trait]
+impl RemoteSyncApi for Client {
+    async fn check_sync_status(&self) -> Result<SyncStatusProbe> {
+        Self::check_sync_status(self).await
+    }
+
+    async fn fetch_changes_since(&self, since: &str) -> Result<SyncData> {
+        Self::fetch_changes_since(self, since).await
+    }
+
+    async fn fetch_full_snapshot(&self) -> Result<SyncData> {
+        Self::fetch_sync_data(self).await
+    }
+
+    async fn fetch_account_standing(&self) -> Result<Option<AccountStanding>> {
+        Self::fetch_account_standing(self).await
+    }
+
+    async fn delete_entity(&self, kind: EntityKind, id: &str) -> Result<()> {
+        Self::delete_entity(self, kind, id).await
+    }
+
+    async fn upsert_entity(
+        &self,
+        kind: EntityKind,
+        id: &str,
+        data: UpsertPayload,
+    ) -> Result<Option<serde_json::Value>> {
+        Self::upsert_entity::<serde_json::Value, _>(self, kind, id, data)
+            .await
+            .map(Some)
+    }
+}
+
+/// Background sync service that runs as a tokio task.
+pub(crate) struct SyncService {
+    store: Arc<Mutex<Store>>,
+    remote: Arc<dyn RemoteSyncApi>,
+    last_etag: Option<String>,
+    last_sync_time: Option<String>,
+    /// Trash retention window last advertised by the server, if ever.
+    trash_retention_days: Option<u32>,
+    /// The rank epoch the local data was last synchronised with.
+    rank_epoch: Option<char>,
+    /// A newer epoch seen on the status poll, awaiting a resync.
+    pending_epoch: Option<char>,
+    /// The data generation the local data was last synchronised with.
+    data_generation: Option<u64>,
+    /// A new data generation seen on the status poll, awaiting a resync.
+    pending_generation: Option<u64>,
+    /// Shared with the TUI: held while a rank epoch resync runs.
+    rank_gate: RankGate,
+    /// The plans capability gate (`cli-plans` D1): the last pull carried a
+    /// `plans` key. Off → plans are neither merged nor pushed.
+    plans_enabled: bool,
+    /// Server messages for refused tag writes, awaiting the TUI.
+    tag_refusals: std::sync::Mutex<Vec<String>>,
+    /// What the account may do; anything but full stops the push.
+    account: AccountStanding,
+    /// A 402 the last push pass hit (`push_changes` takes `&self`), awaiting
+    /// `sync_cycle`.
+    account_refusal: std::sync::Mutex<Option<AccountStanding>>,
+}
+
+impl SyncService {
+    pub(crate) fn new(store: Arc<Mutex<Store>>, remote: Arc<dyn RemoteSyncApi>) -> Self {
+        Self {
+            store,
+            remote,
+            last_etag: None,
+            last_sync_time: None,
+            trash_retention_days: None,
+            rank_epoch: None,
+            pending_epoch: None,
+            data_generation: None,
+            pending_generation: None,
+            rank_gate: RankGate::new(),
+            plans_enabled: false,
+            tag_refusals: std::sync::Mutex::new(Vec::new()),
+            account: AccountStanding::Full,
+            account_refusal: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Start from the standing launch read (billing summary / startup 402).
+    #[must_use]
+    pub(crate) fn with_account(mut self, standing: AccountStanding) -> Self {
+        self.account = standing;
+        self
+    }
+
+    /// Share the TUI's rank gate so a resync freezes its rank generation.
+    #[must_use]
+    pub(crate) fn with_rank_gate(mut self, gate: RankGate) -> Self {
+        self.rank_gate = gate;
+        self
+    }
+
+    /// Load persistent sync state from disk.
+    pub(crate) async fn load_state(&mut self) -> Result<()> {
+        let store = self.store.lock().await;
+        let state = store.load_sync_state()?;
+        self.last_etag = state.last_etag;
+        self.last_sync_time = state.last_sync_time;
+        self.trash_retention_days = state.trash_retention_days;
+        self.rank_epoch = state.rank_epoch.as_deref().and_then(parse_rank_epoch);
+        self.plans_enabled = state.plans_enabled;
+        self.data_generation = state.data_generation;
+        Ok(())
+    }
+
+    /// Save persistent sync state to disk.
+    async fn save_state(&self) -> Result<()> {
+        let store = self.store.lock().await;
+        store.save_sync_state(&PersistentSyncState {
+            last_etag: self.last_etag.clone(),
+            last_sync_time: self.last_sync_time.clone(),
+            last_full_fetch: None,
+            trash_retention_days: self.trash_retention_days,
+            rank_epoch: self.rank_epoch.map(String::from),
+            plans_enabled: self.plans_enabled,
+            data_generation: self.data_generation,
+        })
+    }
+
+    /// Record the data generation a status poll reported: the first one is
+    /// adopted (nothing to compare, no resync); a different one marks a
+    /// resync as pending.
+    async fn observe_data_generation(&mut self, reported: Option<u64>) -> Result<()> {
+        let Some(reported) = reported else {
+            return Ok(());
+        };
+        match self.data_generation {
+            None => {
+                info!("[sync] Data generation {reported}");
+                self.data_generation = Some(reported);
+                self.save_state().await?;
+            }
+            Some(known) if known != reported => {
+                info!("[sync] Data generation moved {known} → {reported}: resync pending");
+                self.pending_generation = Some(reported);
+            }
+            Some(_) => self.pending_generation = None,
+        }
+        Ok(())
+    }
+
+    /// Record the epoch a status poll reported. The first epoch ever seen is
+    /// simply remembered (nothing to compare); a different one marks a
+    /// resync as pending (spec "CLI Rank Epoch Resync").
+    async fn observe_rank_epoch(&mut self, reported: Option<char>) -> Result<()> {
+        let Some(reported) = reported else {
+            return Ok(());
+        };
+        match self.rank_epoch {
+            None => {
+                info!("[sync] Rank epoch {reported}");
+                self.rank_epoch = Some(reported);
+                self.save_state().await?;
+            }
+            Some(known) if known != reported => {
+                info!("[sync] Rank epoch moved {known} → {reported}: resync pending");
+                self.pending_epoch = Some(reported);
+            }
+            Some(_) => self.pending_epoch = None,
+        }
+        Ok(())
+    }
+
+    /// The bucket of the first pulled task / project / area rank outside the
+    /// remembered epoch — a rebalance that landed between the status reply
+    /// and the pull — or `None`.
+    fn foreign_rank_bucket(&self, data: &SyncData) -> Option<char> {
+        let known = self.rank_epoch?;
+        data.tasks
+            .iter()
+            .map(|t| t.order.as_deref())
+            .chain(data.projects.iter().map(|p| p.order.as_deref()))
+            .chain(data.areas.iter().map(|a| a.order.as_deref()))
+            .filter_map(rank_bucket_of)
+            .find(|bucket| *bucket != known)
+    }
+
+    /// Full resync, for a new rank epoch and / or data generation: freeze
+    /// rank generation → push every pending change → only once that landed,
+    /// merge a full snapshot (rows with unpushed changes are kept by the
+    /// merge; synced rows it lacks are dropped) → remember the epoch and
+    /// generation → release. A failed push leaves local data untouched; the
+    /// next poll retries. Returns whether the resync completed.
+    async fn resync_snapshot(
+        &mut self,
+        event_tx: &mpsc::Sender<SyncEvent>,
+        epoch: Option<char>,
+        generation: Option<u64>,
+        new_etag: Option<String>,
+    ) -> Result<bool> {
+        let Some(_freeze) = self.rank_gate.freeze() else {
+            debug!("[sync] Resync already running");
+            return Ok(false);
+        };
+        info!(
+            "[sync] Resync (rank epoch {:?} → {epoch:?}, data generation {:?} → {generation:?}): \
+             pushing pending changes first",
+            self.rank_epoch, self.data_generation
+        );
+        let tally = self.push_changes(event_tx).await?;
+        self.adopt_account_refusal(event_tx).await;
+        if tally.failed > 0 {
+            warn!(
+                "[sync] Resync deferred: {} pending change(s) did not reach the server",
+                tally.failed
+            );
+            return Ok(false);
+        }
+        let snapshot = self.remote.fetch_full_snapshot().await?;
+        {
+            let store = self.store.lock().await;
+            let SyncData {
+                tasks,
+                projects,
+                areas,
+                tags,
+                collections,
+                plans,
+                server_time,
+            } = snapshot;
+            store.merge_workspace_from_server(WorkspaceData {
+                areas,
+                projects,
+                tasks,
+                tags,
+                plans: Vec::new(),
+            })?;
+            store.merge_snapshot(collections)?;
+            self.plans_enabled = plans.is_some();
+            if let Some(plans) = plans {
+                store.merge_plans_snapshot(plans)?;
+            }
+            if let Some(server_time) = server_time {
+                self.last_sync_time = Some(server_time);
+            }
+        }
+        if let Some(etag) = new_etag {
+            self.last_etag = Some(etag);
+        }
+        if let Some(epoch) = epoch {
+            self.rank_epoch = Some(epoch);
+            self.pending_epoch = None;
+        }
+        if let Some(generation) = generation {
+            self.data_generation = Some(generation);
+            self.pending_generation = None;
+        }
+        self.save_state().await?;
+        info!("[sync] Resynced (rank epoch {epoch:?}, data generation {generation:?})");
+        notify_reload(event_tx).await;
+        Ok(true)
+    }
+
+    /// Adopt a retention window advertised by the server: persist it and
+    /// hand it to the store so the next workspace load sweeps with it.
+    async fn adopt_trash_retention(&mut self, days: u32) -> Result<()> {
+        if self.trash_retention_days == Some(days) {
+            return Ok(());
+        }
+        info!("[sync] Server trash retention window: {days} days");
+        self.trash_retention_days = Some(days);
+        self.store.lock().await.set_trash_retention_days(days);
+        self.save_state().await
+    }
+
+    /// Check if the server has changes via HEAD /api/sync/status.
+    ///
+    /// Returns the new `ETag` when the server changed. The cached `ETag` is only
+    /// updated after the corresponding fetch/merge succeeds, so failed merges
+    /// are retried on the next cycle.
+    async fn check_for_changes(&mut self) -> Result<Option<String>> {
+        debug!("[sync] Checking for server changes (HEAD /api/sync/status)...");
+        let probe = self.remote.check_sync_status().await?;
+        if let Some(days) = probe.trash_retention_days {
+            self.adopt_trash_retention(days).await?;
+        }
+        self.observe_rank_epoch(probe.rank_epoch).await?;
+        self.observe_data_generation(probe.data_generation).await?;
+        let etag = probe.etag;
+        debug!(
+            "[sync] Server ETag: {:?}, local ETag: {:?}",
+            etag, self.last_etag
+        );
+
+        match (&self.last_etag, &etag) {
+            (Some(last), Some(current)) if last == current => {
+                debug!("[sync] ETags match — no server changes");
+                Ok(None)
+            }
+            (_, Some(new_etag)) => {
+                info!("[sync] ETag changed to {new_etag:?} — server has updates");
+                Ok(Some(new_etag.clone()))
+            }
+            (_, None) => {
+                debug!("[sync] No ETag from server");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Fetch delta from server and merge into local store. A delta carrying
+    /// ranks from another bucket (a rebalance that landed since the status
+    /// poll) is not merged: it hands over to the rank epoch resync.
+    async fn fetch_and_merge(
+        &mut self,
+        event_tx: &mpsc::Sender<SyncEvent>,
+        new_etag: Option<String>,
+    ) -> Result<()> {
+        let since = self
+            .last_sync_time
+            .as_deref()
+            .unwrap_or("1970-01-01T00:00:00Z");
+        debug!("Fetching changes since {since}");
+
+        let sync_data = self.remote.fetch_changes_since(since).await?;
+        if let Some(bucket) = self.foreign_rank_bucket(&sync_data) {
+            info!("[sync] Pulled ranks from bucket {bucket}: rank epoch resync");
+            self.pending_epoch = Some(bucket);
+            let generation = self.pending_generation;
+            self.resync_snapshot(event_tx, Some(bucket), generation, new_etag)
+                .await?;
+            return Ok(());
+        }
+        // The gate follows every pull: a server that stops sending `plans`
+        // (a rollback) turns plan features off again.
+        self.plans_enabled = sync_data.plans.is_some();
+        let plans = sync_data.plans.unwrap_or_default();
+        let has_changes = !sync_data.tasks.is_empty()
+            || !sync_data.projects.is_empty()
+            || !sync_data.areas.is_empty()
+            || !sync_data.tags.is_empty()
+            || !sync_data.collections.is_empty()
+            || !plans.is_empty();
+
+        debug!(
+            "[sync] Delta received: {} tasks, {} projects, {} areas, {} tags, {} collections",
+            sync_data.tasks.len(),
+            sync_data.projects.len(),
+            sync_data.areas.len(),
+            sync_data.tags.len(),
+            sync_data.collections.len()
+        );
+
+        if has_changes {
+            debug!("[sync] Merging server changes into local store...");
+            let store = self.store.lock().await;
+            if !sync_data.areas.is_empty() {
+                store.merge_delta(sync_data.areas)?;
+            }
+            if !sync_data.projects.is_empty() {
+                store.merge_delta(sync_data.projects)?;
+            }
+            if !sync_data.tags.is_empty() {
+                store.merge_delta(sync_data.tags)?;
+            }
+            if !sync_data.tasks.is_empty() {
+                store.merge_delta(sync_data.tasks)?;
+            }
+            if !sync_data.collections.is_empty() {
+                store.merge_delta(sync_data.collections)?;
+            }
+            if !plans.is_empty() {
+                store.merge_plans_delta(plans)?;
+            }
+            drop(store);
+
+            notify_reload(event_tx).await;
+        } else {
+            debug!("[sync] No changes to merge");
+        }
+
+        if let Some(server_time) = sync_data.server_time {
+            self.last_sync_time = Some(server_time);
+        }
+        if let Some(etag) = new_etag {
+            self.last_etag = Some(etag);
+        }
+
+        self.save_state().await?;
+        Ok(())
+    }
+
+    /// Run the sync loop until a Shutdown command is received.
+    pub(crate) async fn run(
+        mut self,
+        mut cmd_rx: mpsc::Receiver<SyncCommand>,
+        event_tx: mpsc::Sender<SyncEvent>,
+    ) {
+        info!("Sync service started ({SYNC_INTERVAL_SECS}s interval)");
+
+        if let Err(e) = self.load_state().await {
+            warn!("Failed to load sync state: {e}");
+        }
+
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep(tokio::time::Duration::from_secs(SYNC_INTERVAL_SECS)) => {
+                }
+                cmd = cmd_rx.recv() => {
+                    match cmd {
+                        Some(SyncCommand::Shutdown) | None => {
+                            info!("Sync service shutting down");
+                            if let Err(e) = self.push_changes(&event_tx).await {
+                                warn!("Final push failed: {e}");
+                            }
+                            break;
+                        }
+                        Some(SyncCommand::EntityChanged) => {
+                            debug!("Entity changed, pushing...");
+                        }
+                    }
+                }
+            }
+
+            self.sync_cycle(&event_tx).await;
+        }
+    }
+
+    /// One sync cycle: push local changes, then poll the status — a new rank
+    /// epoch hands over to the resync, a new `ETag` to the delta pull. A
+    /// lapsed account re-reads its standing first; a locked one stops there.
+    async fn sync_cycle(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
+        self.refresh_account(event_tx).await;
+        if !self.account.allows_pull() {
+            debug!("[sync] Account locked: sync paused");
+            return;
+        }
+        let pushed = self.push_changes(event_tx).await;
+        self.adopt_account_refusal(event_tx).await;
+        match pushed {
+            Ok(tally) if tally.rejected > 0 => {
+                if tally.rejected > tally.rejected_tags
+                    && let Err(e) = self.repull_plans(event_tx).await
+                {
+                    warn!("Plans re-pull after a refused write failed: {e}");
+                }
+                if tally.rejected_tags > 0 {
+                    self.recover_refused_tags(event_tx).await;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => warn!("Push failed: {e}"),
+        }
+
+        match self.check_for_changes().await {
+            // A new rank epoch or data generation replaces the delta pull
+            // with a resync.
+            Ok(new_etag) if self.pending_epoch.is_some() || self.pending_generation.is_some() => {
+                let (epoch, generation) = (self.pending_epoch, self.pending_generation);
+                if let Err(e) = self
+                    .resync_snapshot(event_tx, epoch, generation, new_etag)
+                    .await
+                {
+                    warn!("Resync failed (retried next poll): {e}");
+                }
+            }
+            Ok(Some(new_etag)) => {
+                if let Err(e) = self.fetch_and_merge(event_tx, Some(new_etag)).await {
+                    warn!("Fetch/merge failed: {e}");
+                }
+            }
+            Ok(None) => {
+                debug!("No server changes");
+            }
+            Err(e) if self.adopt_read_refusal(event_tx, &e).await => {}
+            Err(e) => {
+                debug!("Check for changes failed (offline?): {e}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

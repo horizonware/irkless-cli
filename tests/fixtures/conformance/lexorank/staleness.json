@@ -1,0 +1,56 @@
+{
+  "op": "staleness",
+  "version": 1,
+  "cases": [
+    {
+      "name": "current",
+      "input": {
+        "rank": "1|hz",
+        "epoch": "1"
+      },
+      "expected": {
+        "staleness": "current"
+      }
+    },
+    {
+      "name": "previous",
+      "input": {
+        "rank": "0|hz",
+        "epoch": "1"
+      },
+      "expected": {
+        "staleness": "previous"
+      }
+    },
+    {
+      "name": "older",
+      "input": {
+        "rank": "2|hz",
+        "epoch": "1"
+      },
+      "expected": {
+        "staleness": "older"
+      }
+    },
+    {
+      "name": "previous wraps from 2",
+      "input": {
+        "rank": "2|hz",
+        "epoch": "0"
+      },
+      "expected": {
+        "staleness": "previous"
+      }
+    },
+    {
+      "name": "older wraps",
+      "input": {
+        "rank": "1|hz",
+        "epoch": "0"
+      },
+      "expected": {
+        "staleness": "older"
+      }
+    }
+  ]
+}

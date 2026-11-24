@@ -1,0 +1,681 @@
+{
+  "op": "assess",
+  "version": 1,
+  "cases": [
+    {
+      "name": "healthy",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          },
+          {
+            "id": "r2",
+            "rank": "0|t"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 1,
+        "headroom": {
+          "head": 466560,
+          "tail": 326592
+        },
+        "reasons": [],
+        "rebalance": false
+      }
+    },
+    {
+      "name": "narrow gap alone does not trip",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|hz"
+          },
+          {
+            "id": "r1",
+            "rank": "0|hz000001"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 8,
+        "headroom": {
+          "head": 838512,
+          "tail": 841103
+        },
+        "reasons": [],
+        "rebalance": false
+      }
+    },
+    {
+      "name": "duplicate values",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          },
+          {
+            "id": "r2",
+            "rank": "0|m"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [
+          [
+            "r1",
+            "r2"
+          ]
+        ],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 1,
+        "headroom": {
+          "head": 466560,
+          "tail": 653184
+        },
+        "reasons": [
+          "duplicate"
+        ],
+        "rebalance": true
+      }
+    },
+    {
+      "name": "missing and invalid ranks",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": null
+          },
+          {
+            "id": "r2",
+            "rank": "zz"
+          },
+          {
+            "id": "r3",
+            "rank": "0|m0"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [
+          "r1",
+          "r2",
+          "r3"
+        ],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 1,
+        "headroom": {
+          "head": 466560,
+          "tail": 653184
+        },
+        "reasons": [
+          "invalid"
+        ],
+        "rebalance": true
+      }
+    },
+    {
+      "name": "bucket differs from the epoch",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "1|m"
+          }
+        ],
+        "epoch": "1"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [
+          "r0"
+        ],
+        "preOrder": [],
+        "maxLength": 1,
+        "headroom": {
+          "head": 1026432,
+          "tail": 653184
+        },
+        "reasons": [
+          "bucket"
+        ],
+        "rebalance": true
+      }
+    },
+    {
+      "name": "subtask outside its parent block",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          },
+          {
+            "id": "C3",
+            "rank": "0|y",
+            "parentId": "P"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [
+          "C3"
+        ],
+        "maxLength": 2,
+        "headroom": {
+          "head": 793152,
+          "tail": 93312
+        },
+        "reasons": [
+          "preOrder"
+        ],
+        "rebalance": true
+      }
+    },
+    {
+      "name": "healthy block",
+      "input": {
+        "sequence": [
+          {
+            "id": "R",
+            "rank": "0|h"
+          },
+          {
+            "id": "P",
+            "rank": "0|m"
+          },
+          {
+            "id": "C1",
+            "rank": "0|mi",
+            "parentId": "P"
+          },
+          {
+            "id": "C2",
+            "rank": "0|mr",
+            "parentId": "P"
+          },
+          {
+            "id": "Q",
+            "rank": "0|t"
+          },
+          {
+            "id": "Z",
+            "rank": "0|w"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 2,
+        "headroom": {
+          "head": 793152,
+          "tail": 186624
+        },
+        "reasons": [],
+        "rebalance": false
+      }
+    },
+    {
+      "name": "key longer than 32 characters",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|b11111111111111111111111111111111"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 33,
+        "headroom": {
+          "head": 466560,
+          "tail": 1165066
+        },
+        "reasons": [
+          "length"
+        ],
+        "rebalance": true
+      }
+    },
+    {
+      "name": "key of exactly 32 characters",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|b1111111111111111111111111111111"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 32,
+        "headroom": {
+          "head": 466560,
+          "tail": 1165066
+        },
+        "reasons": [],
+        "rebalance": false
+      }
+    },
+    {
+      "name": "head headroom below 1000 steps",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|00rr"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 4,
+        "headroom": {
+          "head": 999,
+          "tail": 653184
+        },
+        "reasons": [
+          "headroom"
+        ],
+        "rebalance": true
+      }
+    },
+    {
+      "name": "head headroom of exactly 1000 steps",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|00rs"
+          },
+          {
+            "id": "r1",
+            "rank": "0|m"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 4,
+        "headroom": {
+          "head": 1000,
+          "tail": 653184
+        },
+        "reasons": [],
+        "rebalance": false
+      }
+    },
+    {
+      "name": "tail headroom below 1000 steps",
+      "input": {
+        "sequence": [
+          {
+            "id": "r0",
+            "rank": "0|a"
+          },
+          {
+            "id": "r1",
+            "rank": "0|zz99"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 4,
+        "headroom": {
+          "head": 466560,
+          "tail": 963
+        },
+        "reasons": [
+          "headroom"
+        ],
+        "rebalance": true
+      }
+    },
+    {
+      "name": "empty sequence",
+      "input": {
+        "sequence": [],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [],
+        "invalid": [],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 0,
+        "headroom": null,
+        "reasons": [],
+        "rebalance": false
+      }
+    },
+    {
+      "name": "incident set",
+      "input": {
+        "sequence": [
+          {
+            "id": "t00",
+            "rank": "0|1jq",
+            "createdAt": "2026-09-03T00:00:00Z"
+          },
+          {
+            "id": "t01",
+            "rank": "0|1kx",
+            "createdAt": "2026-09-03T00:00:01Z"
+          },
+          {
+            "id": "t02",
+            "rank": "0|1m",
+            "createdAt": "2026-09-03T00:00:02Z"
+          },
+          {
+            "id": "t03",
+            "rank": "0|3f",
+            "createdAt": "2026-09-03T00:00:03Z"
+          },
+          {
+            "id": "t04",
+            "rank": "0|5qzi",
+            "createdAt": "2026-09-03T00:00:04Z"
+          },
+          {
+            "id": "t05",
+            "rank": "0|60",
+            "createdAt": "2026-09-03T00:00:05Z"
+          },
+          {
+            "id": "t06",
+            "rank": "0|70",
+            "createdAt": "2026-09-03T00:00:06Z"
+          },
+          {
+            "id": "t07",
+            "rank": "0|74",
+            "createdAt": "2026-09-03T00:00:07Z"
+          },
+          {
+            "id": "t08",
+            "rank": "0|76",
+            "createdAt": "2026-09-03T00:00:08Z"
+          },
+          {
+            "id": "t09",
+            "rank": "0|79",
+            "createdAt": "2026-09-03T00:00:09Z"
+          },
+          {
+            "id": "t10",
+            "rank": "0|8i",
+            "createdAt": "2026-09-03T00:00:10Z"
+          },
+          {
+            "id": "t11",
+            "rank": "0|90",
+            "createdAt": "2026-09-03T00:00:11Z"
+          },
+          {
+            "id": "t12",
+            "rank": "0|99",
+            "createdAt": "2026-09-03T00:00:12Z"
+          },
+          {
+            "id": "t13",
+            "rank": "0|9i",
+            "createdAt": "2026-09-03T00:00:13Z"
+          },
+          {
+            "id": "t14",
+            "rank": "0|ef",
+            "createdAt": "2026-09-03T00:00:14Z"
+          },
+          {
+            "id": "t15",
+            "rank": "0|hz",
+            "createdAt": "2026-09-03T00:00:15Z"
+          },
+          {
+            "id": "t16",
+            "rank": "0|hz0",
+            "createdAt": "2026-09-03T00:00:16Z"
+          },
+          {
+            "id": "t17",
+            "rank": "0|hz00",
+            "createdAt": "2026-09-03T00:00:17Z"
+          },
+          {
+            "id": "t18",
+            "rank": "0|hz0000",
+            "createdAt": "2026-09-03T00:00:18Z"
+          },
+          {
+            "id": "t19",
+            "rank": "0|hz00000",
+            "createdAt": "2026-09-03T00:00:19Z"
+          },
+          {
+            "id": "t20",
+            "rank": "0|hz000000",
+            "createdAt": "2026-09-03T00:00:20Z"
+          },
+          {
+            "id": "t21",
+            "rank": "0|hz0000000",
+            "createdAt": "2026-09-03T00:00:21Z"
+          },
+          {
+            "id": "t22",
+            "rank": "0|kt",
+            "createdAt": "2026-09-03T00:00:22Z"
+          },
+          {
+            "id": "t23",
+            "rank": "0|kz",
+            "createdAt": "2026-09-03T00:00:23Z"
+          },
+          {
+            "id": "t24",
+            "rank": "0|l5",
+            "createdAt": "2026-09-03T00:00:24Z"
+          },
+          {
+            "id": "t25",
+            "rank": "0|li",
+            "createdAt": "2026-09-03T00:00:25Z"
+          },
+          {
+            "id": "t26",
+            "rank": "0|m0",
+            "createdAt": "2026-09-03T00:00:26Z"
+          },
+          {
+            "id": "t27",
+            "rank": "0|n9",
+            "createdAt": "2026-09-03T00:00:27Z"
+          },
+          {
+            "id": "t28",
+            "rank": "0|qr",
+            "createdAt": "2026-09-03T00:00:28Z"
+          },
+          {
+            "id": "t29",
+            "rank": "0|s9",
+            "createdAt": "2026-09-03T00:00:29Z"
+          },
+          {
+            "id": "t30",
+            "rank": "0|si",
+            "createdAt": "2026-09-03T00:00:30Z"
+          },
+          {
+            "id": "t31",
+            "rank": "0|t0",
+            "createdAt": "2026-09-03T00:00:31Z"
+          },
+          {
+            "id": "t32",
+            "rank": "0|tm",
+            "createdAt": "2026-09-03T00:00:32Z"
+          },
+          {
+            "id": "t33",
+            "rank": "0|u9",
+            "createdAt": "2026-09-03T00:00:33Z"
+          },
+          {
+            "id": "t34",
+            "rank": "0|ur",
+            "createdAt": "2026-09-03T00:00:34Z"
+          },
+          {
+            "id": "t35",
+            "rank": "0|v9",
+            "createdAt": "2026-09-03T00:00:35Z"
+          }
+        ],
+        "epoch": "0"
+      },
+      "expected": {
+        "duplicates": [
+          [
+            "t15",
+            "t16",
+            "t17",
+            "t18",
+            "t19",
+            "t20",
+            "t21"
+          ]
+        ],
+        "invalid": [
+          "t05",
+          "t06",
+          "t11",
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20",
+          "t21",
+          "t26",
+          "t31"
+        ],
+        "wrongBucket": [],
+        "preOrder": [],
+        "maxLength": 4,
+        "headroom": {
+          "head": 72216,
+          "tail": 221616
+        },
+        "reasons": [
+          "duplicate",
+          "invalid"
+        ],
+        "rebalance": true
+      }
+    }
+  ]
+}

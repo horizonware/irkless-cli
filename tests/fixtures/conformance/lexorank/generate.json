@@ -1,0 +1,349 @@
+{
+  "op": "generate",
+  "version": 1,
+  "cases": [
+    {
+      "name": "tail after 0|i",
+      "input": {
+        "lo": "0|i",
+        "hi": null,
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|i000i"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "three appended after 0|i",
+      "input": {
+        "lo": "0|i",
+        "hi": null,
+        "n": 3
+      },
+      "expected": {
+        "ranks": [
+          "0|i000i",
+          "0|i001i",
+          "0|i002i"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "head before 0|h",
+      "input": {
+        "lo": null,
+        "hi": "0|h",
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|gzzzi"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "midpoint of a one-digit gap",
+      "input": {
+        "lo": "0|h",
+        "hi": "0|i",
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|hi"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "three in a one-digit gap",
+      "input": {
+        "lo": "0|h",
+        "hi": "0|i",
+        "n": 3
+      },
+      "expected": {
+        "ranks": [
+          "0|h9",
+          "0|hi",
+          "0|hr"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "empty sequence",
+      "input": {
+        "lo": null,
+        "hi": null,
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|hz"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "empty sequence, three rows",
+      "input": {
+        "lo": null,
+        "hi": null,
+        "n": 3
+      },
+      "expected": {
+        "ranks": [
+          "0|hyzzi",
+          "0|hz",
+          "0|hz00i"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "empty sequence in bucket 1",
+      "input": {
+        "lo": null,
+        "hi": null,
+        "n": 1,
+        "bucket": "1"
+      },
+      "expected": {
+        "ranks": [
+          "1|hz"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "wide gap does not lengthen keys",
+      "input": {
+        "lo": "0|1",
+        "hi": "0|z",
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|i"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "wide two-digit gap",
+      "input": {
+        "lo": "0|a0z",
+        "hi": "0|zz",
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|mzz"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "precision grows in a narrow gap",
+      "input": {
+        "lo": "0|hz",
+        "hi": "0|hz1",
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|hz0i"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "precision grows further for n rows",
+      "input": {
+        "lo": "0|hz",
+        "hi": "0|hz1",
+        "n": 5
+      },
+      "expected": {
+        "ranks": [
+          "0|hz06",
+          "0|hz0c",
+          "0|hz0i",
+          "0|hz0o",
+          "0|hz0u"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "long bounds",
+      "input": {
+        "lo": "0|hz0000001",
+        "hi": "0|hz0000002",
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|hz0000001i"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "tail after a long key keeps its length",
+      "input": {
+        "lo": "0|abcdefghij",
+        "hi": null,
+        "n": 2
+      },
+      "expected": {
+        "ranks": [
+          "0|abcdwfghij",
+          "0|abcewfghij"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "head before a legacy-looking one-digit key",
+      "input": {
+        "lo": null,
+        "hi": "0|1",
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|0zzzi"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "bucket 2 closed gap",
+      "input": {
+        "lo": "2|a",
+        "hi": "2|b",
+        "n": 2
+      },
+      "expected": {
+        "ranks": [
+          "2|ac",
+          "2|ao"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "tail exactly reaching the ceiling is not clamped",
+      "input": {
+        "lo": "0|zzzz",
+        "hi": null,
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|zzzzi"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "tail past the ceiling is clamped",
+      "input": {
+        "lo": "0|zzzzz",
+        "hi": null,
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|zzzzzi"
+        ],
+        "clamped": true
+      }
+    },
+    {
+      "name": "three appended past the ceiling are clamped",
+      "input": {
+        "lo": "0|zzzz",
+        "hi": null,
+        "n": 3
+      },
+      "expected": {
+        "ranks": [
+          "0|zzzz9",
+          "0|zzzzi",
+          "0|zzzzr"
+        ],
+        "clamped": true
+      }
+    },
+    {
+      "name": "head exactly reaching the floor is not clamped",
+      "input": {
+        "lo": null,
+        "hi": "0|0001",
+        "n": 1
+      },
+      "expected": {
+        "ranks": [
+          "0|0000i"
+        ],
+        "clamped": false
+      }
+    },
+    {
+      "name": "head past the floor is clamped",
+      "input": {
+        "lo": null,
+        "hi": "0|0001",
+        "n": 2
+      },
+      "expected": {
+        "ranks": [
+          "0|0000c",
+          "0|0000o"
+        ],
+        "clamped": true
+      }
+    },
+    {
+      "name": "zero-width gap is refused",
+      "input": {
+        "lo": "0|hz",
+        "hi": "0|hz0",
+        "n": 1
+      },
+      "expected": {
+        "error": "emptyGap"
+      }
+    },
+    {
+      "name": "inverted gap is refused",
+      "input": {
+        "lo": "0|i",
+        "hi": "0|h",
+        "n": 1
+      },
+      "expected": {
+        "error": "emptyGap"
+      }
+    },
+    {
+      "name": "mixed buckets are refused",
+      "input": {
+        "lo": "0|h",
+        "hi": "1|i",
+        "n": 1
+      },
+      "expected": {
+        "error": "bucketMismatch"
+      }
+    }
+  ]
+}

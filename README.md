@@ -1,0 +1,260 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/logo-dark.svg">
+  <img src=".github/readme/logo-light.svg" alt="Irkless" width="88" height="88">
+</picture>
+
+# Irkless for the terminal
+
+Everything you need to do, in one list you trust. Right where you work.
+
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-b4402f)](LICENSE)
+[![Platforms: macOS, Linux, WSL](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL-17181b)](#install)
+[![Built with Rust](https://img.shields.io/badge/built_with-Rust-17181b)](https://www.rust-lang.org/)
+[![Tests](https://github.com/horizonware/irkless-cli/actions/workflows/cargo-test.yml/badge.svg)](https://github.com/horizonware/irkless-cli/actions/workflows/cargo-test.yml)
+
+[irkless.com](https://www.irkless.com/?utm_source=github&utm_medium=readme&utm_campaign=cli) ·
+[Install](#install) ·
+[Getting started](#getting-started) ·
+[Sync](#sync)
+
+<br>
+
+<img src=".github/readme/intro.gif" alt="Irkless running in a terminal: moving through lists with the keyboard, capturing a task and filing it into a project" width="100%">
+
+</div>
+
+<br>
+
+Irkless is a task manager for your work and the rest of your life. You write a task
+down the moment you think of it, sort it into areas and projects when you have a
+minute, and a short weekly review catches anything that's slipping. It follows David
+Allen's Getting Things Done, so if you've read the book you'll recognise the Inbox,
+Someday and Waiting For lists.
+
+This repository is the terminal app. It's a full-screen program you drive from the
+keyboard, and you can use it in two ways. On its own, it keeps your tasks in plain
+files on your computer, with no account. Signed in to an Irkless subscription, it shares
+one list with the [web app](https://www.irkless.com/?utm_source=github&utm_medium=readme&utm_campaign=cli)
+and, soon, with our apps for Mac, iPhone, iPad and Apple Watch.
+
+## What it's like to use
+
+- Press `n` and type `Call Sam friday #calls (bring the contract)`. Irkless files the
+  date, the tag and the note for you.
+- Move with `j` and `k`, switch lists with a single key, and press `?` whenever you
+  forget one. The mouse works too, drag and drop included.
+- Press `;` and every row on screen gets a two-letter label. Type it to jump there.
+- Repeats are written the way you'd say them: `every weekday`, `monthly on the last fri`,
+  `every 3 days after done`.
+- `Ctrl+Z` undoes your last change, and `Ctrl+Y` puts it back.
+- Everything runs from a local copy, so it keeps working when the train goes into a tunnel.
+- There's a weekly review, a forecast by date, subtasks, checklists, tags and themes.
+
+<table>
+  <tr>
+    <td width="50%"><img src=".github/readme/project-review.webp" alt="Weekly review, one project at a time"><br><sub>The weekly review, one project at a time.</sub></td>
+    <td width="50%"><img src=".github/readme/quick-capture.webp" alt="Capturing a task without leaving the list"><br><sub>Capturing a task without leaving the list.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src=".github/readme/forecast-view.webp" alt="Forecast view, tasks grouped by date"><br><sub>The forecast, grouped by date.</sub></td>
+    <td width="50%"><img src=".github/readme/theme-picker.webp" alt="Choosing a colour theme"><br><sub>Picking a theme.</sub></td>
+  </tr>
+</table>
+
+## Install
+
+With Homebrew, on macOS or Linux:
+
+```bash
+brew install horizonware/tap/irkless
+```
+
+With Cargo, if you already have Rust 1.91 or newer:
+
+```bash
+cargo install --locked irkless
+```
+
+Or with the install script, on macOS, Linux or WSL:
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/horizonware/irkless-cli/releases/latest/download/irkless-installer.sh | sh
+```
+
+Each [release](https://github.com/horizonware/irkless-cli/releases/latest) also has
+downloads for macOS (Apple silicon and Intel) and Linux (x86-64 and Arm), with checksums.
+
+Irkless looks its best with a [Nerd Font](https://www.nerdfonts.com/) and a terminal
+that supports true colour, such as Ghostty, kitty, WezTerm, iTerm2 or Alacritty.
+`irkless healthcheck` tells you whether yours is ready.
+
+<details>
+<summary>Building from source</summary>
+
+```bash
+git clone https://github.com/horizonware/irkless-cli
+cd irkless-cli
+cargo build --release   # the binary is target/release/irkless
+```
+
+</details>
+
+## Getting started
+
+To look around first, `irkless mock` opens the app on sample data, with no setup.
+
+When you're ready to use it for real, pick one of these:
+
+| | On this computer | Synced everywhere |
+|---|---|---|
+| Account | None | An [Irkless subscription](https://www.irkless.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=cli) |
+| Your tasks are kept | In JSON files on your disk | On our servers, and on each of your devices |
+| Cost | Free | $6 a month, after 30 days free |
+
+**On this computer.** Create a profile and answer `offline` when it asks for the mode.
+Setting `IRKLESS_PROFILE` makes it the one that opens by default.
+
+```bash
+irkless --new-profile local      # Mode [online/offline]: offline
+export IRKLESS_PROFILE=local     # put this in ~/.zshrc or ~/.bashrc
+irkless
+```
+
+**Synced everywhere.** Start a [free trial](https://www.irkless.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=cli)
+(you won't need a card), then sign in:
+
+```bash
+irkless login
+irkless
+```
+
+The first launch walks you through the basics.
+
+## Sharing a local list between computers
+
+A local profile is just a folder:
+
+```text
+~/.irkless/profiles/local/
+├── profile.json
+└── data/prod/
+    ├── tasks.json      # plus projects, areas, tags, collections and plans
+    └── config.json     # your theme and preferences
+```
+
+So if you want the same list on a laptop and a desktop without an account, put that
+folder somewhere that already syncs, and link it back into place on each machine:
+
+```bash
+# First machine: move the profile into your synced folder, then link it back
+mv ~/.irkless/profiles/local ~/Sync/irkless-local
+ln -s ~/Sync/irkless-local ~/.irkless/profiles/local
+
+# Every other machine: just the link
+mkdir -p ~/.irkless/profiles
+ln -s ~/Sync/irkless-local ~/.irkless/profiles/local
+```
+
+[Syncthing](https://syncthing.net/) works well and needs no cloud account. Dropbox,
+OneDrive and Google Drive are fine too. With iCloud Drive, keep the folder downloaded,
+or macOS may move the files off the disk.
+
+If you'd rather use git, this shell function pulls before Irkless starts and commits
+when you quit:
+
+```bash
+# ~/.zshrc or ~/.bashrc, with ~/irkless-tasks as a git repo linked as above
+irk() {
+  git -C ~/irkless-tasks pull --quiet --rebase
+  IRKLESS_PROFILE=local irkless "$@"
+  git -C ~/irkless-tasks add -A
+  git -C ~/irkless-tasks commit --quiet -m "tasks $(date '+%F %T')" && \
+    git -C ~/irkless-tasks push --quiet
+}
+```
+
+One catch: this copies files around, it doesn't merge changes. Irkless reads its files
+when it starts and won't notice edits made on another machine while it's open. Use one
+computer at a time and quit before you switch. If two machines do change the list before
+they sync, your sync tool will keep one version and save the other as a conflicted copy
+for you to sort out.
+
+## Sync
+
+Irkless sync is the paid side of Irkless, and it's how we keep the lights on.
+
+It sends each change on its own rather than whole files, so editing on your phone and
+your laptop on the same afternoon doesn't leave you choosing between two copies. Your
+list is on the web and in this app, and the Apple apps will join them when they're out.
+You can also ask your [AI assistant](https://www.irkless.com/family/ai/?utm_source=github&utm_medium=readme&utm_campaign=cli)
+to add or find tasks for you.
+
+It's $6 a month or $60 a year, with 30 days free first and no card needed to start.
+The price you join at stays yours for as long as you're subscribed.
+
+<p align="center">
+  <a href="https://www.irkless.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=cli"><b>Start a free trial at irkless.com</b></a>
+</p>
+
+## Using it from scripts
+
+Every list can be read without opening the app:
+
+```bash
+irkless today --count                       # a number for your status bar
+irkless inbox --format json | jq '.[].title'
+irkless tasks --filter "invoice"
+```
+
+`irkless --help` and `irkless query --help` list the rest. To sign in from a script,
+pass the password on stdin so it stays out of your shell history:
+
+```bash
+printf '%s' "$IRKLESS_PASSWORD" | irkless --credential-stdin login
+```
+
+## Keys you'll use most
+
+| Key | Does | Key | Does |
+|---|---|---|---|
+| `j` `k` | Move down, up | `Tab` | Switch column |
+| `n` | New task | `Space` | Complete |
+| `/` | Search | `;` + 2 keys | Jump to any row |
+| `J` `K` | Reorder | `M` | Move to a project or area |
+| `Ctrl+Z` | Undo | `Ctrl+Y` | Redo |
+| `T` | Theme | `?` | Every other key |
+
+## Other ways to use Irkless
+
+- [Web](https://www.irkless.com/?utm_source=github&utm_medium=readme&utm_campaign=cli), the full app in any browser.
+- [Mac](https://www.irkless.com/family/mac/?utm_source=github&utm_medium=readme&utm_campaign=cli) and [iPhone and iPad](https://www.irkless.com/family/ios/?utm_source=github&utm_medium=readme&utm_campaign=cli), with Apple Watch, on the way.
+- [AI assistants](https://www.irkless.com/family/ai/?utm_source=github&utm_medium=readme&utm_campaign=cli), through our MCP integration.
+
+## Contributing
+
+Issues and pull requests are welcome. Please run these before opening a pull request:
+
+```bash
+cargo test
+cargo clippy --all-targets --no-deps
+```
+
+You're welcome to call the Irkless API from your own tools with your own account.
+That use isn't supported, the API can change without notice, and our
+[Terms of Service](https://www.irkless.com/terms/) apply.
+
+## Licence
+
+Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+"Irkless" and the Irkless logo are trademarks of Horizonware Ltd. You're welcome to
+fork the code, but please give your fork a different name, and don't present it as the
+official app.
+
+<br>
+
+<p align="center">
+  <sub>Made by a small, independent team. <a href="https://www.irkless.com/?utm_source=github&utm_medium=readme&utm_campaign=cli">irkless.com</a></sub>
+</p>

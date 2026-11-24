@@ -1,0 +1,34 @@
+---
+source: src/app/tests/snapshots.rs
+expression: "text(&render(&mut app, NARROW))"
+---
+┌Lists─────┐┌ Tasks ── 󰓎 Today ─󰄴 All Tasks ┐┌Info─────────┐
+│󰇰 Inbox 󰲢 ││WORK                           ││             │
+│────────  ││Website relaunch ──────────────││             │
+│󰓎 Today 󰲢 ││󰉀 󰦤 Draft launch email         ││             │
+│󰃭 Upcoming││  󰦤 Review homepage copy       ││             │
+│󰇙 Anytime ││                               ││             │
+│󰭎 Someday ││                               ││             │
+│󰏤 Waiting ││                               ││             │
+│󰀄 Delegate││                               ││             │
+│────────  ││                               ││             │
+│󰏖 Work    ││                               ││             │
+│   ○ Websi││                               ││             │
+│󰏖 Home    ││                               ││             │
+│   ○ Garde││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│          ││                               ││             │
+│ 󰉹 Lists  ││                               ││ Profile Defa│
+└ 1 󰉹  2 󰓹 ┘└ n New  e Edit  / Find  ; Leap ┘└─────────────┘

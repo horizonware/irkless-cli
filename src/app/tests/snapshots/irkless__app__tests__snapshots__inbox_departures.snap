@@ -1,0 +1,40 @@
+---
+source: src/app/tests/snapshots.rs
+expression: "format!(\"{}\\n\\n{}\", text(&buf), emphasis(&buf, app.rects.tasks))"
+---
+┌Lists─────────────┐┌ Tasks ── 󰇰 Inbox ───────────────────────󰄴 All Tasks ┐┌Info───────────────────┐
+│󰇰 Inbox           ││                                                     ││                       │
+│────────────────  ││󰃭 Left Inbox (2) ──────────────────────────────────  ││                       │
+│󰓎 Today         󰲢 ││  Completed (1)                                      ││                       │
+│󰃭 Upcoming      󰲠 ││  󰄴 Reply to Dana  · Completed & Logged              ││                       │
+│󰇙 Anytime       󰲤 ││  Deleted (1)                                        ││                       │
+│󰭎 Someday / Maybe ││  󰄰 Book dentist  · moved to Trash                   ││                       │
+│󰏤 Waiting For     ││                                                     ││                       │
+│󰀄 Delegated       ││                                                     ││                       │
+│────────────────  ││                                                     ││                       │
+│󰏖 Work            ││                                                     ││                       │
+│   ○ Website relau││                                                     ││                       │
+│󰏖 Home            ││                                                     ││                       │
+│   ○ Garden     󰲠 ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│     󰉹 Lists      ││                                                     ││ Profile Default (defau│
+└ 1 󰉹  2 󰓹  3 󰅶  4 ┘└ n New  e Edit  / Find  ; Leap  ␣ Complete  M Move  m┘└───────────────────────┘
+
+ 2 fg=Rgb(137, 180, 250) bg=Rgb(30, 30, 46)
+ 3 fg=Rgb(166, 173, 200) bg=Rgb(30, 30, 46)
+ 4 fg=Rgb(166, 227, 161) bg=Rgb(30, 30, 46) dim
+ 5 fg=Rgb(166, 173, 200) bg=Rgb(30, 30, 46)
+ 6 fg=Rgb(166, 173, 200) bg=Rgb(30, 30, 46) dim

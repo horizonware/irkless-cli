@@ -1,0 +1,7 @@
+# Tests may unwrap/expect/panic freely (rust-standards: the non-test rule only);
+# keeps the pedantic sweep (desloppify) focused on production paths.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+# Domain names used in prose, not code identifiers. `..` keeps clippy's defaults.
+doc-valid-idents = ["LexoRank", "OpenSpec", ".."]

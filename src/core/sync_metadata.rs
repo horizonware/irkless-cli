@@ -1,0 +1,128 @@
+//! Sync metadata attached to locally stored entities.
+//!
+//! Mirrors the frontend local storage metadata shape closely enough for the CLI
+//! and sync engine to share state semantics without depending on a JSON store.
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SyncState {
+    Synced,
+    New,
+    Updated,
+    Deleted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncMetadata {
+    pub sync_state: SyncState,
+    pub last_synced_at: Option<String>,
+    pub locally_modified_at: String,
+    /// Local write order within the entity file: the store stamps each add,
+    /// update and delete with one more than the file's highest value, and
+    /// the push sends dirty rows in this order — so a `ChangeSet`'s writes
+    /// reach the server in the order they were recorded (the server
+    /// cascades a parent's completion to whatever is still attached when
+    /// its PUT arrives). `0` on rows written before the field existed.
+    #[serde(default)]
+    pub write_seq: u64,
+}
+
+impl SyncMetadata {
+    pub(crate) fn new_synced() -> Self {
+        let now = Utc::now().to_rfc3339();
+        Self {
+            sync_state: SyncState::Synced,
+            last_synced_at: Some(now.clone()),
+            locally_modified_at: now,
+            write_seq: 0,
+        }
+    }
+
+    pub(crate) fn new_created() -> Self {
+        Self {
+            sync_state: SyncState::New,
+            last_synced_at: None,
+            locally_modified_at: Utc::now().to_rfc3339(),
+            write_seq: 0,
+        }
+    }
+
+    pub(crate) fn mark_updated(&mut self) {
+        self.sync_state = SyncState::Updated;
+        self.locally_modified_at = Utc::now().to_rfc3339();
+    }
+
+    pub(crate) fn mark_deleted(&mut self) {
+        self.sync_state = SyncState::Deleted;
+        self.locally_modified_at = Utc::now().to_rfc3339();
+    }
+
+    pub(crate) fn mark_synced(&mut self) {
+        self.sync_state = SyncState::Synced;
+        self.last_synced_at = Some(Utc::now().to_rfc3339());
+    }
+
+    pub(crate) const fn needs_sync(&self) -> bool {
+        matches!(
+            self.sync_state,
+            SyncState::New | SyncState::Updated | SyncState::Deleted
+        )
+    }
+}
+
+/// Wrapper that adds `_sync` metadata to any entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct WithSync<T> {
+    #[serde(flatten)]
+    pub entity: T,
+    #[serde(rename = "_sync")]
+    pub sync: SyncMetadata,
+}
+
+impl<T> WithSync<T> {
+    pub(crate) fn new_synced(entity: T) -> Self {
+        Self {
+            entity,
+            sync: SyncMetadata::new_synced(),
+        }
+    }
+
+    pub(crate) fn new_created(entity: T) -> Self {
+        Self {
+            entity,
+            sync: SyncMetadata::new_created(),
+        }
+    }
+}
+
+/// Persistent sync cursor state (`lastEtag`, `lastSyncTime`, `lastFullFetch`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_field_names)]
+pub(crate) struct PersistentSyncState {
+    pub last_etag: Option<String>,
+    pub last_sync_time: Option<String>,
+    pub last_full_fetch: Option<String>,
+    /// Retention window last advertised by the server
+    /// (`X-Irkless-Trash-Retention-Days` on `HEAD /api/sync/status`).
+    #[serde(default)]
+    pub trash_retention_days: Option<u32>,
+    /// The rank epoch (`X-Irkless-Rank-Epoch`, bucket `0`/`1`/`2`) the local
+    /// data was last synchronised with. `None` until the first status poll
+    /// that reports one (spec "CLI Rank Epoch Resync").
+    #[serde(default)]
+    pub rank_epoch: Option<String>,
+    /// The plans capability gate (`cli-plans` D1): whether the server's last
+    /// sync payload carried a `plans` key. Off until one does.
+    #[serde(default)]
+    pub plans_enabled: bool,
+    /// The data generation (`X-Irkless-Data-Generation`, a per-user counter
+    /// the server raises when it removes rows `/sync/changes` can't express)
+    /// the local data was last synchronised with. `None` until reported.
+    #[serde(default)]
+    pub data_generation: Option<u64>,
+}

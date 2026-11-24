@@ -1,0 +1,186 @@
+{
+  "op": "canonicalise",
+  "version": 1,
+  "cases": [
+    {
+      "name": "trailing zeros are stripped",
+      "input": {
+        "rank": "0|hz00"
+      },
+      "expected": {
+        "rank": "0|hz"
+      }
+    },
+    {
+      "name": "canonical key is unchanged",
+      "input": {
+        "rank": "0|hz"
+      },
+      "expected": {
+        "rank": "0|hz"
+      }
+    },
+    {
+      "name": "one-digit key keeps its value",
+      "input": {
+        "rank": "0|i"
+      },
+      "expected": {
+        "rank": "0|i"
+      }
+    },
+    {
+      "name": "leading zero is significant",
+      "input": {
+        "rank": "0|0i"
+      },
+      "expected": {
+        "rank": "0|0i"
+      }
+    },
+    {
+      "name": "bucket 1 with trailing zero",
+      "input": {
+        "rank": "1|abc0"
+      },
+      "expected": {
+        "rank": "1|abc"
+      }
+    },
+    {
+      "name": "bucket 2",
+      "input": {
+        "rank": "2|z"
+      },
+      "expected": {
+        "rank": "2|z"
+      }
+    },
+    {
+      "name": "incident 0|60",
+      "input": {
+        "rank": "0|60"
+      },
+      "expected": {
+        "rank": "0|6"
+      }
+    },
+    {
+      "name": "incident 0|m0",
+      "input": {
+        "rank": "0|m0"
+      },
+      "expected": {
+        "rank": "0|m"
+      }
+    },
+    {
+      "name": "incident 0|hz0000000",
+      "input": {
+        "rank": "0|hz0000000"
+      },
+      "expected": {
+        "rank": "0|hz"
+      }
+    },
+    {
+      "name": "all-zero key is not a rank",
+      "input": {
+        "rank": "0|000"
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "zero key is not a rank",
+      "input": {
+        "rank": "0|0"
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "empty key",
+      "input": {
+        "rank": "0|"
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "no bucket",
+      "input": {
+        "rank": "hz"
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "bucket out of range",
+      "input": {
+        "rank": "3|hz"
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "upper case",
+      "input": {
+        "rank": "0|HZ"
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "illegal character",
+      "input": {
+        "rank": "0|h-z"
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "whitespace",
+      "input": {
+        "rank": "0|hz "
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "empty string",
+      "input": {
+        "rank": ""
+      },
+      "expected": {
+        "rank": null
+      }
+    },
+    {
+      "name": "255 characters is storable",
+      "input": {
+        "rank": "0|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expected": {
+        "rank": "0|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "256 characters is not",
+      "input": {
+        "rank": "0|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expected": {
+        "rank": null
+      }
+    }
+  ]
+}

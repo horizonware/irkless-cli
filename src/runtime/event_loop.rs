@@ -1,0 +1,600 @@
+//! Terminal setup and the shared TUI event loop.
+
+use anyhow::Result;
+use log::{debug, warn};
+use ratatui::crossterm::{
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers, KeyboardEnhancementFlags, ModifierKeyCode, PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
+    },
+    execute,
+    terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+        supports_keyboard_enhancement,
+    },
+};
+use ratatui::{Terminal, backend::CrosstermBackend};
+use std::io::{self, IsTerminal};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::{Mutex, mpsc};
+
+use super::mutations::{MutationHandler, process_next_mutation};
+use crate::app::{App, SyncStatus};
+use crate::core::keymap::Mod as KeyMod;
+use crate::store::Store;
+use crate::sync;
+
+/// Unified TUI event loop shared by API, store, and mock modes.
+/// Inlines the crossterm event poll so sync events are checked each cycle.
+pub(crate) async fn run_event_loop(
+    app: &mut App,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    handler: &dyn MutationHandler,
+    mut sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
+    store: Option<Arc<Mutex<Store>>>,
+) -> Result<()> {
+    // Only a live sync service can ever clear `sync.in_flight`; deciding this
+    // here means no boot path can forget to.
+    app.sync.enabled = sync_event_rx.is_some();
+
+    const REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+    let mut last_full_redraw = std::time::Instant::now();
+
+    loop {
+        // --- Periodic full redraw to clear visual artifacts ---
+        if last_full_redraw.elapsed() >= REDRAW_INTERVAL {
+            app.loop_flags.needs_clear = true;
+            last_full_redraw = std::time::Instant::now();
+        }
+
+        // --- Draw ---
+        if app.loop_flags.needs_clear {
+            terminal.clear()?;
+            app.loop_flags.needs_clear = false;
+        }
+        terminal.draw(|f| app.ui(f))?;
+
+        // --- Check for sync events (non-blocking) ---
+        if let Some(ref mut rx) = sync_event_rx {
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    sync::SyncEvent::ServerDataUpdated => {
+                        let _ = reconcile_server_data_update(app, store.as_ref()).await;
+                    }
+                    sync::SyncEvent::TagRejected(message) => {
+                        app.undo.feedback = Some(format!("Server refused the tag: {message}"));
+                    }
+                    sync::SyncEvent::AccountStanding(standing) => {
+                        let was_grace = app.sync.account.in_grace();
+                        app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {
+                            if was_grace {
+                                "Payment received: your subscription is active".to_string()
+                            } else {
+                                "Subscription active: editing and sync are back".to_string()
+                            }
+                        }));
+                        app.sync.account = standing;
+                    }
+                    sync::SyncEvent::PushComplete { synced, failed } => {
+                        if failed > 0 {
+                            warn!("[event-loop] Push complete: {synced} synced, {failed} failed");
+                        } else {
+                            debug!("[event-loop] Push complete: {synced} synced");
+                        }
+                        app.sync.in_flight = false;
+                        app.sync.status = if failed > 0 {
+                            SyncStatus::Failed
+                        } else {
+                            SyncStatus::Synced
+                        };
+                    }
+                }
+            }
+        }
+
+        if app.reorder.server_reload_pending {
+            let _ = reconcile_server_data_update(app, store.as_ref()).await;
+        }
+
+        // --- Poll crossterm events (100ms timeout) ---
+        if event::poll(std::time::Duration::from_millis(100))? {
+            match event::read()? {
+                Event::Key(key) => {
+                    let before = app.view_key();
+                    route_key_event(app, key);
+                    app.note_view_after_key(&before, &key);
+                }
+                Event::Mouse(mouse) => {
+                    let before = app.view_key();
+                    let nav_before = app.nav_key();
+                    app.handle_mouse_event(mouse);
+                    app.note_navigation(&nav_before);
+                    app.note_view_after_mouse(&before, &mouse);
+                }
+                _ => {}
+            }
+        }
+
+        if app.loop_flags.dispatcher_wakeup || app.has_pending_mutations() {
+            let _ = process_next_mutation(app, handler).await;
+            // Catch tasks that just left the Inbox — handlers may edit
+            // `app.data.tasks` in place rather than swapping the whole snapshot.
+            app.observe_inbox_departures();
+        }
+
+        if app.loop_flags.should_quit && !app.has_pending_mutations() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreReloadOutcome {
+    Applied,
+    Deferred,
+    /// An earlier reload failed and its back-off hasn't elapsed.
+    BackingOff,
+    Failed,
+    NoStore,
+}
+
+/// Status-line notice for the first failed reload of an outage.
+const RELOAD_FAILED: &str =
+    "Couldn't read your saved data; still retrying (details in irkless.log)";
+
+/// Delay before retry `failures` (1-based): 2 s, doubling, capped at 60 s.
+fn reload_backoff(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((1u64 << failures.min(6)).min(60))
+}
+
+async fn reconcile_server_data_update(
+    app: &mut App,
+    store: Option<&Arc<Mutex<Store>>>,
+) -> StoreReloadOutcome {
+    let in_cooldown = app
+        .reorder
+        .cooldown_until
+        .is_some_and(|t| std::time::Instant::now() < t);
+    if app.reorder.drag.is_some() || app.has_pending_reorder_drop() || in_cooldown {
+        app.reorder.server_reload_pending = true;
+        debug!("[event-loop] Deferring ServerDataUpdated — drag/reorder active or cooldown");
+        return StoreReloadOutcome::Deferred;
+    }
+
+    let Some(store) = store else {
+        app.reorder.server_reload_pending = false;
+        return StoreReloadOutcome::NoStore;
+    };
+
+    if app
+        .reorder
+        .reload_retry_at
+        .is_some_and(|t| std::time::Instant::now() < t)
+    {
+        app.reorder.server_reload_pending = true;
+        return StoreReloadOutcome::BackingOff;
+    }
+
+    app.sync.status = SyncStatus::Syncing;
+    debug!("[event-loop] Received ServerDataUpdated — reloading from store");
+    let workspace = {
+        let s = store.lock().await;
+        match s.load_workspace() {
+            Ok(workspace) => workspace,
+            Err(e) => {
+                warn!("[event-loop] Failed to reload workspace from store: {e:#}");
+                app.sync.status = SyncStatus::Failed;
+                app.reorder.server_reload_pending = true;
+                app.reorder.reload_failures += 1;
+                app.reorder.reload_retry_at =
+                    Some(std::time::Instant::now() + reload_backoff(app.reorder.reload_failures));
+                if app.reorder.reload_failures == 1 {
+                    app.undo.feedback = Some(RELOAD_FAILED.to_string());
+                }
+                return StoreReloadOutcome::Failed;
+            }
+        }
+    };
+    debug!(
+        "[event-loop] Reloaded {} tasks from store",
+        workspace.tasks.len()
+    );
+    // Pick up a retention window the sync probe may have learnt meanwhile.
+    app.sync.trash_retention_days = store.lock().await.trash_retention_days();
+    app.replace_projects(workspace.projects);
+    app.data.areas = workspace.areas;
+    app.data.tags = workspace.tags;
+    let plans_enabled = store.lock().await.plans_enabled();
+    app.set_plans(workspace.plans, plans_enabled);
+    // After the containers, so departure reasons can name the project/area.
+    app.replace_tasks(workspace.tasks);
+    // Refresh the read-only collections cache — rules are evaluated locally,
+    // so the view recomputes from the fresh tasks on the next render.
+    match store.lock().await.load_collections() {
+        Ok(collections) => app.set_collections(collections),
+        Err(e) => warn!("[event-loop] Failed to reload collections from store: {e}"),
+    }
+    app.rebuild_sidebar();
+    app.sync.status = SyncStatus::Synced;
+    app.reorder.server_reload_pending = false;
+    app.reorder.reload_failures = 0;
+    app.reorder.reload_retry_at = None;
+    StoreReloadOutcome::Applied
+}
+
+/// Whether the kitty keyboard protocol was successfully pushed at startup.
+/// Read by the event loop (which must then cope with release events) and by
+/// [`restore_terminal`] (which must pop exactly what was pushed).
+static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
+
+/// Kitty keyboard protocol flags, and why each is needed:
+///
+/// * `REPORT_EVENT_TYPES` + `REPORT_ALL_KEYS_AS_ESCAPE_CODES` — together these
+///   are the only way a modifier pressed *on its own* produces an event at all,
+///   which is what the which-key modifier panel needs.
+/// * `REPORT_ALTERNATE_KEYS` — **load-bearing**. Under the other two flags a
+///   terminal reports the *unshifted* codepoint, so `Shift+c` arrives as
+///   `Char('c') + SHIFT` and every uppercase binding (`C`, `A`, `P`, `H`, `G`,
+///   `J`/`K`, …) stops working. crossterm only recovers the shifted character
+///   from the alternate-key field this flag asks for.
+const KEYBOARD_FLAGS: KeyboardEnhancementFlags = KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+    .union(KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS)
+    .union(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES);
+
+/// Setup terminal for TUI mode.
+pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+
+    // Opt into the kitty keyboard protocol where the terminal supports it, so
+    // holding a modifier can raise the hint panel. Support is uneven
+    // (kitty/WezTerm/foot/Ghostty yes, Terminal.app no, tmux only with
+    // `extended-keys on`), and `Ctrl+K` pins the same panel everywhere, so a
+    // refusal here costs nothing. `IRKLESS_NO_KITTY` opts out by hand if a
+    // terminal claims support and then misbehaves.
+    // The probe writes a query and waits up to 2s for a reply. Real terminals
+    // answer the device-attributes half immediately even when they don't speak
+    // the kitty protocol, so it costs milliseconds — but with no terminal on
+    // the other end nothing ever replies and it would stall for the full
+    // timeout, so don't ask.
+    let opted_out = std::env::var_os("IRKLESS_NO_KITTY").is_some() || !stdout.is_terminal();
+    if !opted_out && matches!(supports_keyboard_enhancement(), Ok(true)) {
+        match execute!(stdout, PushKeyboardEnhancementFlags(KEYBOARD_FLAGS)) {
+            Ok(()) => KEYBOARD_ENHANCED.store(true, Ordering::Relaxed),
+            Err(e) => warn!("[event-loop] Keyboard enhancement push failed: {e}"),
+        }
+    }
+
+    let backend = CrosstermBackend::new(stdout);
+    Ok(Terminal::new(backend)?)
+}
+
+/// Restore terminal after TUI mode.
+pub(crate) fn restore_terminal() -> Result<()> {
+    disable_raw_mode()?;
+    // Pop before leaving the alternate screen, matching the push order.
+    if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    }
+    execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture)?;
+    Ok(())
+}
+
+/// Route one key event, accounting for the extra event kinds the kitty
+/// protocol delivers.
+///
+/// Without the protocol only `Press` ever arrives and this is the old
+/// behaviour verbatim. With it:
+///
+/// * modifier keys report their own press/release — the which-key panel's
+///   whole reason for enabling the protocol — and are never dispatched as
+///   bindings;
+/// * `Release` is dropped, or every binding would fire twice;
+/// * `Repeat` dispatches, because held-key auto-repeat arrives as `Repeat`
+///   instead of a stream of `Press` events once the protocol is on.
+fn route_key_event(app: &mut App, key: KeyEvent) {
+    if let KeyCode::Modifier(modifier) = key.code {
+        let hint = match modifier {
+            ModifierKeyCode::LeftControl | ModifierKeyCode::RightControl => Some(KeyMod::Ctrl),
+            ModifierKeyCode::LeftAlt | ModifierKeyCode::RightAlt => Some(KeyMod::Alt),
+            _ => None,
+        };
+        // A panel pinned with Ctrl+K owns itself until a keypress dismisses it.
+        if let Some(hint) = hint
+            && !app.which_key.sticky
+        {
+            match key.kind {
+                KeyEventKind::Press | KeyEventKind::Repeat => app.which_key.modifier = Some(hint),
+                KeyEventKind::Release => app.which_key.close_modifier(),
+            }
+        }
+        return;
+    }
+
+    match key.kind {
+        KeyEventKind::Press | KeyEventKind::Repeat => app.handle_key(normalize_shift(key)),
+        KeyEventKind::Release => {}
+    }
+}
+
+/// Recover the shifted character when the terminal reports the unshifted one.
+///
+/// `REPORT_ALTERNATE_KEYS` normally makes crossterm do this, but honouring it
+/// is up to the terminal (and up to tmux passing it through). Uppercase
+/// bindings are load-bearing here — `C A`, `C P`, `G`, `J`/`K` — so rather than
+/// trust the flag, fold `SHIFT` + lowercase back into the uppercase char the
+/// handlers match on. A no-op when the terminal did the right thing.
+fn normalize_shift(key: KeyEvent) -> KeyEvent {
+    match key.code {
+        KeyCode::Char(c) if c.is_lowercase() && key.modifiers.contains(KeyModifiers::SHIFT) => {
+            let mut upper = c.to_uppercase();
+            // `char::to_uppercase` is an iterator because some codepoints grow
+            // (ß → SS). Those have no single-char form, so leave them alone.
+            match (upper.next(), upper.next()) {
+                (Some(c), None) => KeyEvent {
+                    code: KeyCode::Char(c),
+                    modifiers: key.modifiers.difference(KeyModifiers::SHIFT),
+                    ..key
+                },
+                _ => key,
+            }
+        }
+        _ => key,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::models::Task;
+    use tempfile::TempDir;
+
+    /// A key event as the kitty protocol would deliver it.
+    fn key(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> KeyEvent {
+        KeyEvent::new_with_kind(code, modifiers, kind)
+    }
+
+    fn blank_app() -> App {
+        App::new(vec![], vec![], vec![], vec![], None)
+    }
+
+    /// The protocol starts reporting releases; dispatching them would fire
+    /// every binding twice.
+    #[test]
+    fn release_events_are_not_dispatched() {
+        let mut app = blank_app();
+        route_key_event(
+            &mut app,
+            key(KeyCode::Char('?'), KeyModifiers::NONE, KeyEventKind::Press),
+        );
+        assert!(app.show_help, "press should have opened help");
+
+        app.show_help = false;
+        route_key_event(
+            &mut app,
+            key(
+                KeyCode::Char('?'),
+                KeyModifiers::NONE,
+                KeyEventKind::Release,
+            ),
+        );
+        assert!(!app.show_help, "release must not dispatch");
+    }
+
+    /// Held-key auto-repeat arrives as `Repeat` once the protocol is on, so
+    /// dropping it would stop held `j`/`k` from scrolling.
+    #[test]
+    fn repeat_events_are_dispatched() {
+        let mut app = blank_app();
+        route_key_event(
+            &mut app,
+            key(KeyCode::Char('?'), KeyModifiers::NONE, KeyEventKind::Repeat),
+        );
+        assert!(app.show_help);
+    }
+
+    #[test]
+    fn holding_a_modifier_opens_and_closes_the_hint_panel() {
+        let mut app = blank_app();
+        route_key_event(
+            &mut app,
+            key(
+                KeyCode::Modifier(ModifierKeyCode::LeftControl),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Press,
+            ),
+        );
+        assert_eq!(app.which_key.modifier, Some(KeyMod::Ctrl));
+
+        route_key_event(
+            &mut app,
+            key(
+                KeyCode::Modifier(ModifierKeyCode::LeftControl),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Release,
+            ),
+        );
+        assert_eq!(app.which_key.modifier, None);
+    }
+
+    /// A panel pinned with `Ctrl+K` outlives the Ctrl release that follows it.
+    #[test]
+    fn a_pinned_panel_survives_the_modifier_release() {
+        let mut app = blank_app();
+        route_key_event(
+            &mut app,
+            key(
+                KeyCode::Char('k'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Press,
+            ),
+        );
+        assert!(app.which_key.sticky, "Ctrl+K should pin the panel");
+
+        route_key_event(
+            &mut app,
+            key(
+                KeyCode::Modifier(ModifierKeyCode::LeftControl),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Release,
+            ),
+        );
+        assert_eq!(app.which_key.modifier, Some(KeyMod::Ctrl));
+    }
+
+    /// Modifier keys are hints, never bindings.
+    #[test]
+    fn modifier_keys_are_never_dispatched_as_bindings() {
+        let mut app = blank_app();
+        app.show_help = false;
+        route_key_event(
+            &mut app,
+            key(
+                KeyCode::Modifier(ModifierKeyCode::LeftShift),
+                KeyModifiers::SHIFT,
+                KeyEventKind::Press,
+            ),
+        );
+        assert!(!app.show_help);
+        assert_eq!(
+            app.which_key.modifier, None,
+            "Shift has no bindings to hint"
+        );
+    }
+
+    /// The protocol reports the *unshifted* codepoint unless the terminal
+    /// honours `REPORT_ALTERNATE_KEYS`. Every uppercase binding depends on this
+    /// being folded back — `C` here arms the create chord.
+    #[test]
+    fn shifted_letters_reach_handlers_as_uppercase() {
+        let mut app = blank_app();
+        route_key_event(
+            &mut app,
+            key(KeyCode::Char('c'), KeyModifiers::SHIFT, KeyEventKind::Press),
+        );
+        assert!(app.chord.c, "Shift+c must arm the C chord");
+    }
+
+    #[test]
+    fn normalize_shift_leaves_everything_else_alone() {
+        // Already uppercase — the terminal honoured REPORT_ALTERNATE_KEYS.
+        let upper = key(KeyCode::Char('C'), KeyModifiers::NONE, KeyEventKind::Press);
+        assert_eq!(normalize_shift(upper).code, KeyCode::Char('C'));
+        // Ctrl+letter keeps its modifier and its case.
+        let ctrl = key(
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        );
+        let out = normalize_shift(ctrl);
+        assert_eq!(out.code, KeyCode::Char('z'));
+        assert!(out.modifiers.contains(KeyModifiers::CONTROL));
+        // Non-letters have no uppercase form to fold to.
+        let digit = key(KeyCode::Char('3'), KeyModifiers::SHIFT, KeyEventKind::Press);
+        assert_eq!(normalize_shift(digit).code, KeyCode::Char('3'));
+    }
+
+    fn task(id: &str, title: &str) -> Task {
+        Task {
+            id: id.to_string(),
+            title: title.to_string(),
+            is_in_inbox: true,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn server_data_update_defers_during_reorder_cooldown_then_applies() {
+        let tmp = TempDir::new().unwrap();
+        let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+        store
+            .merge_snapshot(vec![task("t1", "From store")])
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let mut app = App::new(
+            vec![],
+            vec![],
+            vec![task("t1", "Current app")],
+            vec![],
+            Some(tmp.path().to_path_buf()),
+        );
+        app.reorder.cooldown_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+
+        let deferred = reconcile_server_data_update(&mut app, Some(&store)).await;
+
+        assert_eq!(deferred, StoreReloadOutcome::Deferred);
+        assert!(app.reorder.server_reload_pending);
+        assert_eq!(app.data.tasks[0].title, "Current app");
+
+        app.reorder.cooldown_until = None;
+        let applied = reconcile_server_data_update(&mut app, Some(&store)).await;
+
+        assert_eq!(applied, StoreReloadOutcome::Applied);
+        assert!(!app.reorder.server_reload_pending);
+        assert_eq!(app.data.tasks[0].title, "From store");
+        assert!(matches!(app.sync.status, SyncStatus::Synced));
+    }
+
+    #[test]
+    fn reload_backoff_doubles_then_caps() {
+        let secs: Vec<u64> = (1..=8).map(|n| reload_backoff(n).as_secs()).collect();
+        assert_eq!(secs, [2, 4, 8, 16, 32, 60, 60, 60]);
+    }
+
+    #[tokio::test]
+    async fn failed_reload_reports_once_backs_off_then_recovers() {
+        let tmp = TempDir::new().unwrap();
+        let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+        store
+            .merge_snapshot(vec![task("t1", "From store")])
+            .unwrap();
+        // A directory where tasks.json should be: every read of it fails.
+        let tasks_file = tmp.path().join("tasks.json");
+        let saved = std::fs::read(&tasks_file).unwrap();
+        std::fs::remove_file(&tasks_file).unwrap();
+        std::fs::create_dir(&tasks_file).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let mut app = App::new(
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            Some(tmp.path().to_path_buf()),
+        );
+
+        let first = reconcile_server_data_update(&mut app, Some(&store)).await;
+        assert_eq!(first, StoreReloadOutcome::Failed);
+        assert_eq!(app.undo.feedback.as_deref(), Some(RELOAD_FAILED));
+        assert!(app.reorder.server_reload_pending);
+        assert!(app.reorder.reload_retry_at.is_some());
+
+        // The very next tick must not hammer the store.
+        app.undo.feedback = None;
+        let next = reconcile_server_data_update(&mut app, Some(&store)).await;
+        assert_eq!(next, StoreReloadOutcome::BackingOff);
+        assert_eq!(app.reorder.reload_failures, 1);
+
+        // Due again: still failing, but the notice is not repeated.
+        app.reorder.reload_retry_at = Some(std::time::Instant::now());
+        let again = reconcile_server_data_update(&mut app, Some(&store)).await;
+        assert_eq!(again, StoreReloadOutcome::Failed);
+        assert_eq!(app.reorder.reload_failures, 2);
+        assert!(app.undo.feedback.is_none());
+
+        // Fixed on disk: the next due retry applies and clears the back-off.
+        std::fs::remove_dir(&tasks_file).unwrap();
+        std::fs::write(&tasks_file, saved).unwrap();
+        app.reorder.reload_retry_at = Some(std::time::Instant::now());
+        let applied = reconcile_server_data_update(&mut app, Some(&store)).await;
+        assert_eq!(applied, StoreReloadOutcome::Applied);
+        assert_eq!(app.data.tasks[0].title, "From store");
+        assert_eq!(app.reorder.reload_failures, 0);
+        assert!(app.reorder.reload_retry_at.is_none() && !app.reorder.server_reload_pending);
+    }
+}
