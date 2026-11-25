@@ -7,11 +7,11 @@
 
 # Irkless for the terminal
 
-Irkless is a full-screen task manager that runs in your terminal, built on Getting
-Things Done (GTD). It's an interactive app you drive from the keyboard, with a sidebar,
-lists, projects, one-line capture and a weekly review, not a command that prints your
-to-do list and exits. Use it free with your tasks in plain files on your computer, or
-sign in to share one list with the Irkless web app, with Mac and iPhone apps on the way.
+irkless-cli is a feature-rich, desktop-class task manager for people who spend their
+day in the terminal. It's a full-screen app you drive from the keyboard, with areas,
+projects, tags, search, undo and a weekly review. Run it free and standalone, or with an
+[Irkless subscription](https://www.irkless.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=cli)
+to sync one list between all your devices.
 
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-b4402f)](LICENSE)
 [![Platforms: macOS, Linux, WSL](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL-17181b)](#install)
@@ -33,8 +33,8 @@ sign in to share one list with the Irkless web app, with Mac and iPhone apps on 
 
 Everything you need to do, in one list you trust, right where you work. You write a
 task down the moment you think of it, sort it into areas and projects when you have a
-minute, and a short weekly review catches anything that's slipping. If you've read David
-Allen's book, you'll recognise the Inbox, Someday and Waiting For lists.
+minute, and a short weekly review catches anything that's slipping. Inbox, Today,
+Upcoming and Someday keep everything else out of the way until you need it.
 
 ## What it's like to use
 
