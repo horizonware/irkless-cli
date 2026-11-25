@@ -5,10 +5,30 @@
 
 use std::path::{Path, PathBuf};
 
-use super::sync_metadata::SyncState;
+use chrono::{DateTime, Duration, Utc};
 
-/// The server's upload cap (`AttachmentController`): 10 MiB.
-pub(crate) const MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
+use super::sync_metadata::SyncState;
+use crate::models::Attachment;
+
+/// The server's upload cap (`AttachmentController`): 100 MiB.
+pub(crate) const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Show the "expires" mark when `expiresAt` is within this many days.
+pub(crate) const EXPIRY_WARNING_DAYS: i64 = 30;
+
+/// The "expires {date}" mark for an attachment due to expire within
+/// [`EXPIRY_WARNING_DAYS`] of `now`. None for a stub, no `expiresAt`, an
+/// unparseable date or one further out.
+pub(crate) fn expiry_mark(att: &Attachment, now: DateTime<Utc>) -> Option<String> {
+    if att.expired_at.is_some() {
+        return None;
+    }
+    let at = DateTime::parse_from_rfc3339(att.expires_at.as_deref()?)
+        .ok()?
+        .with_timezone(&Utc);
+    (at - now <= Duration::days(EXPIRY_WARNING_DAYS))
+        .then(|| format!("expires {}", at.format("%-d %b %Y")))
+}
 
 /// Who an attachment hangs off. The upload carries exactly one of `taskId` /
 /// `projectId`.
@@ -45,7 +65,7 @@ impl PathRefusal {
             Self::Missing => "No such file",
             Self::NotAFile => "That is not a file",
             Self::Unreadable => "Can't read that file",
-            Self::TooLarge => "That file is over the 10 MiB limit",
+            Self::TooLarge => "That file is over the 100 MiB limit",
         }
     }
 }

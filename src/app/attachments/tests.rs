@@ -29,6 +29,8 @@ pub(super) fn att(id: &str, name: &str) -> Attachment {
         thumbnail_path: None,
         mime_type: None,
         size: None,
+        expires_at: None,
+        expired_at: None,
     }
 }
 
@@ -268,18 +270,18 @@ fn a_missing_file_keeps_the_prompt_open_with_an_error() {
 }
 
 #[test]
-fn a_twelve_mebibyte_file_is_refused_in_the_prompt() {
+fn a_file_over_the_cap_is_refused_in_the_prompt() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("big.bin");
     std::fs::File::create(&file)
         .unwrap()
-        .set_len(12 * 1024 * 1024)
+        .set_len(101 * 1024 * 1024)
         .unwrap();
     let mut app = prompting(&dir);
     type_text(&mut app, &file.display().to_string());
     app.handle_key(key(KeyCode::Enter));
     let error = app.attach.prompt.as_ref().and_then(|p| p.error.clone());
-    assert!(error.unwrap().contains("10 MiB"));
+    assert!(error.unwrap().contains("100 MiB"));
     assert!(!app.has_pending_mutations(), "nothing is sent");
 }
 
@@ -288,7 +290,7 @@ fn a_big_file_picked_from_the_list_is_refused_until_the_selection_moves() {
     let dir = TempDir::new().unwrap();
     std::fs::File::create(dir.path().join("big.bin"))
         .unwrap()
-        .set_len(12 * 1024 * 1024)
+        .set_len(101 * 1024 * 1024)
         .unwrap();
     std::fs::write(dir.path().join("small.txt"), b"x").unwrap();
     let mut app = prompting(&dir);
@@ -296,7 +298,7 @@ fn a_big_file_picked_from_the_list_is_refused_until_the_selection_moves() {
     assert!(matches!(app.input_mode, InputMode::AttachPrompt));
     assert!(!app.has_pending_mutations(), "nothing is sent");
     let error = app.attach.prompt.as_ref().and_then(|p| p.error.clone());
-    assert!(error.unwrap().contains("10 MiB"));
+    assert!(error.unwrap().contains("100 MiB"));
     app.handle_key(key(KeyCode::Down));
     assert!(app.attach.prompt.as_ref().unwrap().error.is_none());
     app.handle_key(key(KeyCode::Enter));
@@ -561,7 +563,7 @@ fn the_picker_draws_the_list_and_a_preview() {
         .map(ratatui::buffer::Cell::symbol)
         .collect();
     assert!(text.contains("old/") && text.contains("Tax-2025.csv"));
-    assert!(text.contains("PDF · 3 B") && text.contains("under 10 MiB"));
+    assert!(text.contains("PDF · 3 B") && text.contains("under 100 MiB"));
     assert!(!text.contains(".hidden"));
     assert!(text.contains('┬'), "preview meets the list rule");
 }

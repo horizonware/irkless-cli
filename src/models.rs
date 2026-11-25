@@ -150,6 +150,13 @@ pub(crate) struct Attachment {
     pub thumbnail_path: Option<String>,
     pub mime_type: Option<String>,
     pub size: Option<i64>,
+    /// When the file will expire (ISO 8601); null until the owner is
+    /// completed and logged. Absent on old servers.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    /// When the file expired. Set means a stub: no file, no thumbnail.
+    #[serde(default)]
+    pub expired_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
