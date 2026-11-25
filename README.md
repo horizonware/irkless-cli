@@ -8,8 +8,9 @@
 # Irkless for the terminal
 
 irkless-cli is a feature-rich, desktop-class task manager for people who spend their
-day in the terminal. It's a full-screen app you drive from the keyboard, with areas,
-projects, tags, search, undo and a weekly review. Run it free and standalone, or with an
+day in the terminal. It's a fullscreen TUI, with comprehensive keyboard and mouse
+support, task organisation via areas, projects, tags, dates, guided reviews and so much
+more. Run it free and standalone, or with an
 [Irkless subscription](https://www.irkless.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=cli)
 to sync one list between all your devices.
 
