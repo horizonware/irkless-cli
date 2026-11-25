@@ -103,7 +103,7 @@ cargo build --release   # the binary is target/release/irkless
 
 ## Getting started
 
-To look around first, `irkless mock` opens the app on sample data, with no setup.
+To look around first, `irkless mock` opens the app on sample data, with no setup. The [quick tour](#a-quick-tour) below uses it.
 
 When you're ready to use it for real, pick one of these:
 
@@ -131,6 +131,60 @@ irkless
 ```
 
 The first launch walks you through the basics.
+
+## A quick tour
+
+It's easier to learn with something to play with, so start on the sample data:
+
+```bash
+irkless mock
+```
+
+Nothing you do in mock is saved, so try anything. Two keys get you out of trouble:
+`?` lists every key, and `Esc` backs out of whatever you're in. `Ctrl+K` shows a
+panel of the keys that work where you are.
+
+1. **Look around.** `j` and `k` move up and down, `Tab` moves between the sidebar,
+   the task list and the info pane, and `Enter` opens what's selected. Jump to a
+   list with `i` Inbox, `t` Today, `u` Upcoming, `s` Someday, `w` Waiting For or
+   `d` Delegated. `[` and `]` go back and forward, like a browser.
+2. **Make an area.** Press `C` then `A`, name it ("Home"), and press `Enter`.
+3. **Add a project to it.** Press `C` then `P`, name it ("Redecorate the hall"),
+   choose your new area with `j`/`k`, and save with `Ctrl+S`.
+4. **Add tasks.** With the project selected in the sidebar, press `n` and type a
+   task on one line. New tasks go into the project you're looking at, and the line
+   can hold everything at once:
+
+   ```
+   Buy paint #shopping (two tins, matt white) friday
+   ```
+
+   That's the title, a tag, a note in brackets and a due date. `@` files the task
+   somewhere else as you type (`Tab` accepts the suggestion), and `d:` makes a date
+   the start date instead (`d:monday`). `N` opens the full form, and `Ctrl+N` adds
+   several tasks at once.
+5. **Edit a task.** Select it and press `e`. `Tab` moves through the fields: tags,
+   notes, start and due dates, flag, Today, repeat. Save with `Ctrl+S`. Dates take
+   plain words, such as "next tuesday" or "in 3 days".
+6. **Reorder.** `J` and `K` move the selected task down and up. `L` nests it under
+   the task above as a subtask, and `H` brings it back out.
+7. **Organise.** `Space` completes a task, `f` flags it, `M` moves it to another
+   project or area, and `m` then `t`, `s` or `w` sends it to Today, Someday or
+   Waiting For. To change several at once, mark them with `x` and use the same keys.
+   `Ctrl+Z` undoes and `Ctrl+Y` redoes.
+8. **Attach a file.** `Tab` to the info pane, choose "Attach file…" and press
+   `Enter`. `Tab` completes the path as you type. Files are kept on our servers,
+   so this needs the [synced version](#sync); mock and local profiles tell you so.
+9. **Search.** `/` finds tasks, projects, areas, tags and lists as you type. `↑`
+   and `↓` choose a result and `Enter` goes to it. `;` followed by the two letters
+   shown beside a row jumps straight to it.
+10. **Change the view.** `1` to `7` switch the sidebar between Lists, Tags, Review,
+    Forecast, Collections, Logbook and Trash. In the task list, `a`, `r`, `o` and
+    `c` filter to actionable, remaining, other people's and completed tasks, and `A`
+    shows everything again. `F` and `O` show only flagged or overdue tasks, and `v`
+    groups tasks by status.
+
+`T` changes the theme, and `q` quits.
 
 ## Sharing a local list between computers
 
@@ -216,6 +270,8 @@ printf '%s' "$IRKLESS_PASSWORD" | irkless --credential-stdin login
 ```
 
 ## Keys you'll use most
+
+Press `?` in the app for the full list.
 
 | Key | Does | Key | Does |
 |---|---|---|---|
