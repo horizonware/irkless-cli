@@ -3,13 +3,13 @@ name = "irkless"
 version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Keyboard-first GTD task manager for the terminal"
+description = "Desktop-class GTD task manager for the terminal: a fullscreen TUI todo list, action list and project manager"
 repository = "https://github.com/horizonware/irkless-cli"
 homepage = "https://www.irkless.com/family/cli/"
 documentation = "https://github.com/horizonware/irkless-cli#readme"
 readme = "README.md"
 rust-version = "1.91"
-keywords = ["gtd", "todo", "tasks", "tui", "productivity"]
+keywords = ["gtd", "todo", "task-manager", "tui", "productivity"]
 categories = ["command-line-utilities"]
 # Allowlist, so agent config, internal docs and README media never ship.
 include = [
