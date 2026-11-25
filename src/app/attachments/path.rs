@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::core::attachments::{PathRefusal, check_size};
 
 /// The file's size when it exists, is a regular file, is readable and fits
-/// the server's 10 MiB cap; otherwise why not. Nothing is sent before this
+/// the server's 100 MiB cap; otherwise why not. Nothing is sent before this
 /// passes.
 pub(crate) fn check_file(path: &Path) -> Result<u64, PathRefusal> {
     let meta = std::fs::metadata(path).map_err(|e| match e.kind() {

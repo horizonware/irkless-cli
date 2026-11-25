@@ -69,10 +69,13 @@ impl App {
                 Style::default().fg(t.text_tertiary),
             ))
         } else if entry.size > MAX_ATTACHMENT_BYTES {
-            Line::from(Span::styled(" ✗ over 10 MiB", Style::default().fg(t.error)))
+            Line::from(Span::styled(
+                " ✗ over 100 MiB",
+                Style::default().fg(t.error),
+            ))
         } else {
             Line::from(Span::styled(
-                " ✓ under 10 MiB",
+                " ✓ under 100 MiB",
                 Style::default().fg(t.success),
             ))
         });
@@ -108,7 +111,7 @@ fn kind(name: &str) -> String {
     .to_string()
 }
 
-/// `512 B`, `212 KB`, `3.4 MB` (binary units, as the 10 MiB cap).
+/// `512 B`, `212 KB`, `3.4 MB` (binary units, as the 100 MiB cap).
 fn human_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
