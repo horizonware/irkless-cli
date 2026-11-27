@@ -481,7 +481,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         modes: &[Mode::AttachPrompt],
         trigger: Trigger::Key("Enter"),
-        desc: "Upload the file (10 MiB max, not undoable); a folder opens",
+        desc: "Upload the file (100 MiB max, not undoable); a folder opens",
         section: Section::Unlisted,
     },
     Binding {

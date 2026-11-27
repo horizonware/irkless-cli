@@ -82,6 +82,10 @@ impl App {
         self.image_preview.visible = false;
         self.image_preview.lines.clear();
 
+        if attachment.expired_at.is_some() {
+            log::debug!("Attachment is an expired stub, not fetching");
+            return false;
+        }
         if !is_previewable_image_attachment(attachment) {
             log::debug!("Attachment is not previewable as an image, skipping");
             return false;
@@ -194,6 +198,8 @@ mod tests {
             thumbnail_path: None,
             mime_type: mime_type.map(str::to_string),
             size: None,
+            expires_at: None,
+            expired_at: None,
         }
     }
 

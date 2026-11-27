@@ -36,6 +36,8 @@ fn attachment(id: &str, name: &str) -> crate::models::Attachment {
         thumbnail_path: None,
         mime_type: None,
         size: Some(3),
+        expires_at: None,
+        expired_at: None,
     }
 }
 
@@ -185,7 +187,7 @@ async fn offline_refuses_and_queues_nothing() {
 }
 
 #[tokio::test]
-async fn a_file_over_ten_mebibytes_is_refused_before_any_call() {
+async fn a_file_over_the_cap_is_refused_before_any_call() {
     let (h, mut app, tmp, _rx) = harness();
     let path = tmp.path().join("big.bin");
     fs::File::create(&path)
@@ -199,7 +201,7 @@ async fn a_file_over_ten_mebibytes_is_refused_before_any_call() {
             .await,
     );
 
-    assert!(app.undo.feedback.as_deref().unwrap().contains("10 MiB"));
+    assert!(app.undo.feedback.as_deref().unwrap().contains("100 MiB"));
     assert!(api.calls.borrow().is_empty());
 }
 

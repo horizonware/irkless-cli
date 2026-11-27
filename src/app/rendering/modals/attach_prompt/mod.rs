@@ -98,9 +98,9 @@ impl App {
             return Line::from(Span::styled(error, Style::default().fg(t.error)));
         }
         let note = if listing.is_some_and(|l| l.truncated) {
-            format!("Showing the first {MAX_ENTRIES} entries. Up to 10 MiB. Can't be undone.")
+            format!("Showing the first {MAX_ENTRIES} entries. Up to 100 MiB. Can't be undone.")
         } else {
-            "Up to 10 MiB. Can't be undone.".to_string()
+            "Up to 100 MiB. Can't be undone.".to_string()
         };
         Line::from(Span::styled(note, Style::default().fg(t.text_tertiary)))
     }

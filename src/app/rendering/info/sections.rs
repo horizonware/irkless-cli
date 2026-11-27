@@ -7,6 +7,7 @@
 //! minimums (a 4-row title block, a 2-row location block) are section
 //! decisions, not layout decisions.
 
+use chrono::{DateTime, Utc};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -14,6 +15,7 @@ use ratatui::{
 
 use super::gtd::{build_gtd_lines_stacked, gtd_boxes_for_task};
 use crate::app::{App, InfoItem, completion_to_circle, hex_to_color};
+use crate::core::attachments::expiry_mark;
 use crate::emoji::normalize_emoji_for_display;
 use crate::models::{Attachment, Task};
 
@@ -411,9 +413,12 @@ impl App {
                 .clone()
                 .unwrap_or_else(|| "Unknown".to_string());
             let is_selected = matches!(selected, Some(InfoItem::Attachment(sel)) if *sel == idx);
-            lines.push(Line::from(Span::styled(
-                format!("📎 {name}"),
+            lines.push(Line::from(attachment_row_spans(
+                att,
+                &name,
                 row_style(is_selected),
+                Style::default().fg(self.current_theme.text_tertiary),
+                Utc::now(),
             )));
         }
         let attach_selected = matches!(selected, Some(InfoItem::AttachFile));
@@ -429,10 +434,84 @@ impl App {
     }
 }
 
+/// One attachment row: the name, then "Expired" for a stub (no fetch or
+/// open is offered for it; delete stays) or the "expires {date}" mark.
+fn attachment_row_spans(
+    att: &Attachment,
+    name: &str,
+    style: Style,
+    dim: Style,
+    now: DateTime<Utc>,
+) -> Vec<Span<'static>> {
+    let mut spans = vec![Span::styled(format!("📎 {name}"), style)];
+    if att.expired_at.is_some() {
+        spans.push(Span::styled(" · Expired", dim));
+    } else if let Some(mark) = expiry_mark(att, now) {
+        spans.push(Span::styled(format!(" · {mark}"), dim));
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
+    use super::attachment_row_spans;
     use crate::app::App;
-    use crate::models::Task;
+    use crate::models::{Attachment, Task};
+    use chrono::{TimeZone, Utc};
+    use ratatui::style::Style;
+
+    fn row(att: &Attachment) -> String {
+        let now = Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
+        attachment_row_spans(att, "a.pdf", Style::default(), Style::default(), now)
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect()
+    }
+
+    fn att(expires: Option<&str>, expired: Option<&str>) -> Attachment {
+        Attachment {
+            id: "a".into(),
+            filename: Some("a.pdf".into()),
+            file_path: None,
+            thumbnail_path: None,
+            mime_type: None,
+            size: None,
+            expires_at: expires.map(Into::into),
+            expired_at: expired.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn an_expired_stub_reads_expired() {
+        assert_eq!(
+            row(&att(None, Some("2026-11-01T00:00:00+00:00"))),
+            "📎 a.pdf · Expired"
+        );
+    }
+
+    #[test]
+    fn the_expiry_mark_shows_only_within_thirty_days() {
+        assert_eq!(
+            row(&att(Some("2026-12-25T12:00:00+00:00"), None)),
+            "📎 a.pdf · expires 25 Dec 2026"
+        );
+        assert_eq!(
+            row(&att(Some("2026-12-26T12:00:00+00:00"), None)),
+            "📎 a.pdf"
+        );
+        assert_eq!(row(&att(None, None)), "📎 a.pdf");
+    }
+
+    #[test]
+    fn old_payloads_without_the_fields_still_load() {
+        let a: Attachment = serde_json::from_str(r#"{"id":"x"}"#).unwrap();
+        assert!(a.expires_at.is_none() && a.expired_at.is_none());
+        let a: Attachment = serde_json::from_str(
+            r#"{"id":"x","expiresAt":"2026-12-01T00:00:00Z","expiredAt":null}"#,
+        )
+        .unwrap();
+        assert!(a.expires_at.is_some());
+    }
 
     fn line_text(line: &ratatui::text::Line<'_>) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
