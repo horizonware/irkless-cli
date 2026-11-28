@@ -286,14 +286,12 @@ Press `?` in the app for the full list.
 - [Mac](https://www.irkless.com/family/mac/?utm_source=github&utm_medium=readme&utm_campaign=cli) and [iPhone and iPad](https://www.irkless.com/family/ios/?utm_source=github&utm_medium=readme&utm_campaign=cli), with Apple Watch, on the way.
 - [AI assistants](https://www.irkless.com/family/ai/?utm_source=github&utm_medium=readme&utm_campaign=cli), through our MCP integration.
 
-## Contributing
+## Feedback
 
-Issues and pull requests are welcome. Please run these before opening a pull request:
+Found a bug or have an idea? Please [open an issue](https://github.com/horizonware/irkless-cli/issues).
+Irkless subscribers can also post on the [Irkless Community forum](https://community.irkless.com/).
 
-```bash
-cargo test
-cargo clippy --all-targets --no-deps
-```
+The CLI is still changing quickly, so we aren't taking pull requests for now.
 
 You're welcome to call the Irkless API from your own tools with your own account.
 That use isn't supported, the API can change without notice, and our
