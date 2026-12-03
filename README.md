@@ -81,8 +81,20 @@ Or with the install script, on macOS, Linux or WSL:
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/horizonware/irkless-cli/releases/latest/download/irkless-installer.sh | sh
 ```
 
+On Windows, we only test under WSL. Install with Cargo or the install script
+inside your WSL distro.
+
+There's also an experimental native Windows build. We don't test it, so expect
+rough edges, and please [open an issue](https://github.com/horizonware/irkless-cli/issues)
+if something breaks:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/horizonware/irkless-cli/releases/latest/download/irkless-installer.ps1 | iex"
+```
+
 Each [release](https://github.com/horizonware/irkless-cli/releases/latest) also has
-downloads for macOS (Apple silicon and Intel) and Linux (x86-64 and Arm), with checksums.
+downloads for macOS (Apple silicon and Intel), Linux (x86-64 and Arm) and
+Windows (x86-64, experimental), with checksums.
 
 Irkless looks its best with a [Nerd Font](https://www.nerdfonts.com/) and a terminal
 that supports true colour, such as Ghostty, kitty, WezTerm, iTerm2 or Alacritty.

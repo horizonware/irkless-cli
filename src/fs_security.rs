@@ -25,5 +25,8 @@ pub(crate) fn set_private_file_permissions(path: &Path) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
+    // Windows: the user-profile ACLs already keep the file private.
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
