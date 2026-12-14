@@ -324,7 +324,7 @@ mod tests {
     fn apply(app: &mut App) {
         match app.take_next_mutation() {
             Some(PendingMutation::MoveToStatusGroup(id, target)) => {
-                commands::move_to_status_group(&mut app.data.tasks, &id, &target, NOW);
+                commands::move_to_status_group(&mut app.data.tasks, &id, &target, NOW, None);
             }
             Some(PendingMutation::ReorderDrop(ReorderDrop::Task {
                 task_id,
@@ -343,7 +343,7 @@ mod tests {
                     restore_status,
                     carried,
                 };
-                commands::reorder_task(&mut app.data.tasks, &task_id, patch, NOW);
+                commands::reorder_task(&mut app.data.tasks, &task_id, patch, NOW, None);
             }
             _ => panic!("expected a group move or a reorder"),
         }

@@ -152,7 +152,13 @@ mod tests {
             restore_status,
             carried,
         };
-        reorder_task(&mut app.data.tasks, &task_id, patch, "2026-09-14T12:00:00Z");
+        reorder_task(
+            &mut app.data.tasks,
+            &task_id,
+            patch,
+            "2026-09-14T12:00:00Z",
+            None,
+        );
     }
 
     fn t(id: &str, parent: Option<&str>, order: &str) -> Task {

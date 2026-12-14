@@ -69,21 +69,17 @@ pub(crate) fn set_gtd_flag(
     let Some(task) = tasks.iter().find(|t| t.id == task_id) else {
         return ChangeSet::default();
     };
-    let today = local_today(now);
-    let release = releases_arrival(task, status, &today, since);
     if status == GtdStatus::Inbox && task.parent_id.is_some() {
-        let mut changes = detach_to_inbox(tasks, task_id, now);
-        if release && let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
-            task.start_date = None;
-            record(&mut changes, task);
-        }
-        return changes;
+        return detach_to_inbox(tasks, task_id, now, since);
     }
+    let today = local_today(now);
     let mut changes = ChangeSet::default();
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
+        let before = gtd::current_status(task);
         gtd::apply_status(task, status);
+        gtd::release_arrival_on_transition(task, before, &today, since);
         let future = gtd::start_date_is_future(task.start_date.as_deref(), &today);
-        if release || flag == GtdFlag::Anytime || (status == GtdStatus::Today && future) {
+        if flag == GtdFlag::Anytime || (status == GtdStatus::Today && future) {
             task.start_date = None;
         }
         task.updated_at = Some(now.to_string());
@@ -95,21 +91,15 @@ pub(crate) fn set_gtd_flag(
     changes
 }
 
-/// D3: moving an arrived task to a status other than Today, from a different
-/// status (or none), clears its start date. A write that keeps the status
-/// keeps the date; moving to Today keeps it too (the task joins Today's main
-/// area). `today` is the local `YYYY-MM-DD`.
-fn releases_arrival(task: &Task, status: GtdStatus, today: &str, since: Option<NaiveDate>) -> bool {
-    status != GtdStatus::Today
-        && gtd::current_status(task) != Some(status)
-        && NaiveDate::parse_from_str(today, "%Y-%m-%d")
-            .is_ok_and(|day| gtd::arrived(task, day, since))
-}
-
 /// Inbox on a subtask: clear `parent_id` and the container, set Inbox, and
 /// re-rank it as a root directly after its former parent's block. The
 /// former parent is never touched.
-pub(super) fn detach_to_inbox(tasks: &mut [Task], task_id: &str, now: &str) -> ChangeSet {
+pub(super) fn detach_to_inbox(
+    tasks: &mut [Task],
+    task_id: &str,
+    now: &str,
+    since: Option<NaiveDate>,
+) -> ChangeSet {
     let mut changes = ChangeSet::default();
     let Some(parent_id) = tasks
         .iter()
@@ -130,7 +120,9 @@ pub(super) fn detach_to_inbox(tasks: &mut [Task], task_id: &str, now: &str) -> C
     let order = service::rank_for_slot(&rows, &slot, &[task_id.to_string()]);
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
         task.parent_id = None;
+        let before = gtd::current_status(task);
         gtd::apply_status(task, GtdStatus::Inbox);
+        gtd::release_arrival_on_transition(task, before, &local_today(now), since);
         task.order = Some(order);
         task.updated_at = Some(now.to_string());
         record(&mut changes, task);
@@ -193,12 +185,13 @@ pub(crate) fn move_task(
     task_id: &str,
     target: &LocationTarget,
     now: &str,
+    since: Option<NaiveDate>,
 ) -> ChangeSet {
     let Some(task) = tasks.iter().find(|t| t.id == task_id) else {
         return ChangeSet::default();
     };
     if task.parent_id.is_some() && matches!(target, LocationTarget::Inbox) {
-        return detach_to_inbox(tasks, task_id, now);
+        return detach_to_inbox(tasks, task_id, now, since);
     }
     let root_id = container_root(tasks, task_id);
     let mut changes = ChangeSet::default();
@@ -207,8 +200,13 @@ pub(crate) fn move_task(
         task.project_id = project_id;
         task.area_id = area_id;
         match target {
-            // D2: inbox = unprocessed — exclusive status, container cleared.
-            LocationTarget::Inbox => gtd::apply_status(task, GtdStatus::Inbox),
+            // D2: inbox = unprocessed — exclusive status, container cleared;
+            // a transition releases an arrived start date (D3).
+            LocationTarget::Inbox => {
+                let before = gtd::current_status(task);
+                gtd::apply_status(task, GtdStatus::Inbox);
+                gtd::release_arrival_on_transition(task, before, &local_today(now), since);
+            }
             // D2: container assignment clears inbox only (falls back to anytime).
             LocationTarget::Project(_) | LocationTarget::Area(_) => {
                 gtd::apply_container_assignment(task);
@@ -270,12 +268,13 @@ pub(crate) fn edit_task(
     task_id: &str,
     patch: TaskEditPatch,
     now: &str,
+    since: Option<NaiveDate>,
 ) -> ChangeSet {
     let Some(task) = tasks.iter().find(|t| t.id == task_id) else {
         return ChangeSet::default();
     };
     if task.parent_id.is_some() {
-        return edit_subtask(tasks, task_id, &patch, now);
+        return edit_subtask(tasks, task_id, &patch, now, since);
     }
     let mut changes = ChangeSet::default();
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
@@ -301,7 +300,10 @@ pub(crate) fn edit_task(
                 TaskEditLocation::Project(_) | TaskEditLocation::Area(_) => GtdStatus::Anytime,
             }
         };
+        let before = gtd::current_status(task);
         gtd::apply_status(task, status);
+        // D3: a status change releases an arrived start date (the form's).
+        gtd::release_arrival_on_transition(task, before, &local_today(now), since);
         // D2: a future start date clears today (task surfaces in Scheduled).
         gtd::clear_today_if_deferred(task, now);
         task.updated_at = Some(now.to_string());
@@ -311,7 +313,13 @@ pub(crate) fn edit_task(
     changes
 }
 
-fn edit_subtask(tasks: &mut [Task], task_id: &str, patch: &TaskEditPatch, now: &str) -> ChangeSet {
+fn edit_subtask(
+    tasks: &mut [Task],
+    task_id: &str,
+    patch: &TaskEditPatch,
+    now: &str,
+    since: Option<NaiveDate>,
+) -> ChangeSet {
     let Some(before) = tasks.iter().find(|t| t.id == task_id).cloned() else {
         return ChangeSet::default();
     };
@@ -324,12 +332,18 @@ fn edit_subtask(tasks: &mut [Task], task_id: &str, patch: &TaskEditPatch, now: &
     if location_changed {
         match &patch.location {
             TaskEditLocation::Inbox => {
-                let mut detached = detach_to_inbox(tasks, task_id, now);
+                let mut detached = detach_to_inbox(tasks, task_id, now, since);
                 changes.updated_tasks.append(&mut detached.updated_tasks);
             }
-            TaskEditLocation::SomedayMaybe => set_own_status(tasks, task_id, GtdStatus::Someday),
-            TaskEditLocation::WaitingFor => set_own_status(tasks, task_id, GtdStatus::Waiting),
-            TaskEditLocation::Delegated => set_own_status(tasks, task_id, GtdStatus::Delegated),
+            TaskEditLocation::SomedayMaybe => {
+                set_own_status(tasks, task_id, GtdStatus::Someday, now, since);
+            }
+            TaskEditLocation::WaitingFor => {
+                set_own_status(tasks, task_id, GtdStatus::Waiting, now, since);
+            }
+            TaskEditLocation::Delegated => {
+                set_own_status(tasks, task_id, GtdStatus::Delegated, now, since);
+            }
             TaskEditLocation::Project(id) => {
                 move_hierarchy_to(tasks, task_id, Some(id.clone()), None, now, &mut changes);
             }
@@ -357,9 +371,17 @@ fn edit_subtask(tasks: &mut [Task], task_id: &str, patch: &TaskEditPatch, now: &
     changes
 }
 
-fn set_own_status(tasks: &mut [Task], task_id: &str, status: GtdStatus) {
+fn set_own_status(
+    tasks: &mut [Task],
+    task_id: &str,
+    status: GtdStatus,
+    now: &str,
+    since: Option<NaiveDate>,
+) {
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
+        let before = gtd::current_status(task);
         gtd::apply_status(task, status);
+        gtd::release_arrival_on_transition(task, before, &local_today(now), since);
     }
 }
 
@@ -434,6 +456,7 @@ mod tests {
             "t1",
             &LocationTarget::Project("p1".into()),
             NOW,
+            None,
         );
 
         assert_eq!(tasks[0].project_id.as_deref(), Some("p1"));
@@ -495,86 +518,6 @@ mod tests {
         assert_eq!(get(&tasks, "c1").start_date.as_deref(), Some("2020-01-01"));
     }
 
-    // ── D3: a status transition releases an arrived start date ─────────
-
-    const SINCE: Option<NaiveDate> = NaiveDate::from_ymd_opt(2026, 5, 1);
-
-    /// A root that arrived on 2026-05-04 (NOW is 2026-05-06), cutoff 05-01.
-    fn arrived(status: fn(&mut Task)) -> Vec<Task> {
-        let mut t = Task {
-            project_id: Some("p1".into()),
-            start_date: Some("2026-05-04".into()),
-            ..task("t1")
-        };
-        status(&mut t);
-        vec![t]
-    }
-
-    #[test]
-    fn a_transition_off_an_arrived_task_clears_its_start_date() {
-        for flag in [
-            GtdFlag::Inbox,
-            GtdFlag::SomedayMaybe,
-            GtdFlag::WaitingFor,
-            GtdFlag::Delegated,
-            GtdFlag::Anytime,
-        ] {
-            let mut tasks = arrived(|t| t.is_in_today = false);
-            let changes = set_gtd_flag(&mut tasks, "t1", flag.clone(), NOW, SINCE);
-            assert!(tasks[0].start_date.is_none(), "{flag:?} releases it");
-            assert_eq!(changes.updated_tasks[0].start_date, None, "{flag:?} synced");
-        }
-    }
-
-    #[test]
-    fn moving_an_arrived_task_to_today_keeps_its_date() {
-        let mut tasks = arrived(|t| t.is_anytime = true);
-        set_gtd_flag(&mut tasks, "t1", GtdFlag::Today, NOW, SINCE);
-        assert!(tasks[0].is_in_today);
-        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-04"));
-    }
-
-    #[test]
-    fn a_write_that_keeps_the_status_keeps_the_date() {
-        let mut tasks = arrived(|t| t.is_in_someday_maybe = true);
-        set_gtd_flag(&mut tasks, "t1", GtdFlag::SomedayMaybe, NOW, SINCE);
-        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-04"));
-    }
-
-    #[test]
-    fn move_to_anytime_always_clears_the_start_date() {
-        // Already Anytime: no transition, but Move to Anytime clears it (D4).
-        let mut tasks = arrived(|t| t.is_anytime = true);
-        set_gtd_flag(&mut tasks, "t1", GtdFlag::Anytime, NOW, SINCE);
-        assert!(tasks[0].is_anytime && tasks[0].start_date.is_none());
-        // A future defer date goes too.
-        let mut tasks = arrived(|t| t.start_date = Some("2099-01-01".into()));
-        set_gtd_flag(&mut tasks, "t1", GtdFlag::Anytime, NOW, SINCE);
-        assert!(tasks[0].start_date.is_none());
-    }
-
-    #[test]
-    fn a_start_date_that_has_not_arrived_is_kept() {
-        // Before the cutoff (not an arrival) and the unknown-cutoff rule.
-        let mut tasks = arrived(|t| t.start_date = Some("2026-04-20".into()));
-        set_gtd_flag(&mut tasks, "t1", GtdFlag::SomedayMaybe, NOW, SINCE);
-        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-04-20"));
-        let mut tasks = arrived(|_| {});
-        set_gtd_flag(&mut tasks, "t1", GtdFlag::WaitingFor, NOW, None);
-        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-04"));
-    }
-
-    #[test]
-    fn an_arrived_subtask_sent_to_inbox_detaches_without_its_date() {
-        let mut tasks = family();
-        tasks[1].start_date = Some("2026-05-04".into());
-        let changes = set_gtd_flag(&mut tasks, "c1", GtdFlag::Inbox, NOW, SINCE);
-        let c1 = get(&tasks, "c1");
-        assert!(c1.parent_id.is_none() && c1.is_in_inbox && c1.start_date.is_none());
-        assert_eq!(changes.updated_tasks.len(), 1);
-        assert_eq!(changes.updated_tasks[0].start_date, None);
-    }
-
     #[test]
     fn inbox_on_a_subtask_detaches_it_after_its_former_parents_block() {
         let mut tasks = family();
@@ -601,6 +544,7 @@ mod tests {
             "c1",
             &LocationTarget::Project("p2".into()),
             NOW,
+            None,
         );
         for id in ["p", "c1", "c2"] {
             let t = get(&tasks, id);
@@ -621,7 +565,7 @@ mod tests {
     #[test]
     fn m_to_inbox_on_a_subtask_is_a_detach_that_never_touches_the_parent() {
         let mut tasks = family();
-        let changes = move_task(&[], &mut tasks, "c2", &LocationTarget::Inbox, NOW);
+        let changes = move_task(&[], &mut tasks, "c2", &LocationTarget::Inbox, NOW, None);
         assert!(get(&tasks, "c2").parent_id.is_none());
         assert_eq!(get(&tasks, "p").project_id.as_deref(), Some("p1"));
         assert_eq!(changes.updated_tasks.len(), 1);
@@ -651,14 +595,14 @@ mod tests {
         let mut patch = patch_for(get(&tasks, "p"));
         patch.title = "Renamed".to_string();
         patch.completion_independent = Some(false);
-        edit_task(&mut tasks, "p", patch.clone(), NOW);
+        edit_task(&mut tasks, "p", patch.clone(), NOW, None);
         assert!(
             !get(&tasks, "p").options_edited,
             "unchanged option: not sent"
         );
 
         patch.completion_independent = Some(true);
-        edit_task(&mut tasks, "p", patch, NOW);
+        edit_task(&mut tasks, "p", patch, NOW, None);
         let p = get(&tasks, "p");
         assert!(p.options_edited && p.is_completion_independent());
         assert_eq!(
@@ -672,7 +616,7 @@ mod tests {
         let mut tasks = family();
         let mut patch = patch_for(get(&tasks, "c1"));
         patch.title = "renamed".into();
-        edit_task(&mut tasks, "c1", patch, NOW);
+        edit_task(&mut tasks, "c1", patch, NOW, None);
         let c1 = get(&tasks, "c1");
         assert_eq!(c1.title, "renamed");
         assert!(!gtd::has_own_status(c1), "no own status invented");
@@ -691,7 +635,7 @@ mod tests {
         ];
         let mut patch = patch_for(get(&tasks, "ic"));
         patch.title = "x".into();
-        edit_task(&mut tasks, "ic", patch, NOW);
+        edit_task(&mut tasks, "ic", patch, NOW, None);
         assert_eq!(get(&tasks, "ic").parent_id.as_deref(), Some("ip"));
     }
 
@@ -700,7 +644,7 @@ mod tests {
         let mut tasks = family();
         let mut patch = patch_for(get(&tasks, "c1"));
         patch.location = TaskEditLocation::Project("p2".into());
-        let changes = edit_task(&mut tasks, "c1", patch, NOW);
+        let changes = edit_task(&mut tasks, "c1", patch, NOW, None);
         for id in ["p", "c1", "c2"] {
             assert_eq!(get(&tasks, id).project_id.as_deref(), Some("p2"), "{id}");
         }
@@ -712,12 +656,12 @@ mod tests {
         let mut tasks = family();
         let mut patch = patch_for(get(&tasks, "c1"));
         patch.is_in_today = true;
-        edit_task(&mut tasks, "c1", patch, NOW);
+        edit_task(&mut tasks, "c1", patch, NOW, None);
         assert!(get(&tasks, "c1").is_in_today);
 
         let mut patch = patch_for(get(&tasks, "c1"));
         patch.is_in_today = false;
-        edit_task(&mut tasks, "c1", patch, NOW);
+        edit_task(&mut tasks, "c1", patch, NOW, None);
         assert!(
             !gtd::has_own_status(get(&tasks, "c1")),
             "back to inheriting"
@@ -742,6 +686,7 @@ mod tests {
                 carried: vec![],
             },
             NOW,
+            None,
         );
         let c1 = get(&tasks, "c1");
         assert_eq!(c1.order.as_deref(), Some("0|hk"));
@@ -756,7 +701,7 @@ mod tests {
         let mut tasks = family();
         let mut patch = patch_for(get(&tasks, "p"));
         patch.location = TaskEditLocation::Project("p9".into());
-        edit_task(&mut tasks, "p", patch, NOW);
+        edit_task(&mut tasks, "p", patch, NOW, None);
         assert_eq!(get(&tasks, "c2").project_id.as_deref(), Some("p9"));
         assert!(get(&tasks, "c2").area_id.is_none());
     }

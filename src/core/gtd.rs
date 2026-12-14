@@ -204,9 +204,11 @@ pub(crate) fn parse_arrivals_since(value: Option<&str>) -> Option<NaiveDate> {
 /// Arrival (`update-today-arrivals` D1): not a recurring template, and the
 /// `start_date` is on or before `today` and on or after the account's
 /// cutoff. An unknown cutoff (`None`: null, an old payload, not fetched yet)
-/// is `today` — the old exact-day rule. Date-only; status flags are ignored,
-/// so a Someday, Waiting or Delegated task arrives too. Derived, never
-/// written.
+/// is `today` — the old exact-day rule — and a cutoff later than `today`
+/// (a UTC registration date seen west of UTC) is clamped to it, so today's
+/// arrivals are never hidden (server `TaskQuery` / `hasArrived`). Date-only;
+/// status flags are ignored, so a Someday, Waiting or Delegated task arrives
+/// too. Derived, never written.
 pub(crate) fn arrived(task: &Task, today: NaiveDate, since: Option<NaiveDate>) -> bool {
     if task.is_template {
         return false;
@@ -214,7 +216,29 @@ pub(crate) fn arrived(task: &Task, today: NaiveDate, since: Option<NaiveDate>) -
     task.start_date
         .as_deref()
         .and_then(parse_date_prefix)
-        .is_some_and(|start| start <= today && start >= since.unwrap_or(today))
+        .is_some_and(|start| start <= today && start >= since.map_or(today, |s| s.min(today)))
+}
+
+/// D3: after a status write, release an arrived start date when the write
+/// was a status *transition* — `before` (the task's status flag before the
+/// write) differs from the status it carries now — to anything but Today.
+/// Moving to Today keeps the date (the task joins Today's main area); a write
+/// that keeps the status, or only clears flags, keeps it. `today` is the
+/// local date (`YYYY-MM-DD` or an RFC 3339 prefix).
+pub(crate) fn release_arrival_on_transition(
+    task: &mut Task,
+    before: Option<GtdStatus>,
+    today: &str,
+    since: Option<NaiveDate>,
+) {
+    let after = current_status(task);
+    if after.is_some()
+        && after != before
+        && after != Some(GtdStatus::Today)
+        && parse_date_prefix(today).is_some_and(|day| arrived(task, day, since))
+    {
+        task.start_date = None;
+    }
 }
 
 /// The Arrived cue (D4/D5): an open arrived task without the Today status.
@@ -576,6 +600,17 @@ mod tests {
         let today = day("2026-07-06");
         assert!(arrived(&starting("2026-07-06"), today, None));
         assert!(!arrived(&starting("2026-07-05"), today, None));
+    }
+
+    #[test]
+    fn a_cutoff_after_today_is_clamped_to_the_exact_day_rule() {
+        let today = day("2026-07-06");
+        let later = Some(day("2026-07-07"));
+        assert!(
+            arrived(&starting("2026-07-06"), today, later),
+            "today's arrival kept"
+        );
+        assert!(!arrived(&starting("2026-07-05"), today, later));
     }
 
     #[test]

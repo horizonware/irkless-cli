@@ -113,6 +113,7 @@ fn reorder_task_applies_reorder_patch() {
             carried: vec![],
         },
         NOW,
+        None,
     );
 
     assert_eq!(tasks[0].order.as_deref(), Some("0|z"));
@@ -141,6 +142,7 @@ fn reorder_into_a_project_alone_still_takes_the_task_out_of_the_inbox() {
             carried: vec![],
         },
         NOW,
+        None,
     );
 
     assert_eq!(tasks[0].project_id.as_deref(), Some("p1"));
@@ -166,6 +168,7 @@ fn reorder_task_nesting_sets_parent_and_clears_status() {
             carried: vec![],
         },
         NOW,
+        None,
     );
 
     assert_eq!(tasks[0].parent_id.as_deref(), Some("parent-1"));
@@ -195,6 +198,7 @@ fn reorder_task_detach_restores_view_status() {
             carried: vec![],
         },
         NOW,
+        None,
     );
 
     assert_eq!(tasks[0].parent_id, None);
@@ -272,6 +276,7 @@ fn edit_task_applies_patch_and_records_single_update() {
             on_complete: None,
         },
         NOW,
+        None,
     );
 
     assert_eq!(tasks[0].title, "New");
@@ -311,6 +316,7 @@ fn edit_task_future_start_date_clears_today() {
             on_complete: None,
         },
         NOW,
+        None,
     );
 
     assert!(!tasks[0].is_in_today, "future defer clears today (D2)");

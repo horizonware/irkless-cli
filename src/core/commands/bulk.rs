@@ -165,7 +165,14 @@ pub(crate) fn apply_bulk(
         }
         BulkAction::Move(target) => {
             for id in &targets {
-                changes.merge(move_task(&ws.projects, &mut ws.tasks, id, target, now));
+                changes.merge(move_task(
+                    &ws.projects,
+                    &mut ws.tasks,
+                    id,
+                    target,
+                    now,
+                    since,
+                ));
             }
         }
         BulkAction::Gtd(flag) => {

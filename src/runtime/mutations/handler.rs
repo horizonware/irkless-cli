@@ -209,6 +209,7 @@ pub(crate) trait MutationHandler {
             &task_id,
             &target.location_target(),
             &now,
+            ctx.arrivals_since,
         );
         self.commit(ctx, Commit::new("Move task", workspace, changes))
             .await
@@ -224,7 +225,13 @@ pub(crate) trait MutationHandler {
         let now = chrono::Utc::now().to_rfc3339();
         let patch = task_edit_patch_from_form(&form);
         let mut workspace = ctx.workspace.clone();
-        let changes = commands::edit_task(&mut workspace.tasks, task_id, patch, &now);
+        let changes = commands::edit_task(
+            &mut workspace.tasks,
+            task_id,
+            patch,
+            &now,
+            ctx.arrivals_since,
+        );
         self.commit(ctx, Commit::new("Edit task", workspace, changes))
             .await
     }
@@ -237,7 +244,13 @@ pub(crate) trait MutationHandler {
     ) -> MutationOutcome {
         let now = chrono::Utc::now().to_rfc3339();
         let mut workspace = ctx.workspace.clone();
-        let changes = commands::reorder_task(&mut workspace.tasks, &task_id, patch, &now);
+        let changes = commands::reorder_task(
+            &mut workspace.tasks,
+            &task_id,
+            patch,
+            &now,
+            ctx.arrivals_since,
+        );
         self.commit(ctx, Commit::new("Reorder", workspace, changes).reorder())
             .await
     }
@@ -282,7 +295,13 @@ pub(crate) trait MutationHandler {
     ) -> MutationOutcome {
         let now = chrono::Utc::now().to_rfc3339();
         let mut workspace = ctx.workspace.clone();
-        let changes = commands::move_to_status_group(&mut workspace.tasks, &id, &target, &now);
+        let changes = commands::move_to_status_group(
+            &mut workspace.tasks,
+            &id,
+            &target,
+            &now,
+            ctx.arrivals_since,
+        );
         if changes.is_empty() {
             return MutationOutcome::default();
         }

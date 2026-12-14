@@ -268,6 +268,7 @@ pub(crate) fn reorder_task(
     task_id: &str,
     patch: TaskReorderPatch,
     now: &str,
+    since: Option<chrono::NaiveDate>,
 ) -> ChangeSet {
     let mut changes = ChangeSet::default();
     // Guard every rank this patch stores against the whole task set, in
@@ -321,8 +322,12 @@ pub(crate) fn reorder_task(
                 // parent's placement until given its own (defer date kept).
                 gtd::clear_status_flags(task);
             } else if let Some(status) = patch.restore_status {
-                // Detaching re-applies the view context it landed in.
+                // Detaching re-applies the view context it landed in; a
+                // status change releases an arrived start date (D3).
+                let before = gtd::current_status(task);
                 gtd::apply_status(task, status);
+                let today = hierarchy::local_today(now);
+                gtd::release_arrival_on_transition(task, before, &today, since);
             }
         }
         task.updated_at = Some(now.to_string());
@@ -590,5 +595,7 @@ pub(crate) fn mark_project_reviewed(
     changes
 }
 
+#[cfg(test)]
+mod arrival_tests;
 #[cfg(test)]
 mod tests;

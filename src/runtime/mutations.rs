@@ -540,6 +540,7 @@ mod tests {
             &form.editing_task_id.clone().unwrap(),
             patch,
             "now",
+            None,
         );
         let payload = serde_json::to_value(task_to_api_json(&tasks[0])).unwrap();
         assert_eq!(tasks[0].title, "Send it");

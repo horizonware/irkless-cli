@@ -5,7 +5,10 @@
 //! puts it in the new group. One `ChangeSet`: one undo entry, one push.
 
 use super::ChangeSet;
+use chrono::NaiveDate;
+
 use super::hierarchy::local_today;
+use crate::core::gtd;
 use crate::core::status_groups::{GroupMove, apply_group_move};
 use crate::models::Task;
 
@@ -14,11 +17,15 @@ pub(crate) fn move_to_status_group(
     task_id: &str,
     target: &GroupMove,
     now: &str,
+    since: Option<NaiveDate>,
 ) -> ChangeSet {
     let today = local_today(now);
     let mut changes = ChangeSet::default();
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id && !t.is_header()) {
+        let before = gtd::current_status(task);
         apply_group_move(task, target, &today);
+        // D3: a group move that changes the status releases an arrival.
+        gtd::release_arrival_on_transition(task, before, &today, since);
         task.updated_at = Some(now.to_string());
         changes.updated_task(task);
     }
@@ -39,8 +46,13 @@ mod tests {
             ..task("t")
         }];
         let before = tasks[0].clone();
-        let changes =
-            move_to_status_group(&mut tasks, "t", &GroupMove::Active, "2026-09-14T12:00:00Z");
+        let changes = move_to_status_group(
+            &mut tasks,
+            "t",
+            &GroupMove::Active,
+            "2026-09-14T12:00:00Z",
+            None,
+        );
         assert_eq!(changes.updated_tasks.len(), 1);
         let after = &tasks[0];
         assert!(!after.is_in_someday_maybe && after.is_anytime);
@@ -54,8 +66,13 @@ mod tests {
             task_type: Some(crate::models::TaskType::Header),
             ..task("h")
         }];
-        let changes =
-            move_to_status_group(&mut tasks, "h", &GroupMove::Someday, "2026-09-14T12:00:00Z");
+        let changes = move_to_status_group(
+            &mut tasks,
+            "h",
+            &GroupMove::Someday,
+            "2026-09-14T12:00:00Z",
+            None,
+        );
         assert!(changes.is_empty());
     }
 }
