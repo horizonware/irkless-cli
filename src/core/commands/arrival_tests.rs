@@ -208,3 +208,104 @@ fn a_detach_into_a_status_context_releases_an_arrived_date() {
     let c1 = get(&tasks, "c1");
     assert!(c1.parent_id.is_none() && c1.is_in_someday_maybe && c1.start_date.is_none());
 }
+
+// ── D3 never clears a date the same write sets ─────────────────────
+
+#[test]
+fn an_edit_that_changes_the_status_and_sets_the_date_keeps_the_new_date() {
+    // Arrived 05-04 → Someday with a new start of today: the form's date stays.
+    let mut tasks = arrived(|t| t.is_anytime = true);
+    let mut patch = edit(&tasks[0], TaskEditLocation::SomedayMaybe, false);
+    patch.start_date = Some("2026-05-06".into());
+    edit_task(&mut tasks, "t1", patch, NOW, SINCE);
+    assert!(tasks[0].is_in_someday_maybe);
+    assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-06"));
+
+    // No date before → Waiting with a start of today: kept.
+    let mut tasks = vec![Task {
+        project_id: Some("p1".into()),
+        is_anytime: true,
+        ..task("t1")
+    }];
+    let mut patch = edit(&tasks[0], TaskEditLocation::WaitingFor, false);
+    patch.start_date = Some("2026-05-06".into());
+    edit_task(&mut tasks, "t1", patch, NOW, SINCE);
+    assert!(tasks[0].is_waiting_for);
+    assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-06"));
+}
+
+#[test]
+fn a_subtask_edit_that_changes_the_status_and_sets_the_date_keeps_the_new_date() {
+    let mut tasks = family();
+    let mut patch = edit(&tasks[1], TaskEditLocation::WaitingFor, false);
+    patch.start_date = Some("2026-05-05".into());
+    edit_task(&mut tasks, "c1", patch, NOW, SINCE);
+    let c1 = get(&tasks, "c1");
+    assert!(c1.is_waiting_for);
+    assert_eq!(c1.start_date.as_deref(), Some("2026-05-05"));
+
+    let mut tasks = family();
+    let mut patch = edit(&tasks[1], TaskEditLocation::Inbox, false);
+    patch.start_date = Some("2026-05-06".into());
+    edit_task(&mut tasks, "c1", patch, NOW, SINCE);
+    let c1 = get(&tasks, "c1");
+    assert!(c1.parent_id.is_none() && c1.is_in_inbox);
+    assert_eq!(c1.start_date.as_deref(), Some("2026-05-06"));
+}
+
+#[test]
+fn an_upcoming_move_to_today_keeps_the_date_it_sets() {
+    let mut tasks = vec![Task {
+        project_id: Some("p1".into()),
+        is_in_someday_maybe: true,
+        ..task("t1")
+    }];
+    move_to_status_group(
+        &mut tasks,
+        "t1",
+        &GroupMove::Upcoming("2026-05-06".into()),
+        NOW,
+        SINCE,
+    );
+    assert!(!tasks[0].is_in_someday_maybe);
+    assert_eq!(
+        tasks[0].start_date.as_deref().map(|s| &s[..10]),
+        Some("2026-05-06")
+    );
+}
+
+#[test]
+fn an_edit_that_reformats_an_unchanged_date_still_releases_it() {
+    // The same day in another spelling is no new date: D3 still applies.
+    let mut tasks = arrived(|t| t.is_anytime = true);
+    let mut patch = edit(&tasks[0], TaskEditLocation::SomedayMaybe, false);
+    patch.start_date = Some("2026-05-04T00:00:00Z".into());
+    edit_task(&mut tasks, "t1", patch, NOW, SINCE);
+    assert!(tasks[0].is_in_someday_maybe && tasks[0].start_date.is_none());
+}
+
+// ── a flag-less task is in its derived status (no false transition) ─
+
+#[test]
+fn a_title_edit_on_a_completed_arrived_task_keeps_its_date() {
+    // The server derives no isAnytime for a completed row: no flag at all.
+    let mut tasks = vec![Task {
+        project_id: Some("p1".into()),
+        start_date: Some("2026-05-04".into()),
+        is_completed: true,
+        completed_at: Some("2026-05-06T09:00:00Z".into()),
+        ..task("t1")
+    }];
+    let mut patch = edit(&tasks[0], TaskEditLocation::Project("p1".into()), false);
+    patch.title = "renamed".into();
+    edit_task(&mut tasks, "t1", patch, NOW, SINCE);
+    assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-04"));
+}
+
+#[test]
+fn moving_an_unflagged_arrived_root_to_inbox_still_releases_it() {
+    // Derived Anytime (project, no flag) → Inbox is a transition.
+    let mut tasks = arrived(|_| {});
+    move_task(&[], &mut tasks, "t1", &LocationTarget::Inbox, NOW, SINCE);
+    assert!(tasks[0].is_in_inbox && tasks[0].start_date.is_none());
+}

@@ -44,24 +44,28 @@ pub(crate) const fn has_own_status(task: &Task) -> bool {
         || task.is_delegated
 }
 
-/// The status flag a task carries, `None` when it has none. Contradictory
-/// flags resolve by the server's precedence: Today, Waiting, Delegated,
-/// Someday, Inbox, Anytime.
-pub(crate) const fn current_status(task: &Task) -> Option<GtdStatus> {
+/// The status a task is in for D3 (web `currentGtdStatus`, Apple
+/// `GtdTransitions.status(of:)`): its flag, contradictory flags resolved by
+/// the server's precedence (Today, Waiting, Delegated, Someday, Inbox,
+/// Anytime). A task with no flag (the server derives neither `isAnytime` nor
+/// `isInInbox` for a completed or scheduled row) is Anytime with a container,
+/// Inbox without — so a write that only spells that status out is no
+/// transition.
+pub(crate) const fn current_status(task: &Task) -> GtdStatus {
     if task.is_in_today {
-        Some(GtdStatus::Today)
+        GtdStatus::Today
     } else if task.is_waiting_for {
-        Some(GtdStatus::Waiting)
+        GtdStatus::Waiting
     } else if task.is_delegated {
-        Some(GtdStatus::Delegated)
+        GtdStatus::Delegated
     } else if task.is_in_someday_maybe {
-        Some(GtdStatus::Someday)
+        GtdStatus::Someday
     } else if task.is_in_inbox {
-        Some(GtdStatus::Inbox)
-    } else if task.is_anytime {
-        Some(GtdStatus::Anytime)
+        GtdStatus::Inbox
+    } else if task.is_anytime || task.project_id.is_some() || task.area_id.is_some() {
+        GtdStatus::Anytime
     } else {
-        None
+        GtdStatus::Inbox
     }
 }
 
@@ -220,21 +224,27 @@ pub(crate) fn arrived(task: &Task, today: NaiveDate, since: Option<NaiveDate>) -
 }
 
 /// D3: after a status write, release an arrived start date when the write
-/// was a status *transition* — `before` (the task's status flag before the
-/// write) differs from the status it carries now — to anything but Today.
+/// was a status *transition* — `before` (`current_status` before the write)
+/// differs from the status the task is in now — to anything but Today.
 /// Moving to Today keeps the date (the task joins Today's main area); a write
-/// that keeps the status, or only clears flags, keeps it. `today` is the
-/// local date (`YYYY-MM-DD` or an RFC 3339 prefix).
+/// that keeps the status keeps it. Only a date the write left unchanged is
+/// released: `start_before` is the start date before the write, so a move
+/// that also sets a date (a form edit, an Upcoming move to today) keeps the
+/// new one (server `TaskWriter` compares the date before and after). `today`
+/// is the local date (`YYYY-MM-DD` or an RFC 3339 prefix).
 pub(crate) fn release_arrival_on_transition(
     task: &mut Task,
-    before: Option<GtdStatus>,
+    before: GtdStatus,
+    start_before: Option<&str>,
     today: &str,
     since: Option<NaiveDate>,
 ) {
     let after = current_status(task);
-    if after.is_some()
-        && after != before
-        && after != Some(GtdStatus::Today)
+    let date_kept = task.start_date.as_deref().and_then(parse_date_prefix)
+        == start_before.and_then(parse_date_prefix);
+    if after != before
+        && after != GtdStatus::Today
+        && date_kept
         && parse_date_prefix(today).is_some_and(|day| arrived(task, day, since))
     {
         task.start_date = None;
@@ -684,15 +694,25 @@ mod tests {
     #[test]
     fn current_status_follows_the_server_precedence() {
         let mut t = task();
-        assert_eq!(current_status(&t), None);
         t.is_anytime = true;
-        assert_eq!(current_status(&t), Some(GtdStatus::Anytime));
+        assert_eq!(current_status(&t), GtdStatus::Anytime);
         t.is_in_someday_maybe = true;
-        assert_eq!(current_status(&t), Some(GtdStatus::Someday));
+        assert_eq!(current_status(&t), GtdStatus::Someday);
         t.is_waiting_for = true;
-        assert_eq!(current_status(&t), Some(GtdStatus::Waiting));
+        assert_eq!(current_status(&t), GtdStatus::Waiting);
         t.is_in_today = true;
-        assert_eq!(current_status(&t), Some(GtdStatus::Today));
+        assert_eq!(current_status(&t), GtdStatus::Today);
+    }
+
+    #[test]
+    fn a_task_without_a_flag_is_derived_anytime_or_inbox() {
+        let mut t = task();
+        assert_eq!(current_status(&t), GtdStatus::Inbox, "no container");
+        t.project_id = Some("p".into());
+        assert_eq!(current_status(&t), GtdStatus::Anytime, "in a project");
+        t.project_id = None;
+        t.area_id = Some("a".into());
+        assert_eq!(current_status(&t), GtdStatus::Anytime, "in an area");
     }
 
     #[test]

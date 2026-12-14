@@ -298,6 +298,10 @@ pub(crate) fn reorder_task(
     let order = writes.next().map(|(_, rank)| rank).unwrap_or_default();
     let carried: Vec<(String, String)> = writes.collect();
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
+        // D3 is judged against the task before the write (its derived status
+        // reads the container this drop may change).
+        let before = gtd::current_status(task);
+        let start_before = task.start_date.clone();
         if !order.is_empty() {
             task.order = Some(order);
         }
@@ -324,10 +328,15 @@ pub(crate) fn reorder_task(
             } else if let Some(status) = patch.restore_status {
                 // Detaching re-applies the view context it landed in; a
                 // status change releases an arrived start date (D3).
-                let before = gtd::current_status(task);
                 gtd::apply_status(task, status);
                 let today = hierarchy::local_today(now);
-                gtd::release_arrival_on_transition(task, before, &today, since);
+                gtd::release_arrival_on_transition(
+                    task,
+                    before,
+                    start_before.as_deref(),
+                    &today,
+                    since,
+                );
             }
         }
         task.updated_at = Some(now.to_string());

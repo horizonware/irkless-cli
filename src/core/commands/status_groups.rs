@@ -23,9 +23,11 @@ pub(crate) fn move_to_status_group(
     let mut changes = ChangeSet::default();
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id && !t.is_header()) {
         let before = gtd::current_status(task);
+        let start_before = task.start_date.clone();
         apply_group_move(task, target, &today);
-        // D3: a group move that changes the status releases an arrival.
-        gtd::release_arrival_on_transition(task, before, &today, since);
+        // D3: a group move that changes the status releases an arrival —
+        // never the date an Upcoming move just set.
+        gtd::release_arrival_on_transition(task, before, start_before.as_deref(), &today, since);
         task.updated_at = Some(now.to_string());
         changes.updated_task(task);
     }
