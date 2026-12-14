@@ -210,6 +210,32 @@ fn today_view() {
     insta::assert_snapshot!(view(&SidebarItem::Today));
 }
 
+/// `update-today-arrivals` D5: an Arrived section first (marker + open
+/// count), its rows carrying the arrival marker. The 2001 start dates are
+/// always past and the 2001 cutoff always admits them.
+#[test]
+fn today_view_arrived() {
+    let mut app = fixture();
+    app.sync.arrivals_since = chrono::NaiveDate::from_ymd_opt(2001, 1, 1);
+    let mut tasks = app.data.tasks.clone();
+    tasks.push(mk_task(
+        "t10",
+        "Renew passport",
+        serde_json::json!({"startDate": "2001-05-01", "isAnytime": true, "order": "0|ga"}),
+    ));
+    tasks.push(mk_task(
+        "t11",
+        "Call the plumber",
+        serde_json::json!({
+            "projectId": "p-garden", "projectName": "Garden",
+            "startDate": "2001-06-01", "isInSomedayMaybe": true, "order": "0|gb",
+        }),
+    ));
+    app.replace_tasks(tasks);
+    open(&mut app, &SidebarItem::Today);
+    insta::assert_snapshot!(text(&render(&mut app, WIDE)));
+}
+
 #[test]
 fn anytime_view() {
     insta::assert_snapshot!(view(&SidebarItem::Anytime));

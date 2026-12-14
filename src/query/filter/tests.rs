@@ -7,6 +7,7 @@ fn data() -> QueryData {
         projects: vec![],
         areas: vec![],
         tags: vec![],
+        arrivals_since: None,
     }
 }
 

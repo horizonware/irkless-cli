@@ -319,15 +319,20 @@ pub(crate) struct QueryData {
     pub projects: Vec<Project>,
     pub areas: Vec<Area>,
     pub tags: Vec<Tag>,
+    /// The account's arrival cutoff (`update-today-arrivals` D2); `None` =
+    /// unknown, the exact-day rule.
+    pub arrivals_since: Option<chrono::NaiveDate>,
 }
 
 impl QueryData {
     pub(crate) fn load(store: &Store) -> Result<Self> {
         let workspace = store.load_workspace()?;
-        Ok(Self::from_workspace(
-            workspace,
-            store.trash_retention_days(),
-        ))
+        Ok(Self {
+            arrivals_since: crate::core::gtd::parse_arrivals_since(
+                store.arrivals_since().as_deref(),
+            ),
+            ..Self::from_workspace(workspace, store.trash_retention_days())
+        })
     }
 
     /// Headless commands see live rows only — trashed tasks and projects are
@@ -341,6 +346,7 @@ impl QueryData {
             projects,
             areas: workspace.areas,
             tags: workspace.tags,
+            arrivals_since: None,
         }
     }
 }
@@ -377,6 +383,7 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
         plans: Vec::new(),
     })?;
     store.adopt_plans_snapshot(sync_data.plans)?;
+    crate::sync::refresh_arrivals_since(&client, &store).await;
     eprintln!("✓ Synced from server");
     Ok(())
 }
@@ -503,7 +510,11 @@ fn run_view_query(cmd: QueryCommand, data: &QueryData) {
             sort,
             ..
         } => output_task_view(
-            views::today(&data.tasks),
+            views::today(
+                &data.tasks,
+                chrono::Local::now().date_naive(),
+                data.arrivals_since,
+            ),
             false,
             data,
             Some(&filter),

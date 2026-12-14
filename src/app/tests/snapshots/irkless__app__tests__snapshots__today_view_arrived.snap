@@ -1,0 +1,34 @@
+---
+source: src/app/tests/snapshots.rs
+expression: "text(&render(&mut app, WIDE))"
+---
+┌Lists─────────────┐┌ Tasks ── 󰓎 Today ───────────────────────󰄴 All Tasks ┐┌Info───────────────────┐
+│󰇰 Inbox         󰲢 ││󰖜 Arrived (2) ─────────────────────────────────────  ││                       │
+│────────────────  ││  󰄰 󰖜 Renew passport                                 ││                       │
+│󰓎 Today         󰲦 ││  󱥸 󰖜 Call the plumber                               ││                       │
+│󰃭 Upcoming      󰲠 ││                                                     ││                       │
+│󰇙 Anytime       󰲦 ││WORK                                                 ││                       │
+│󰭎 Someday / Maybe ││Website relaunch ────────────────────────────────────││                       │
+│󰏤 Waiting For     ││󰉀 󰦤 Draft launch email                               ││                       │
+│󰀄 Delegated       ││  󰦤 Review homepage copy                             ││                       │
+│────────────────  ││                                                     ││                       │
+│󰏖 Work            ││                                                     ││                       │
+│   ○ Website relau││                                                     ││                       │
+│󰏖 Home            ││                                                     ││                       │
+│   ○ Garden     󰲢 ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│                  ││                                                     ││                       │
+│     󰉹 Lists      ││                                                     ││ Profile Default (defau│
+└ 1 󰉹  2 󰓹  3 󰅶  4 ┘└ n New  e Edit  / Find  ; Leap  ␣ Complete  M Move  m┘└───────────────────────┘

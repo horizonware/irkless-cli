@@ -56,6 +56,22 @@ pub(crate) enum SyncEvent {
     AccountStanding(AccountStanding),
 }
 
+/// Read the account's arrival cutoff (`arrivalsSince`) from `GET /users/me`
+/// and persist it for the TUI and headless views (`update-today-arrivals`
+/// D2). Best-effort: on a failure the stored value stands. Returns the value
+/// stored afterwards.
+pub(crate) async fn refresh_arrivals_since(client: &Client, store: &Store) -> Option<String> {
+    match client.get_current_user().await {
+        Ok(user) => {
+            if let Err(e) = store.save_arrivals_since(user.arrivals_since.as_deref()) {
+                warn!("[sync] Could not store arrivalsSince: {e:#}");
+            }
+        }
+        Err(e) => warn!("[sync] GET /users/me failed; keeping the stored arrivalsSince: {e:#}"),
+    }
+    store.arrivals_since()
+}
+
 /// Tell the TUI to reload from the store after a merge. A closed channel
 /// means the TUI is shutting down; log it and carry on.
 async fn notify_reload(event_tx: &mpsc::Sender<SyncEvent>) {

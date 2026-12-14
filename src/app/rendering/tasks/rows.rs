@@ -19,7 +19,7 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::display::glyphs::gtd_box_short_label;
+use crate::app::display::glyphs::{GLYPH_ARRIVED, gtd_box_short_label};
 use crate::app::{App, DisplayItem, hex_to_color};
 use crate::core::subtasks::subtask_progress;
 use crate::emoji::normalize_emoji_for_display;
@@ -157,17 +157,21 @@ impl App {
         spans
     }
 
-    /// Date headers: calendar icon + label with an extending rule.
+    /// Date headers: calendar icon + label with an extending rule. Today's
+    /// Arrived header (label led by the arrival marker) shows the marker as
+    /// its icon instead.
     fn date_header_row(&self, label: &str, ctx: &RowCtx<'_>, dim: Modifier) -> ListItem<'static> {
-        let label_len = label.len() + 4; // icon + spaces
+        let (icon, icon_colour, label) = match label.strip_prefix(GLYPH_ARRIVED) {
+            Some(rest) => (GLYPH_ARRIVED, self.current_theme.warning, rest.trim_start()),
+            None => ("\u{F00ED}", self.current_theme.accent_primary, label),
+        };
+        let label_len = label.width() + 4; // icon + spaces
         let remaining_width = ctx.available_width.saturating_sub(label_len + 1);
         let line = "─".repeat(remaining_width);
         ListItem::new(Line::from(vec![
             Span::styled(
-                "\u{F00ED} ",
-                Style::default()
-                    .fg(self.current_theme.accent_primary)
-                    .add_modifier(dim),
+                format!("{icon} "),
+                Style::default().fg(icon_colour).add_modifier(dim),
             ),
             Span::styled(
                 label.to_string(),
@@ -535,6 +539,7 @@ impl App {
         ));
 
         // Defer date badge (before title) — only show if the date is future.
+        // An arrived row shows the arrival marker in its place.
         if !t.is_completed
             && let Some(start_date) = &t.start_date
             && is_future_date(start_date)
@@ -546,9 +551,26 @@ impl App {
                     .fg(self.current_theme.success)
                     .add_modifier(dim),
             ));
+        } else if self.shows_arrival_marker(t) {
+            line_parts.push(Span::styled(
+                format!("{GLYPH_ARRIVED} "),
+                Style::default()
+                    .fg(self.current_theme.warning)
+                    .add_modifier(dim),
+            ));
         }
 
         line_parts
+    }
+
+    /// The arrival marker (`update-today-arrivals` D4): an open arrived row
+    /// without the Today status, in every view it appears in.
+    fn shows_arrival_marker(&self, t: &Task) -> bool {
+        crate::core::gtd::shows_arrival(
+            t,
+            chrono::Local::now().date_naive(),
+            self.sync.arrivals_since,
+        )
     }
 
     /// Status-glyph colour. Mirrors the frontend's completion-ring precedence:
@@ -583,6 +605,8 @@ impl App {
         {
             // icon + space + date + trailing space
             Self::format_due_date(sd).len() + 3
+        } else if self.shows_arrival_marker(t) {
+            2 // marker + trailing space
         } else {
             0
         };

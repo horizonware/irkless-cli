@@ -11,6 +11,7 @@ use crate::api::{Client, MockData};
 use crate::app::{AccountMode, App, ProfileUiState, SyncStatus};
 use crate::auth_commands::authenticate_client;
 use crate::core::account::AccountStanding;
+use crate::core::gtd::parse_arrivals_since;
 use crate::core::workspace::WorkspaceData;
 use crate::environment::Environment;
 use crate::models::Collection;
@@ -46,6 +47,7 @@ pub(crate) async fn run_tui(
         Some(refused) => refused,
         None => initial_account_standing(&client).await,
     };
+    sync::refresh_arrivals_since(&client, &*store.lock().await).await;
     run_tui_online(profile, store, client, simulate_first_run, account).await
 }
 
@@ -120,6 +122,7 @@ async fn run_tui_offline(
     let plans_enabled = store.lock().await.plans_enabled();
     app.set_plans_enabled(plans_enabled);
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
+    app.sync.arrivals_since = parse_arrivals_since(store.lock().await.arrivals_since().as_deref());
 
     run_event_loop(&mut app, &mut terminal, &handler, None, Some(store.clone())).await?;
     restore_terminal()?;
@@ -291,6 +294,7 @@ async fn run_tui_online(
     let plans_enabled = store.lock().await.plans_enabled();
     app.set_plans_enabled(plans_enabled);
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
+    app.sync.arrivals_since = parse_arrivals_since(store.lock().await.arrivals_since().as_deref());
     app.sync.rank_gate = rank_gate;
     app.undo.feedback = account.notice();
     app.sync.account = account;

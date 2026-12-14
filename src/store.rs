@@ -46,6 +46,14 @@ pub(crate) enum AdoptOutcome {
     Missing,
 }
 
+/// `account.json`: account settings read from `GET /users/me`.
+#[derive(Debug, Default, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountSettings {
+    #[serde(default)]
+    arrivals_since: Option<String>,
+}
+
 pub(crate) struct Store {
     data_dir: PathBuf,
     /// Trash retention window applied by the age-concealment sweep on every
@@ -242,6 +250,41 @@ impl Store {
     pub(crate) fn save_sync_state(&self, state: &PersistentSyncState) -> Result<()> {
         let path = self.sync_state_path();
         atomic_write_raw(&path, state)
+    }
+
+    // -- Account settings (`GET /users/me`) ---------------------------------
+
+    /// The account's arrival cutoff (`arrivalsSince`, `update-today-arrivals`
+    /// D2) as last read from `GET /users/me`. `None` when never read, null on
+    /// the server, or unreadable — the exact-day rule.
+    pub(crate) fn arrivals_since(&self) -> Option<String> {
+        let path = self.account_settings_path();
+        if !path.exists() {
+            return None;
+        }
+        let read = fs::read_to_string(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|data| Ok(serde_json::from_str::<AccountSettings>(&data)?));
+        match read {
+            Ok(settings) => settings.arrivals_since,
+            Err(e) => {
+                log::warn!("Ignoring unreadable {}: {e:#}", path.display());
+                None
+            }
+        }
+    }
+
+    /// Persist the cutoff a `GET /users/me` returned (its own file, so the
+    /// sync service's state rewrites never drop it).
+    pub(crate) fn save_arrivals_since(&self, arrivals_since: Option<&str>) -> Result<()> {
+        let settings = AccountSettings {
+            arrivals_since: arrivals_since.map(str::to_string),
+        };
+        atomic_write_raw(&self.account_settings_path(), &settings)
+    }
+
+    fn account_settings_path(&self) -> PathBuf {
+        self.data_dir.join("account.json")
     }
 
     // -- Entity operations --------------------------------------------------

@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct User {
     pub id: String,
     pub email: String,
+    /// The account's arrival cutoff (`YYYY-MM-DD`, `update-today-arrivals`
+    /// D2). Null or missing (an older server) reads as unknown.
+    #[serde(default, rename = "arrivalsSince")]
+    pub arrivals_since: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]

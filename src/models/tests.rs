@@ -407,3 +407,20 @@ fn reminder_reads_the_presenter_shape_and_keeps_unknown_keys() {
     );
     assert!(reminders[0].extra.is_empty());
 }
+
+#[test]
+fn user_reads_arrivals_since_null_or_missing() {
+    let with: User = serde_json::from_value(serde_json::json!({
+        "id": "u1", "email": "a@b.c", "arrivalsSince": "2026-12-14"
+    }))
+    .unwrap();
+    assert_eq!(with.arrivals_since.as_deref(), Some("2026-12-14"));
+    let null: User = serde_json::from_value(serde_json::json!({
+        "id": "u1", "email": "a@b.c", "arrivalsSince": null
+    }))
+    .unwrap();
+    assert_eq!(null.arrivals_since, None);
+    let old: User =
+        serde_json::from_value(serde_json::json!({"id": "u1", "email": "a@b.c"})).unwrap();
+    assert_eq!(old.arrivals_since, None, "an older server omits it");
+}

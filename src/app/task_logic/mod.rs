@@ -135,7 +135,8 @@ impl App {
     /// sweep is listed but not counted (web count rule).
     pub(crate) fn today_counts(&self) -> (usize, usize) {
         let today = chrono::Local::now().date_naive();
-        self.gtd_box_counts(|t| crate::core::gtd::matches_today_list(t, today))
+        let since = self.sync.arrivals_since;
+        self.gtd_box_counts(|t| crate::core::gtd::matches_today_list(t, today, since))
     }
 
     /// `gtd_box_counts` for the Inbox, which area focus never narrows. Same

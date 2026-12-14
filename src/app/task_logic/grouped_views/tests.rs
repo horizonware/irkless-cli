@@ -694,3 +694,95 @@ fn today_keeps_completed_rows_until_swept_and_counts_open_only() {
     // completed ones awaiting the sweep.
     assert_eq!(app.today_counts(), (1, 0));
 }
+
+// ── Today's Arrived section (`update-today-arrivals` D5) ─────────────
+
+/// Today with a 2001 cutoff: 2001 start dates have always arrived.
+fn today_app(since: Option<&str>) -> App {
+    let mut app = app_with_tasks(vec![
+        test_task(
+            "flag",
+            serde_json::json!({"isInToday": true, "order": "0|a"}),
+        ),
+        test_task(
+            "late",
+            serde_json::json!({"startDate": "2001-03-01", "isAnytime": true, "order": "0|c"}),
+        ),
+        // Arrived AND overdue: Arrived wins.
+        test_task(
+            "early",
+            serde_json::json!({
+                "startDate": "2001-02-01", "dueDate": "2001-02-02",
+                "isInSomedayMaybe": true, "order": "0|b",
+            }),
+        ),
+        // Arrived but Today status: the main area.
+        test_task(
+            "kept",
+            serde_json::json!({"startDate": "2001-03-01", "isInToday": true, "order": "0|d"}),
+        ),
+        // Completed after arriving: listed until swept, not counted.
+        test_task(
+            "done",
+            serde_json::json!({
+                "startDate": "2001-03-01", "isCompleted": true,
+                "completedAt": "2001-03-02T12:00:00Z", "order": "0|e",
+            }),
+        ),
+        // Before the cutoff: never arrived.
+        test_task(
+            "before",
+            serde_json::json!({"startDate": "2000-12-01", "isAnytime": true, "order": "0|f"}),
+        ),
+    ]);
+    app.sync.arrivals_since = crate::core::gtd::parse_arrivals_since(since);
+    app.sidebar.items = vec![SidebarItem::Today];
+    app.sidebar.index = 0;
+    app
+}
+
+fn today_lines(app: &App) -> Vec<String> {
+    app.get_grouped_tasks()
+        .iter()
+        .map(|item| match item {
+            DisplayItem::DateHeader(h) => h.clone(),
+            DisplayItem::Task(t) => t.id.clone(),
+            DisplayItem::Spacer => String::new(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn today_lists_arrived_tasks_first_under_a_counted_header() {
+    let app = today_app(Some("2001-01-01"));
+    let header = format!("{} Arrived (2)", crate::app::display::glyphs::GLYPH_ARRIVED);
+    assert_eq!(
+        today_lines(&app),
+        vec![&header, "early", "late", "done", "", "flag", "kept"]
+    );
+}
+
+#[test]
+fn today_without_a_cutoff_has_no_arrived_section() {
+    // Unknown cutoff: the exact-day rule — no 2001 start date arrives; the
+    // overdue one is still a due-soon row.
+    let app = today_app(None);
+    assert_eq!(today_lines(&app), vec!["flag", "early", "kept"]);
+}
+
+#[test]
+fn today_count_includes_open_arrivals_only() {
+    assert_eq!(today_app(Some("2001-01-01")).today_counts().0, 4);
+    assert_eq!(today_app(None).today_counts().0, 3);
+}
+
+#[test]
+fn an_arrived_task_is_still_listed_in_its_own_list() {
+    let mut app = today_app(Some("2001-01-01"));
+    app.sidebar.items = vec![SidebarItem::Anytime];
+    assert_eq!(
+        displayed_task_ids(&app.get_grouped_tasks()),
+        vec!["late", "before"]
+    );
+}

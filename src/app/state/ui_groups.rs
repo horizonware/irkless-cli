@@ -150,6 +150,9 @@ pub(crate) struct SyncUi {
     /// The account's standing (`billing-entitlement-guide`): anything but
     /// full refuses local edits at dispatch and labels the status bar.
     pub account: crate::core::account::AccountStanding,
+    /// The account's arrival cutoff (`arrivalsSince` from `GET /users/me`,
+    /// `update-today-arrivals` D2). `None` = unknown: the exact-day rule.
+    pub arrivals_since: Option<chrono::NaiveDate>,
 }
 
 /// Mouse double-click memory.

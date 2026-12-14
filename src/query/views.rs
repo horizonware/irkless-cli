@@ -1,11 +1,17 @@
 //! GTD view filters — mirrors TUI sidebar navigation logic.
 
+use chrono::NaiveDate;
+
+use crate::core::gtd;
 use crate::models::Task;
 
-pub(crate) fn today(tasks: &[Task]) -> Vec<Task> {
+/// Open tasks in Today: the TUI's matcher (`gtd::matches_today_list`) — the
+/// Today status, an arrival since the account's cutoff `since`, or due soon.
+/// Recurring templates are never Today rows.
+pub(crate) fn today(tasks: &[Task], today: NaiveDate, since: Option<NaiveDate>) -> Vec<Task> {
     tasks
         .iter()
-        .filter(|t| t.is_in_today && !t.is_completed)
+        .filter(|t| !t.is_completed && !t.is_template && gtd::matches_today_list(t, today, since))
         .cloned()
         .collect()
 }
@@ -96,9 +102,47 @@ mod tests {
         let b = flag("b", "today");
         let c = flag("c", "inbox");
         a.is_completed = true; // today + completed → excluded
-        let out = today(&[a, b, c]);
+        let out = today(&[a, b, c], day("2026-07-06"), None);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].id, "b");
+    }
+
+    fn day(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    fn starting(id: &str, start: &str) -> Task {
+        let mut t = task(id);
+        t.start_date = Some(start.into());
+        t
+    }
+
+    /// `irkless today` matches the TUI: arrivals back to the cutoff (any
+    /// status), due soon, never a template.
+    #[test]
+    fn today_matches_the_tui_today_list() {
+        let now = day("2026-07-06");
+        let since = Some(day("2026-07-01"));
+        let mut someday = starting("someday", "2026-07-03");
+        someday.is_in_someday_maybe = true;
+        let mut due = task("due");
+        due.due_date = Some("2026-07-07".into());
+        let mut template = starting("template", "2026-07-03");
+        template.is_template = true;
+        let tasks = [
+            flag("flag", "today"),
+            someday,
+            starting("old", "2026-06-30"),
+            starting("future", "2026-07-07"),
+            due,
+            template,
+        ];
+        let ids = |out: Vec<Task>| out.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(today(&tasks, now, since)), ["flag", "someday", "due"]);
+        // Unknown cutoff: the exact-day rule.
+        assert_eq!(ids(today(&tasks, now, None)), ["flag", "due"]);
+        let arrival_day = [starting("a", "2026-07-06")];
+        assert_eq!(ids(today(&arrival_day, now, None)), ["a"]);
     }
 
     #[test]
@@ -156,14 +200,14 @@ mod tests {
         t.is_completed = true;
         let mut s = flag("done2", "someday");
         s.is_completed = true;
-        assert!(today(&[t.clone()]).is_empty());
+        assert!(today(&[t.clone()], day("2026-07-06"), None).is_empty());
         assert!(someday(&[s]).is_empty());
         assert_eq!(logbook(&[t]).len(), 1);
     }
 
     #[test]
     fn empty_input_returns_empty() {
-        assert!(today(&[]).is_empty());
+        assert!(today(&[], day("2026-07-06"), None).is_empty());
         assert!(inbox(&[]).is_empty());
         assert!(logbook(&[]).is_empty());
     }

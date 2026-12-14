@@ -165,7 +165,7 @@ impl App {
             return None;
         }
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        gtd::own_gtd_list(t, &today).filter(|own| *own != view)
+        gtd::own_gtd_list(t, &today, self.sync.arrivals_since).filter(|own| *own != view)
     }
 }
 

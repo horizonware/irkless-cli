@@ -54,12 +54,17 @@ pub(crate) const fn has_own_placement(task: &Task) -> bool {
 
 /// The GTD list a task's own attributes select — the "away" badge of a
 /// subtask shown in its parent's list (web `task-filter-matcher.ts::
-/// ownGtdList`, copied exactly). A flag wins, in this order: Today, Someday,
-/// Waiting, Delegated, Anytime, Inbox. Otherwise the `start_date` decides:
-/// future → Upcoming, today → Today (arrival), past → Anytime only for an
-/// open task with a project/area (the unclassified-with-container rule).
-/// `None` when the task has no placement of its own.
-pub(crate) fn own_gtd_list(task: &Task, today: &str) -> Option<GtdBox> {
+/// ownGtdList`). An arrived task (`arrived`, judged on `today` with the
+/// account's `since` cutoff) reads Today whatever its flag: arrival wins
+/// (`update-today-arrivals` D1). Otherwise a flag wins, in this order: Today,
+/// Someday, Waiting, Delegated, Anytime, Inbox. Otherwise the `start_date`
+/// decides: future → Upcoming, today → Today (arrival), past → Anytime only
+/// for an open task with a project/area (the unclassified-with-container
+/// rule). `None` when the task has no placement of its own.
+pub(crate) fn own_gtd_list(task: &Task, today: &str, since: Option<NaiveDate>) -> Option<GtdBox> {
+    if parse_date_prefix(today).is_some_and(|day| arrived(task, day, since)) {
+        return Some(GtdBox::Today);
+    }
     let flagged = [
         (task.is_in_today, GtdBox::Today),
         (task.is_in_someday_maybe, GtdBox::SomedayMaybe),
@@ -170,27 +175,55 @@ fn parse_date_prefix(value: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(value.get(..10)?, "%Y-%m-%d").ok()
 }
 
-/// Today membership (web `matchesTodayList`): the Today status, a defer
-/// arrival (`startDate` is the day), or a due date within the due-soon
-/// window (overdue included). A completed task is judged at its completion
-/// date, so completing an arrival or a due row keeps it in Today until swept.
-/// Logged / trashed / template guards are the caller's.
-pub(crate) fn matches_today_list(task: &Task, today: NaiveDate) -> bool {
+/// Parse the account's arrival cutoff (`arrivalsSince`, `YYYY-MM-DD`).
+pub(crate) fn parse_arrivals_since(value: Option<&str>) -> Option<NaiveDate> {
+    value.and_then(parse_date_prefix)
+}
+
+/// Arrival (`update-today-arrivals` D1): not a recurring template, and the
+/// `start_date` is on or before `today` and on or after the account's
+/// cutoff. An unknown cutoff (`None`: null, an old payload, not fetched yet)
+/// is `today` — the old exact-day rule. Date-only; status flags are ignored,
+/// so a Someday, Waiting or Delegated task arrives too. Derived, never
+/// written.
+pub(crate) fn arrived(task: &Task, today: NaiveDate, since: Option<NaiveDate>) -> bool {
+    if task.is_template {
+        return false;
+    }
+    task.start_date
+        .as_deref()
+        .and_then(parse_date_prefix)
+        .is_some_and(|start| start <= today && start >= since.unwrap_or(today))
+}
+
+/// The Arrived cue (D4/D5): an open arrived task without the Today status.
+/// It gets the arrival marker and sits in Today's Arrived section.
+pub(crate) fn shows_arrival(task: &Task, today: NaiveDate, since: Option<NaiveDate>) -> bool {
+    !task.is_completed && !task.is_in_today && arrived(task, today, since)
+}
+
+/// An Arrived-section row (D5): arrived (judged at its membership date, so a
+/// completed one stays until swept) and without the Today status.
+pub(crate) fn in_arrived_section(task: &Task, today: NaiveDate, since: Option<NaiveDate>) -> bool {
+    !task.is_in_today && arrived(task, today_membership_date(task, today), since)
+}
+
+/// Today membership (web `matchesTodayList`): the Today status, an arrival
+/// (`arrived`, with the account's cutoff `since`), or a due date within the
+/// due-soon window (overdue included). A completed task is judged at its
+/// completion date, so completing an arrival or a due row keeps it in Today
+/// until swept. Logged / trashed guards are the caller's.
+pub(crate) fn matches_today_list(task: &Task, today: NaiveDate, since: Option<NaiveDate>) -> bool {
     if task.is_in_today {
         return true;
     }
     let at = today_membership_date(task, today);
-    let arrival = task
-        .start_date
-        .as_deref()
-        .and_then(parse_date_prefix)
-        .is_some_and(|start| start == at);
     let due_soon = task
         .due_date
         .as_deref()
         .and_then(parse_date_prefix)
         .is_some_and(|due| due <= at + chrono::Duration::days(crate::core::plans::DUE_SOON_DAYS));
-    arrival || due_soon
+    arrived(task, at, since) || due_soon
 }
 
 #[cfg(test)]
@@ -371,26 +404,34 @@ mod tests {
                 lower(&mut t);
             }
             set(&mut t);
-            assert_eq!(own_gtd_list(&t, TODAY), Some(*expected));
+            assert_eq!(own_gtd_list(&t, TODAY, None), Some(*expected));
         }
     }
 
     #[test]
     fn own_gtd_list_by_start_date() {
         let mut t = task();
-        assert_eq!(own_gtd_list(&t, TODAY), None, "no placement");
+        assert_eq!(own_gtd_list(&t, TODAY, None), None, "no placement");
         t.start_date = Some("2026-07-09".into());
-        assert_eq!(own_gtd_list(&t, TODAY), Some(GtdBox::Scheduled));
+        assert_eq!(own_gtd_list(&t, TODAY, None), Some(GtdBox::Scheduled));
         t.start_date = Some("2026-07-06T00:00:00Z".into());
-        assert_eq!(own_gtd_list(&t, TODAY), Some(GtdBox::Today), "arrival");
+        assert_eq!(
+            own_gtd_list(&t, TODAY, None),
+            Some(GtdBox::Today),
+            "arrival"
+        );
         t.start_date = Some("2026-07-01".into());
-        assert_eq!(own_gtd_list(&t, TODAY), None, "past, no container");
+        assert_eq!(own_gtd_list(&t, TODAY, None), None, "past, no container");
         t.project_id = Some("p1".into());
-        assert_eq!(own_gtd_list(&t, TODAY), Some(GtdBox::Anytime));
+        assert_eq!(own_gtd_list(&t, TODAY, None), Some(GtdBox::Anytime));
         t.is_completed = true;
-        assert_eq!(own_gtd_list(&t, TODAY), None, "completed never Anytime");
+        assert_eq!(
+            own_gtd_list(&t, TODAY, None),
+            None,
+            "completed never Anytime"
+        );
         t.due_date = Some("2026-07-06".into());
-        assert_eq!(own_gtd_list(&t, TODAY), None, "due ignored");
+        assert_eq!(own_gtd_list(&t, TODAY, None), None, "due ignored");
     }
 
     #[test]
@@ -416,21 +457,30 @@ mod tests {
         let today = day("2026-07-06");
         let mut flagged = task();
         flagged.is_in_today = true;
-        assert!(matches_today_list(&flagged, today));
+        assert!(matches_today_list(&flagged, today, None));
 
         let mut arrival = task();
         arrival.start_date = Some("2026-07-06".into());
-        assert!(matches_today_list(&arrival, today), "start date = today");
+        assert!(
+            matches_today_list(&arrival, today, None),
+            "start date = today"
+        );
         arrival.start_date = Some("2026-07-05".into());
-        assert!(!matches_today_list(&arrival, today), "past start ≠ arrival");
+        assert!(
+            !matches_today_list(&arrival, today, None),
+            "past start ≠ arrival"
+        );
 
         let mut due = task();
         due.due_date = Some("2026-07-07T00:00:00Z".into());
-        assert!(matches_today_list(&due, today), "due tomorrow");
+        assert!(matches_today_list(&due, today, None), "due tomorrow");
         due.due_date = Some("2026-07-01".into());
-        assert!(matches_today_list(&due, today), "overdue");
+        assert!(matches_today_list(&due, today, None), "overdue");
         due.due_date = Some("2026-07-08".into());
-        assert!(!matches_today_list(&due, today), "outside DUE_SOON_DAYS");
+        assert!(
+            !matches_today_list(&due, today, None),
+            "outside DUE_SOON_DAYS"
+        );
     }
 
     #[test]
@@ -440,22 +490,22 @@ mod tests {
         arrival.start_date = Some("2026-07-06".into());
         arrival.is_completed = true;
         arrival.completed_at = Some("2026-07-06T12:00:00Z".into());
-        assert!(matches_today_list(&arrival, today));
+        assert!(matches_today_list(&arrival, today, None));
         // Judged at completion, not now: still a Today row days later.
-        assert!(matches_today_list(&arrival, day("2026-07-09")));
+        assert!(matches_today_list(&arrival, day("2026-07-09"), None));
 
         let mut due = task();
         due.due_date = Some("2026-07-07".into());
         due.is_completed = true;
         due.completed_at = Some("2026-07-06T12:00:00Z".into());
-        assert!(matches_today_list(&due, day("2026-07-20")));
+        assert!(matches_today_list(&due, day("2026-07-20"), None));
 
         // Ticked before it was ever a Today row: not one now.
         let mut early = task();
         early.due_date = Some("2026-07-20".into());
         early.is_completed = true;
         early.completed_at = Some("2026-07-06T12:00:00Z".into());
-        assert!(!matches_today_list(&early, day("2026-07-20")));
+        assert!(!matches_today_list(&early, day("2026-07-20"), None));
     }
 
     #[test]
@@ -463,7 +513,125 @@ mod tests {
         let mut t = task();
         t.start_date = Some("2026-07-06".into());
         t.is_completed = true;
-        assert!(matches_today_list(&t, day("2026-07-06")));
-        assert!(!matches_today_list(&t, day("2026-07-07")));
+        assert!(matches_today_list(&t, day("2026-07-06"), None));
+        assert!(!matches_today_list(&t, day("2026-07-07"), None));
+    }
+
+    // ── arrival with the cutoff (`update-today-arrivals` D1) ───────────
+
+    fn starting(date: &str) -> Task {
+        Task {
+            start_date: Some(date.into()),
+            ..task()
+        }
+    }
+
+    #[test]
+    fn arrived_task_stays_in_today_after_its_day_back_to_the_cutoff() {
+        let today = day("2026-07-06");
+        let since = Some(day("2026-07-01"));
+        assert!(matches_today_list(&starting("2026-07-05"), today, since));
+        assert!(
+            matches_today_list(&starting("2026-07-01"), today, since),
+            "on the cutoff"
+        );
+        assert!(
+            !matches_today_list(&starting("2026-06-30"), today, since),
+            "before it"
+        );
+        assert!(
+            !matches_today_list(&starting("2026-07-07"), today, since),
+            "future"
+        );
+        assert!(matches_today_list(
+            &starting("2026-07-06T09:00:00Z"),
+            today,
+            since
+        ));
+    }
+
+    #[test]
+    fn unknown_cutoff_is_the_exact_day_rule() {
+        let today = day("2026-07-06");
+        assert!(arrived(&starting("2026-07-06"), today, None));
+        assert!(!arrived(&starting("2026-07-05"), today, None));
+    }
+
+    #[test]
+    fn arrival_ignores_status_flags_but_never_counts_a_template() {
+        let today = day("2026-07-06");
+        let since = Some(day("2026-07-01"));
+        let mut t = starting("2026-07-03");
+        let flags: [fn(&mut Task); 4] = [
+            |t| t.is_in_someday_maybe = true,
+            |t| t.is_waiting_for = true,
+            |t| t.is_delegated = true,
+            |t| t.is_anytime = true,
+        ];
+        for set in flags {
+            clear_status_flags(&mut t);
+            set(&mut t);
+            assert!(matches_today_list(&t, today, since));
+        }
+        t.is_template = true;
+        assert!(!arrived(&t, today, since));
+        assert!(
+            !matches_today_list(&t, today, since),
+            "templates never arrive"
+        );
+    }
+
+    #[test]
+    fn completed_arrival_is_judged_at_its_completion_date() {
+        let since = Some(day("2026-07-01"));
+        let mut t = starting("2026-07-03");
+        t.is_completed = true;
+        t.completed_at = Some("2026-07-04T12:00:00Z".into());
+        assert!(matches_today_list(&t, day("2026-07-20"), since));
+        assert!(in_arrived_section(&t, day("2026-07-20"), since));
+        assert!(
+            !shows_arrival(&t, day("2026-07-20"), since),
+            "no cue once done"
+        );
+        // Ticked before its start date arrived: never an arrival.
+        t.completed_at = Some("2026-07-02T12:00:00Z".into());
+        assert!(!matches_today_list(&t, day("2026-07-20"), since));
+    }
+
+    #[test]
+    fn today_status_takes_a_task_out_of_the_arrived_section() {
+        let today = day("2026-07-06");
+        let since = Some(day("2026-07-01"));
+        let mut t = starting("2026-07-03");
+        assert!(in_arrived_section(&t, today, since) && shows_arrival(&t, today, since));
+        t.is_in_today = true;
+        assert!(!in_arrived_section(&t, today, since) && !shows_arrival(&t, today, since));
+        assert!(
+            matches_today_list(&t, today, since),
+            "still Today, main area"
+        );
+    }
+
+    #[test]
+    fn own_gtd_list_arrival_wins_over_a_flag() {
+        let since = Some(day("2026-07-01"));
+        let mut t = starting("2026-07-03");
+        t.is_in_someday_maybe = true;
+        assert_eq!(own_gtd_list(&t, TODAY, since), Some(GtdBox::Today));
+        assert_eq!(
+            own_gtd_list(&t, TODAY, None),
+            Some(GtdBox::SomedayMaybe),
+            "exact-day rule: not arrived"
+        );
+    }
+
+    #[test]
+    fn arrivals_since_parses_a_date_or_reads_unknown() {
+        assert_eq!(
+            parse_arrivals_since(Some("2026-07-01")),
+            Some(day("2026-07-01"))
+        );
+        assert_eq!(parse_arrivals_since(Some("junk")), None);
+        assert_eq!(parse_arrivals_since(None), None);
     }
 }

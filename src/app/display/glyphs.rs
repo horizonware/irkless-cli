@@ -34,6 +34,10 @@ pub(in crate::app) const GLYPH_SOMEDAY_MAYBE: &str = "\u{F0B4E}"; // telescope
 pub(in crate::app) const GLYPH_WAITING_FOR: &str = "\u{F03E4}"; // pause
 pub(in crate::app) const GLYPH_DELEGATED: &str = "\u{F0004}"; // account
 
+/// Arrival marker (`update-today-arrivals` D4/D5, the web's Sunrise): the
+/// arrived-row badge and Today's Arrived section header.
+pub(in crate::app) const GLYPH_ARRIVED: &str = "\u{F059C}"; // nf-md-weather_sunset_up
+
 // ── Numeric-circle count badges (used in sidebar + forecast timeline) ──
 
 /// Numeric-circle Nerd Font glyph for a count, capped at "9+" for any

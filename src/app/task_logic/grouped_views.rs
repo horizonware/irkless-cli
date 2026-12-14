@@ -7,6 +7,8 @@
 
 use super::super::{App, DisplayItem, SidebarItem, TaskFilter};
 use super::subtask_membership::Membership;
+use crate::app::display::glyphs::GLYPH_ARRIVED;
+use crate::core::gtd;
 use crate::core::inbox_watch::DepartureGroup;
 use crate::models::{Area, Project, Task};
 
@@ -128,16 +130,45 @@ impl App {
                 self.task_matches_gtd_view(t, item)
             });
         view_tasks.extend(context_parents.iter());
-        let mut items = if matches!(item, SidebarItem::SomedayMaybe) {
-            self.someday_projects_group()
-        } else {
-            Vec::new()
+        let mut items = match item {
+            SidebarItem::SomedayMaybe => self.someday_projects_group(),
+            SidebarItem::Today => self.take_arrived_section(&mut view_tasks),
+            _ => Vec::new(),
         };
         let tasks = self.group_tasks_by_area_project(&view_tasks);
         if !items.is_empty() && !tasks.is_empty() {
             items.push(DisplayItem::Spacer);
         }
         items.extend(tasks);
+        items
+    }
+
+    /// Today's Arrived section (`update-today-arrivals` D5), first: the
+    /// arrived top-level rows without the Today status, in rank order, moved
+    /// out of `view_tasks` (an arrived task that is also due soon is listed
+    /// here only). The header carries the sunrise marker and the open count
+    /// within the focus scope. Empty → no section.
+    fn take_arrived_section(&self, view_tasks: &mut Vec<&Task>) -> Vec<DisplayItem> {
+        let today = chrono::Local::now().date_naive();
+        let since = self.sync.arrivals_since;
+        let (mut arrived, rest): (Vec<&Task>, Vec<&Task>) = view_tasks
+            .iter()
+            .copied()
+            .partition(|t| !t.is_context_parent && gtd::in_arrived_section(t, today, since));
+        let scope = self.focus_scope();
+        let open = arrived
+            .iter()
+            .filter(|t| !t.is_completed && scope.is_none_or(|a| self.task_in_focus_area(t, a)))
+            .count();
+        if arrived.is_empty() {
+            return Vec::new();
+        }
+        *view_tasks = rest;
+        Self::sort_tasks_by_order(&mut arrived);
+        let mut items = vec![DisplayItem::DateHeader(format!(
+            "{GLYPH_ARRIVED} Arrived ({open})"
+        ))];
+        self.append_tasks(&mut items, &arrived);
         items
     }
 
@@ -175,9 +206,11 @@ impl App {
         match item {
             // A completed row stays until swept (IR-33); `task_passes_filter`
             // drops it once logged.
-            SidebarItem::Today => {
-                crate::core::gtd::matches_today_list(task, chrono::Local::now().date_naive())
-            }
+            SidebarItem::Today => gtd::matches_today_list(
+                task,
+                chrono::Local::now().date_naive(),
+                self.sync.arrivals_since,
+            ),
             SidebarItem::Anytime => {
                 task.is_anytime
                     && !task.is_completed

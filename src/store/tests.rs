@@ -692,3 +692,24 @@ fn adopt_plans_snapshot_resets_an_unreadable_sync_state() {
         "fresh state: no cursor, so the next sync is a full one"
     );
 }
+
+#[test]
+fn arrivals_since_round_trips_and_reads_unknown_when_absent_or_corrupt() {
+    let (store, _tmp) = test_store();
+    assert_eq!(store.arrivals_since(), None, "never fetched");
+
+    store.save_arrivals_since(Some("2026-12-14")).unwrap();
+    assert_eq!(store.arrivals_since().as_deref(), Some("2026-12-14"));
+
+    // A sync-state rewrite never touches it (its own file).
+    store
+        .save_sync_state(&PersistentSyncState::default())
+        .unwrap();
+    assert_eq!(store.arrivals_since().as_deref(), Some("2026-12-14"));
+
+    store.save_arrivals_since(None).unwrap();
+    assert_eq!(store.arrivals_since(), None, "null on the server");
+
+    std::fs::write(store.data_dir().join("account.json"), "{not json").unwrap();
+    assert_eq!(store.arrivals_since(), None, "corrupt reads as unknown");
+}

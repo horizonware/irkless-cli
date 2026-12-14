@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(data.tasks.len(), 1);
         assert_eq!(data.projects.len(), 1);
         assert_eq!(data.projects[0].id, "p-live");
-        let today = views::today(&data.tasks);
+        let today = views::today(&data.tasks, chrono::Local::now().date_naive(), None);
         assert_eq!(today.len(), 1);
         assert_eq!(today[0].id, "live");
     }
