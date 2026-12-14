@@ -786,3 +786,19 @@ fn an_arrived_task_is_still_listed_in_its_own_list() {
         vec!["late", "before"]
     );
 }
+
+#[test]
+fn a_focus_area_without_arrivals_shows_no_arrived_header() {
+    let mut app = today_app(Some("2001-01-01"));
+    app.data.areas = vec![test_area("a1", "Home")];
+    let mut tasks = app.data.tasks.clone();
+    tasks.push(test_task(
+        "home",
+        serde_json::json!({"areaId": "a1", "isInToday": true, "order": "0|g"}),
+    ));
+    app.replace_tasks(tasks);
+    app.focus.area_id = Some("a1".into());
+    let lines = today_lines(&app);
+    assert!(lines.iter().all(|l| !l.contains("Arrived")), "{lines:?}");
+    assert!(lines.contains(&"home".to_string()), "{lines:?}");
+}

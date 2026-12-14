@@ -151,19 +151,22 @@ impl App {
     fn take_arrived_section(&self, view_tasks: &mut Vec<&Task>) -> Vec<DisplayItem> {
         let today = chrono::Local::now().date_naive();
         let since = self.sync.arrivals_since;
-        let (mut arrived, rest): (Vec<&Task>, Vec<&Task>) = view_tasks
+        let (arrived, rest): (Vec<&Task>, Vec<&Task>) = view_tasks
             .iter()
             .copied()
             .partition(|t| !t.is_context_parent && gtd::in_arrived_section(t, today, since));
+        // The focus scope drops out-of-area rows later; judge emptiness and
+        // the count on the rows it keeps, so no "Arrived (0)" header survives.
         let scope = self.focus_scope();
-        let open = arrived
-            .iter()
-            .filter(|t| !t.is_completed && scope.is_none_or(|a| self.task_in_focus_area(t, a)))
-            .count();
+        let mut arrived: Vec<&Task> = arrived
+            .into_iter()
+            .filter(|t| scope.is_none_or(|a| self.task_in_focus_area(t, a)))
+            .collect();
+        *view_tasks = rest;
         if arrived.is_empty() {
             return Vec::new();
         }
-        *view_tasks = rest;
+        let open = arrived.iter().filter(|t| !t.is_completed).count();
         Self::sort_tasks_by_order(&mut arrived);
         let mut items = vec![DisplayItem::DateHeader(format!(
             "{GLYPH_ARRIVED} Arrived ({open})"
