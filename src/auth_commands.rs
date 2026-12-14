@@ -65,6 +65,11 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
                 config.username = Some(email.clone());
                 profile::save_profile_config(&profile.root_dir, &config)?;
             }
+            // The arrival cutoff is the account's (`update-today-arrivals`
+            // D2): never carry the previous account's, read this one's.
+            if let Some(store) = forget_arrivals_since(&profile.data_dir) {
+                crate::sync::refresh_arrivals_since(&client, &store).await;
+            }
             println!("\n✓ Login successful! Token saved.");
             Ok(())
         }
@@ -101,8 +106,25 @@ pub(crate) async fn handle_logout(profile: &ResolvedProfile, everywhere: bool) -
     crate::api::token_store::load_client_auth(&client, env)?;
 
     perform_logout(&client, &store, env, &session, everywhere).await?;
+    // The next account must not read this one's arrival cutoff.
+    forget_arrivals_since(&profile.data_dir);
     println!("Signed out of {env} (profile: {}).", profile.display_name());
     Ok(())
+}
+
+/// Drop the stored arrival cutoff (`account.json`, `update-today-arrivals`
+/// D2) when the signed-in account changes: unknown is the exact-day rule
+/// until the next `GET /users/me`. Best-effort; returns the store on success.
+fn forget_arrivals_since(data_dir: &std::path::Path) -> Option<crate::store::Store> {
+    let cleared = crate::store::Store::new_at(data_dir.to_path_buf())
+        .and_then(|store| store.save_arrivals_since(None).map(|()| store));
+    match cleared {
+        Ok(store) => Some(store),
+        Err(e) => {
+            log::warn!("Could not clear the stored arrivalsSince: {e:#}");
+            None
+        }
+    }
 }
 
 /// The part of signing out that does not need a profile: talk to the server,
@@ -316,6 +338,17 @@ mod tests {
         Client::new("http://127.0.0.1:1".to_string())
             .with_environment(Environment::Qa)
             .with_token_dir(token_dir.to_path_buf())
+    }
+
+    #[test]
+    fn an_account_change_forgets_the_stored_arrival_cutoff() {
+        // Account A's cutoff must never judge account B's arrivals.
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = crate::store::Store::new_at(dir.path().to_path_buf()).unwrap();
+        store.save_arrivals_since(Some("2026-01-01")).unwrap();
+        let cleared = forget_arrivals_since(dir.path()).expect("cleared");
+        assert_eq!(cleared.arrivals_since(), None);
+        assert_eq!(store.arrivals_since(), None, "the file itself");
     }
 
     #[tokio::test]
