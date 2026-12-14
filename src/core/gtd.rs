@@ -44,6 +44,27 @@ pub(crate) const fn has_own_status(task: &Task) -> bool {
         || task.is_delegated
 }
 
+/// The status flag a task carries, `None` when it has none. Contradictory
+/// flags resolve by the server's precedence: Today, Waiting, Delegated,
+/// Someday, Inbox, Anytime.
+pub(crate) const fn current_status(task: &Task) -> Option<GtdStatus> {
+    if task.is_in_today {
+        Some(GtdStatus::Today)
+    } else if task.is_waiting_for {
+        Some(GtdStatus::Waiting)
+    } else if task.is_delegated {
+        Some(GtdStatus::Delegated)
+    } else if task.is_in_someday_maybe {
+        Some(GtdStatus::Someday)
+    } else if task.is_in_inbox {
+        Some(GtdStatus::Inbox)
+    } else if task.is_anytime {
+        Some(GtdStatus::Anytime)
+    } else {
+        None
+    }
+}
+
 /// Subtask placement (`cli-subtasks`, web `hasOwnPlacement`): a subtask with
 /// a status flag or its own `start_date` is placed by its **own** attributes
 /// in the GTD lists; one with neither inherits its parent's placement.
@@ -623,6 +644,20 @@ mod tests {
             Some(GtdBox::SomedayMaybe),
             "exact-day rule: not arrived"
         );
+    }
+
+    #[test]
+    fn current_status_follows_the_server_precedence() {
+        let mut t = task();
+        assert_eq!(current_status(&t), None);
+        t.is_anytime = true;
+        assert_eq!(current_status(&t), Some(GtdStatus::Anytime));
+        t.is_in_someday_maybe = true;
+        assert_eq!(current_status(&t), Some(GtdStatus::Someday));
+        t.is_waiting_for = true;
+        assert_eq!(current_status(&t), Some(GtdStatus::Waiting));
+        t.is_in_today = true;
+        assert_eq!(current_status(&t), Some(GtdStatus::Today));
     }
 
     #[test]

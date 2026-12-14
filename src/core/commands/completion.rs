@@ -281,7 +281,9 @@ mod tests {
         assert!(get(&trashed, "p").is_completed, "trash");
 
         let mut detached = family(&["a"]);
-        run(&mut detached, |t| set_gtd_flag(t, "b", GtdFlag::Inbox, NOW));
+        run(&mut detached, |t| {
+            set_gtd_flag(t, "b", GtdFlag::Inbox, NOW, None)
+        });
         assert!(get(&detached, "p").is_completed, "detach");
 
         let mut deleted = family(&["a"]);
@@ -308,7 +310,9 @@ mod tests {
     fn removing_the_last_remaining_subtask_keeps_the_parents_state() {
         let mut tasks = family(&[]);
         tasks.retain(|t| t.id != "b");
-        run(&mut tasks, |t| set_gtd_flag(t, "a", GtdFlag::Inbox, NOW));
+        run(&mut tasks, |t| {
+            set_gtd_flag(t, "a", GtdFlag::Inbox, NOW, None)
+        });
         assert!(
             !get(&tasks, "p").is_completed,
             "no live children: state kept"

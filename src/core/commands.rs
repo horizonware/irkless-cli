@@ -69,6 +69,10 @@ pub(crate) enum LocationTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GtdFlag {
     Today,
+    /// Move to Anytime: the Anytime status, and the start date always
+    /// cleared (`update-today-arrivals` D4), so it also releases an arrived
+    /// task that is already Anytime.
+    Anytime,
     Delegated,
     SomedayMaybe,
     WaitingFor,

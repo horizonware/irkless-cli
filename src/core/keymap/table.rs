@@ -568,6 +568,15 @@ pub(crate) const BINDINGS: &[Binding] = &[
         modes: NORMAL,
         trigger: Trigger::Chord {
             prefix: 'm',
+            key: "a",
+        },
+        desc: "Move to anytime (clears start)",
+        section: Section::MarkGtd,
+    },
+    Binding {
+        modes: NORMAL,
+        trigger: Trigger::Chord {
+            prefix: 'm',
             key: "s",
         },
         desc: "Mark someday/maybe",

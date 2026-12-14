@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(app.reorder.drag.as_ref().and_then(|d| d.group_drop), None);
         app.handle_key(key(KeyCode::Esc));
 
-        commands::set_gtd_flag(&mut app.data.tasks, "kid", GtdFlag::SomedayMaybe, NOW);
+        commands::set_gtd_flag(&mut app.data.tasks, "kid", GtdFlag::SomedayMaybe, NOW, None);
         assert_eq!(task(&app, "kid").parent_id.as_deref(), Some("a2"));
         let items = app.get_grouped_tasks();
         let someday_rows: Vec<(String, bool)> = items

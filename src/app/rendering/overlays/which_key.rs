@@ -194,6 +194,7 @@ mod tests {
         for expected in [
             "Mark today",
             "Move to inbox",
+            "Move to anytime",
             "Mark someday/maybe",
             "Mark waiting for",
             "Mark delegated",
@@ -216,7 +217,7 @@ mod tests {
         );
     }
 
-    /// Bottom-left, and no taller than its contents (5 rows + 2 borders here).
+    /// Bottom-left, and no taller than its contents (6 rows + 2 borders here).
     #[test]
     fn the_panel_sits_in_the_bottom_left_corner() {
         let mut app = app();
@@ -230,8 +231,8 @@ mod tests {
             "bottom border not on the last row:\n{screen}"
         );
         assert!(
-            rows[4].starts_with(' ') && rows[5].starts_with('┌'),
-            "panel is not 7 rows tall against the bottom:\n{screen}"
+            rows[3].starts_with(' ') && rows[4].starts_with('┌'),
+            "panel is not 8 rows tall against the bottom:\n{screen}"
         );
     }
 

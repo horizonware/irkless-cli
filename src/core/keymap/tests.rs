@@ -50,7 +50,7 @@ fn chord_lookup_returns_each_prefix_second_keys() {
             .join(",")
     };
     assert_eq!(keys('g'), "g g");
-    assert_eq!(keys('m'), "m t,m i,m s,m w,m d");
+    assert_eq!(keys('m'), "m t,m i,m a,m s,m w,m d");
     assert_eq!(keys('C'), "C A,C P,C H,C T,C C");
     assert_eq!(keys('z'), "z a,z A,z S,z f");
 }

@@ -13,7 +13,7 @@
 //!   (trashed and logged ones included) with a stale child Inbox flag
 //!   cleared — one `ChangeSet`, so one undo entry and one sync batch.
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDate};
 
 use super::{
     ChangeSet, GtdFlag, LocationTarget, TaskEditLocation, TaskEditPatch, resolve_location,
@@ -31,10 +31,11 @@ pub(super) fn local_today(now: &str) -> String {
     )
 }
 
-const fn status_of(flag: GtdFlag) -> GtdStatus {
+const fn status_of(flag: &GtdFlag) -> GtdStatus {
     match flag {
         GtdFlag::Inbox => GtdStatus::Inbox,
         GtdFlag::Today => GtdStatus::Today,
+        GtdFlag::Anytime => GtdStatus::Anytime,
         GtdFlag::SomedayMaybe => GtdStatus::Someday,
         GtdFlag::WaitingFor => GtdStatus::Waiting,
         GtdFlag::Delegated => GtdStatus::Delegated,
@@ -50,30 +51,39 @@ fn record(changes: &mut ChangeSet, task: &Task) {
     }
 }
 
-/// Set a GTD status. Today and Anytime also clear a future defer date (web
-/// `applyGtdStatus`). On a subtask every status keeps the parent except
-/// Inbox, which detaches (`detach_to_inbox`); a root sent to Inbox loses its
-/// container and its children follow.
+/// Set a GTD status. Today also clears a future defer date and Anytime
+/// clears any start date (web `applyGtdStatus` + Move to Anytime,
+/// `update-today-arrivals` D4). A status transition to anything but Today
+/// releases an arrived start date (D3, `since` = the account's cutoff). On a
+/// subtask every status keeps the parent except Inbox, which detaches
+/// (`detach_to_inbox`); a root sent to Inbox loses its container and its
+/// children follow.
 pub(crate) fn set_gtd_flag(
     tasks: &mut [Task],
     task_id: &str,
     flag: GtdFlag,
     now: &str,
+    since: Option<NaiveDate>,
 ) -> ChangeSet {
-    let status = status_of(flag);
+    let status = status_of(&flag);
     let Some(task) = tasks.iter().find(|t| t.id == task_id) else {
         return ChangeSet::default();
     };
-    if status == GtdStatus::Inbox && task.parent_id.is_some() {
-        return detach_to_inbox(tasks, task_id, now);
-    }
     let today = local_today(now);
+    let release = releases_arrival(task, status, &today, since);
+    if status == GtdStatus::Inbox && task.parent_id.is_some() {
+        let mut changes = detach_to_inbox(tasks, task_id, now);
+        if release && let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
+            task.start_date = None;
+            record(&mut changes, task);
+        }
+        return changes;
+    }
     let mut changes = ChangeSet::default();
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
         gtd::apply_status(task, status);
-        if matches!(status, GtdStatus::Today | GtdStatus::Anytime)
-            && gtd::start_date_is_future(task.start_date.as_deref(), &today)
-        {
+        let future = gtd::start_date_is_future(task.start_date.as_deref(), &today);
+        if release || flag == GtdFlag::Anytime || (status == GtdStatus::Today && future) {
             task.start_date = None;
         }
         task.updated_at = Some(now.to_string());
@@ -83,6 +93,17 @@ pub(crate) fn set_gtd_flag(
         propagate_container(tasks, task_id, now, &mut changes);
     }
     changes
+}
+
+/// D3: moving an arrived task to a status other than Today, from a different
+/// status (or none), clears its start date. A write that keeps the status
+/// keeps the date; moving to Today keeps it too (the task joins Today's main
+/// area). `today` is the local `YYYY-MM-DD`.
+fn releases_arrival(task: &Task, status: GtdStatus, today: &str, since: Option<NaiveDate>) -> bool {
+    status != GtdStatus::Today
+        && gtd::current_status(task) != Some(status)
+        && NaiveDate::parse_from_str(today, "%Y-%m-%d")
+            .is_ok_and(|day| gtd::arrived(task, day, since))
 }
 
 /// Inbox on a subtask: clear `parent_id` and the container, set Inbox, and
@@ -430,7 +451,7 @@ mod tests {
             ..task("t1")
         }];
 
-        set_gtd_flag(&mut tasks, "t1", GtdFlag::Inbox, NOW);
+        set_gtd_flag(&mut tasks, "t1", GtdFlag::Inbox, NOW, None);
 
         assert!(tasks[0].is_in_inbox);
         assert!(!tasks[0].is_in_today);
@@ -451,7 +472,7 @@ mod tests {
             (GtdFlag::Delegated, |t: &Task| t.is_delegated),
         ] {
             let mut tasks = family();
-            let changes = set_gtd_flag(&mut tasks, "c1", flag.clone(), NOW);
+            let changes = set_gtd_flag(&mut tasks, "c1", flag.clone(), NOW, None);
             let c1 = get(&tasks, "c1");
             assert!(check(c1), "{flag:?} set");
             assert_eq!(c1.parent_id.as_deref(), Some("p"), "{flag:?} keeps parent");
@@ -465,19 +486,99 @@ mod tests {
     fn today_clears_a_future_defer_date() {
         let mut tasks = family();
         tasks[1].start_date = Some("2099-01-01".into());
-        set_gtd_flag(&mut tasks, "c1", GtdFlag::Today, NOW);
+        set_gtd_flag(&mut tasks, "c1", GtdFlag::Today, NOW, None);
         assert!(get(&tasks, "c1").start_date.is_none());
 
         let mut tasks = family();
         tasks[1].start_date = Some("2020-01-01".into());
-        set_gtd_flag(&mut tasks, "c1", GtdFlag::Today, NOW);
+        set_gtd_flag(&mut tasks, "c1", GtdFlag::Today, NOW, None);
         assert_eq!(get(&tasks, "c1").start_date.as_deref(), Some("2020-01-01"));
+    }
+
+    // ── D3: a status transition releases an arrived start date ─────────
+
+    const SINCE: Option<NaiveDate> = NaiveDate::from_ymd_opt(2026, 5, 1);
+
+    /// A root that arrived on 2026-05-04 (NOW is 2026-05-06), cutoff 05-01.
+    fn arrived(status: fn(&mut Task)) -> Vec<Task> {
+        let mut t = Task {
+            project_id: Some("p1".into()),
+            start_date: Some("2026-05-04".into()),
+            ..task("t1")
+        };
+        status(&mut t);
+        vec![t]
+    }
+
+    #[test]
+    fn a_transition_off_an_arrived_task_clears_its_start_date() {
+        for flag in [
+            GtdFlag::Inbox,
+            GtdFlag::SomedayMaybe,
+            GtdFlag::WaitingFor,
+            GtdFlag::Delegated,
+            GtdFlag::Anytime,
+        ] {
+            let mut tasks = arrived(|t| t.is_in_today = false);
+            let changes = set_gtd_flag(&mut tasks, "t1", flag.clone(), NOW, SINCE);
+            assert!(tasks[0].start_date.is_none(), "{flag:?} releases it");
+            assert_eq!(changes.updated_tasks[0].start_date, None, "{flag:?} synced");
+        }
+    }
+
+    #[test]
+    fn moving_an_arrived_task_to_today_keeps_its_date() {
+        let mut tasks = arrived(|t| t.is_anytime = true);
+        set_gtd_flag(&mut tasks, "t1", GtdFlag::Today, NOW, SINCE);
+        assert!(tasks[0].is_in_today);
+        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-04"));
+    }
+
+    #[test]
+    fn a_write_that_keeps_the_status_keeps_the_date() {
+        let mut tasks = arrived(|t| t.is_in_someday_maybe = true);
+        set_gtd_flag(&mut tasks, "t1", GtdFlag::SomedayMaybe, NOW, SINCE);
+        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-04"));
+    }
+
+    #[test]
+    fn move_to_anytime_always_clears_the_start_date() {
+        // Already Anytime: no transition, but Move to Anytime clears it (D4).
+        let mut tasks = arrived(|t| t.is_anytime = true);
+        set_gtd_flag(&mut tasks, "t1", GtdFlag::Anytime, NOW, SINCE);
+        assert!(tasks[0].is_anytime && tasks[0].start_date.is_none());
+        // A future defer date goes too.
+        let mut tasks = arrived(|t| t.start_date = Some("2099-01-01".into()));
+        set_gtd_flag(&mut tasks, "t1", GtdFlag::Anytime, NOW, SINCE);
+        assert!(tasks[0].start_date.is_none());
+    }
+
+    #[test]
+    fn a_start_date_that_has_not_arrived_is_kept() {
+        // Before the cutoff (not an arrival) and the unknown-cutoff rule.
+        let mut tasks = arrived(|t| t.start_date = Some("2026-04-20".into()));
+        set_gtd_flag(&mut tasks, "t1", GtdFlag::SomedayMaybe, NOW, SINCE);
+        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-04-20"));
+        let mut tasks = arrived(|_| {});
+        set_gtd_flag(&mut tasks, "t1", GtdFlag::WaitingFor, NOW, None);
+        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-05-04"));
+    }
+
+    #[test]
+    fn an_arrived_subtask_sent_to_inbox_detaches_without_its_date() {
+        let mut tasks = family();
+        tasks[1].start_date = Some("2026-05-04".into());
+        let changes = set_gtd_flag(&mut tasks, "c1", GtdFlag::Inbox, NOW, SINCE);
+        let c1 = get(&tasks, "c1");
+        assert!(c1.parent_id.is_none() && c1.is_in_inbox && c1.start_date.is_none());
+        assert_eq!(changes.updated_tasks.len(), 1);
+        assert_eq!(changes.updated_tasks[0].start_date, None);
     }
 
     #[test]
     fn inbox_on_a_subtask_detaches_it_after_its_former_parents_block() {
         let mut tasks = family();
-        let changes = set_gtd_flag(&mut tasks, "c1", GtdFlag::Inbox, NOW);
+        let changes = set_gtd_flag(&mut tasks, "c1", GtdFlag::Inbox, NOW, None);
         let c1 = get(&tasks, "c1").clone();
         assert!(c1.parent_id.is_none() && c1.is_in_inbox);
         assert!(c1.project_id.is_none() && c1.area_id.is_none());

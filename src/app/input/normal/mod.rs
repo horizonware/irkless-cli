@@ -135,7 +135,9 @@ impl App {
 mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use crate::app::{App, DisplayItem, InputMode, PendingMutation, SidebarItem, TaskFilter};
+    use crate::app::{
+        App, DisplayItem, GtdFlag, InputMode, PendingMutation, SidebarItem, TaskFilter,
+    };
     use crate::models::Task;
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -293,6 +295,24 @@ mod tests {
         assert!(!app.chord.m, "chord consumed");
         let m = app.take_next_mutation().expect("SetGtdFlag queued");
         assert!(matches!(m, PendingMutation::SetGtdFlag(ref id, _) if id == "t1"));
+    }
+
+    #[test]
+    fn m_then_a_moves_to_anytime_without_touching_the_filter() {
+        let mut app = app_with_task();
+        let filter_before = app.filters.status.clone();
+        app.handle_normal_key(key(KeyCode::Char('m')));
+        app.handle_normal_key(key(KeyCode::Char('a')));
+        assert!(!app.chord.m, "chord consumed");
+        assert_eq!(
+            app.filters.status, filter_before,
+            "not the Actionable filter"
+        );
+        let m = app.take_next_mutation().expect("SetGtdFlag queued");
+        assert!(matches!(
+            m,
+            PendingMutation::SetGtdFlag(ref id, GtdFlag::Anytime) if id == "t1"
+        ));
     }
 
     #[test]

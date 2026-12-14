@@ -25,7 +25,11 @@ impl App {
             }
             // Task status filters
             KeyCode::Char('a') => {
-                if self.chord.z {
+                if self.chord.m {
+                    // m a: Move to Anytime (clears the start date too).
+                    self.chord.m = false;
+                    self.dispatch_mark(crate::app::GtdFlag::Anytime);
+                } else if self.chord.z {
                     self.chord.z = false;
                     // za: toggle area fold
                     if let Some(SidebarItem::Area(area_id)) =

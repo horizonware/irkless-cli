@@ -116,6 +116,7 @@ pub(crate) fn apply_bulk(
     ids: &[String],
     action: &BulkAction,
     now: &str,
+    since: Option<chrono::NaiveDate>,
 ) -> ChangeSet {
     let targets = effective_targets(&ws.tasks, ids, action);
     let mut changes = ChangeSet::default();
@@ -169,7 +170,7 @@ pub(crate) fn apply_bulk(
         }
         BulkAction::Gtd(flag) => {
             for id in &targets {
-                changes.merge(set_gtd_flag(&mut ws.tasks, id, flag.clone(), now));
+                changes.merge(set_gtd_flag(&mut ws.tasks, id, flag.clone(), now, since));
             }
         }
         BulkAction::ToggleTags(tags) => {
@@ -224,6 +225,7 @@ mod tests {
             &ids(&["a", "b"]),
             &BulkAction::Complete { parents: None },
             NOW,
+            None,
         );
         assert!(get(&w, "a").is_completed && get(&w, "b").is_completed);
         assert_eq!(changes.updated_tasks.len(), 1, "the done one is untouched");
@@ -241,6 +243,7 @@ mod tests {
             &ids(&["a", "b"]),
             &BulkAction::Complete { parents: None },
             NOW,
+            None,
         );
         assert!(!get(&w, "a").is_completed && !get(&w, "b").is_completed);
     }
@@ -259,6 +262,7 @@ mod tests {
             &ids(&["p1", "p2"]),
             &BulkAction::Complete { parents: None },
             NOW,
+            None,
         );
         assert!(blind.is_empty(), "never completes an open parent unasked");
         let mut w = ws(tasks);
@@ -269,6 +273,7 @@ mod tests {
                 parents: Some(ParentCompletion::CompleteAll),
             },
             NOW,
+            None,
         );
         assert!(
             ["p1", "k1", "p2", "k2"]
@@ -286,9 +291,9 @@ mod tests {
                 ..task("b")
             },
         ]);
-        apply_bulk(&mut w, &ids(&["a", "b"]), &BulkAction::Flag, NOW);
+        apply_bulk(&mut w, &ids(&["a", "b"]), &BulkAction::Flag, NOW, None);
         assert!(get(&w, "a").is_flagged && get(&w, "b").is_flagged);
-        apply_bulk(&mut w, &ids(&["a", "b"]), &BulkAction::Flag, NOW);
+        apply_bulk(&mut w, &ids(&["a", "b"]), &BulkAction::Flag, NOW, None);
         assert!(!get(&w, "a").is_flagged && !get(&w, "b").is_flagged);
     }
 
@@ -306,6 +311,7 @@ mod tests {
                 batch_id: "b1".to_string(),
             },
             NOW,
+            None,
         );
         assert!(
             ["a", "b"]
@@ -322,7 +328,7 @@ mod tests {
             ..task("h")
         };
         let mut w = ws(vec![header]);
-        let changes = apply_bulk(&mut w, &ids(&["h"]), &BulkAction::Flag, NOW);
+        let changes = apply_bulk(&mut w, &ids(&["h"]), &BulkAction::Flag, NOW, None);
         assert!(changes.is_empty());
     }
 
@@ -342,6 +348,7 @@ mod tests {
             &ids(&["p", "k", "solo"]),
             &BulkAction::Move(LocationTarget::Project("dest".to_string())),
             NOW,
+            None,
         );
         assert_eq!(get(&w, "k").parent_id.as_deref(), Some("p"), "still nested");
         assert!(
@@ -365,6 +372,7 @@ mod tests {
             &ids(&["p", "k"]),
             &BulkAction::Gtd(GtdFlag::Inbox),
             NOW,
+            None,
         );
         assert_eq!(get(&w, "k").parent_id.as_deref(), Some("p"));
         assert!(get(&w, "p").is_in_inbox);
@@ -378,6 +386,7 @@ mod tests {
             &ids(&["a", "b"]),
             &BulkAction::Gtd(GtdFlag::Today),
             NOW,
+            None,
         );
         assert!(get(&w, "a").is_in_today && get(&w, "b").is_in_today);
     }
@@ -394,6 +403,7 @@ mod tests {
             &ids(&["a", "b"]),
             &BulkAction::ToggleTags(vec![tag("home")]),
             NOW,
+            None,
         );
         assert!(
             ["a", "b"]
@@ -405,6 +415,7 @@ mod tests {
             &ids(&["a", "b"]),
             &BulkAction::ToggleTags(vec![tag("home")]),
             NOW,
+            None,
         );
         assert!(["a", "b"].iter().all(|id| get(&w, id).tags.is_empty()));
     }

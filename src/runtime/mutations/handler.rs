@@ -185,7 +185,13 @@ pub(crate) trait MutationHandler {
     ) -> MutationOutcome {
         let now = chrono::Utc::now().to_rfc3339();
         let mut workspace = ctx.workspace.clone();
-        let changes = commands::set_gtd_flag(&mut workspace.tasks, &task_id, flag, &now);
+        let changes = commands::set_gtd_flag(
+            &mut workspace.tasks,
+            &task_id,
+            flag,
+            &now,
+            ctx.arrivals_since,
+        );
         self.commit(ctx, Commit::new("Set list", workspace, changes))
             .await
     }
@@ -479,7 +485,7 @@ pub(crate) trait MutationHandler {
     ) -> MutationOutcome {
         let now = chrono::Utc::now().to_rfc3339();
         let mut workspace = ctx.workspace.clone();
-        let changes = commands::apply_bulk(&mut workspace, &ids, &action, &now);
+        let changes = commands::apply_bulk(&mut workspace, &ids, &action, &now, ctx.arrivals_since);
         let label = bulk_label(&action, ids.len());
         let commit = Commit::new(&label, workspace, changes).rebuilding_sidebar();
         let mut outcome = self.commit(ctx, commit).await;

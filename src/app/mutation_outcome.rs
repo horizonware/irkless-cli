@@ -28,6 +28,9 @@ pub(crate) struct MutationContext {
     pub(crate) collections: Vec<Collection>,
     /// A push is running (the undo/redo sync-race guard reads it).
     pub(crate) sync_in_flight: bool,
+    /// The account's arrival cutoff (`update-today-arrivals` D2): status
+    /// transitions release an arrived start date (D3).
+    pub(crate) arrivals_since: Option<chrono::NaiveDate>,
 }
 
 /// The result of one mutation.
@@ -142,6 +145,7 @@ impl App {
             current_plan: self.current_plan().cloned(),
             collections: self.data.collections.clone(),
             sync_in_flight: self.sync.in_flight,
+            arrivals_since: self.sync.arrivals_since,
         }
     }
 
