@@ -112,7 +112,32 @@ pub(crate) fn output_tag_counts(tags: &[Tag], args: &OutputArgs, data: &QueryDat
 // Plain task output — mirrors TUI rendering (rendering.rs:1592-1732)
 // ---------------------------------------------------------------------------
 
-fn plain_tasks(tasks: &[Task], _data: &QueryData) {
+/// Checkbox glyph (state-dependent). An arrived task reads as Today whatever
+/// its flag (`update-today-arrivals` D1, as MCP's status does).
+fn checkbox_glyph(
+    t: &Task,
+    today: chrono::NaiveDate,
+    since: Option<chrono::NaiveDate>,
+) -> &'static str {
+    if t.is_completed {
+        "\u{F0134}" // completed
+    } else if crate::core::gtd::arrived(t, today, since) {
+        "\u{F09A4}" // today star (arrival)
+    } else if t.is_waiting_for {
+        "\u{F1ADF}" // waiting
+    } else if t.is_delegated {
+        "\u{F2BE}" // delegated
+    } else if t.is_in_today {
+        "\u{F09A4}" // today star
+    } else if t.is_in_someday_maybe {
+        "\u{F1978}" // someday
+    } else {
+        "\u{F0130}" // open circle
+    }
+}
+
+fn plain_tasks(tasks: &[Task], data: &QueryData) {
+    let today = chrono::Local::now().date_naive();
     for t in tasks {
         let mut parts = Vec::new();
 
@@ -122,20 +147,7 @@ fn plain_tasks(tasks: &[Task], _data: &QueryData) {
             parts.push("  ".to_string());
         }
 
-        // Checkbox glyph (state-dependent)
-        let checkbox = if t.is_completed {
-            "\u{F0134}" // completed
-        } else if t.is_waiting_for {
-            "\u{F1ADF}" // waiting
-        } else if t.is_delegated {
-            "\u{F2BE}" // delegated
-        } else if t.is_in_today {
-            "\u{F09A4}" // today star
-        } else if t.is_in_someday_maybe {
-            "\u{F1978}" // someday
-        } else {
-            "\u{F0130}" // open circle
-        };
+        let checkbox = checkbox_glyph(t, today, data.arrivals_since);
         parts.push(format!("{checkbox} "));
 
         // Defer date (shown only if startDate is in the future)
@@ -782,5 +794,20 @@ mod tests {
         let future_year = chrono::Local::now().year() + 5;
         let input = format!("{future_year}-06-15T12:00:00Z");
         assert_eq!(format_date(&input), future_year.to_string());
+    }
+
+    #[test]
+    fn checkbox_reads_today_for_an_arrived_task() {
+        let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let t: Task = serde_json::from_value(json!({
+            "id": "t", "title": "t", "isWaitingFor": true, "startDate": "2026-07-03",
+        }))
+        .unwrap();
+        let today = day("2026-07-06");
+        assert_eq!(
+            checkbox_glyph(&t, today, Some(day("2026-07-01"))),
+            "\u{F09A4}"
+        );
+        assert_eq!(checkbox_glyph(&t, today, None), "\u{F1ADF}", "not arrived");
     }
 }
