@@ -29,4 +29,5 @@ pub(crate) mod subtasks;
 pub(crate) mod sync_metadata;
 pub(crate) mod task_options;
 pub(crate) mod view_prefs;
+pub(crate) mod wide_periods;
 pub(crate) mod workspace;
