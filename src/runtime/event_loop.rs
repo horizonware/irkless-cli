@@ -4,9 +4,9 @@ use anyhow::Result;
 use log::{debug, warn};
 use ratatui::crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers, KeyboardEnhancementFlags, ModifierKeyCode, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+        ModifierKeyCode, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{
@@ -16,8 +16,9 @@ use ratatui::crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::io::{self, IsTerminal};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once, OnceLock};
+use std::thread::ThreadId;
 use tokio::sync::{Mutex, mpsc};
 
 use super::mutations::{MutationHandler, process_next_mutation};
@@ -120,6 +121,10 @@ pub(crate) async fn run_event_loop(
                     app.note_navigation(&nav_before);
                     app.note_view_after_mouse(&before, &mouse);
                 }
+                // Bracketed paste: the text arrives whole and is inserted as
+                // text, never replayed as keys (a paste in Normal mode must
+                // not run commands). It changes no view, so none is recorded.
+                Event::Paste(text) => app.handle_paste(&text),
                 _ => {}
             }
         }
@@ -251,11 +256,52 @@ const KEYBOARD_FLAGS: KeyboardEnhancementFlags = KeyboardEnhancementFlags::REPOR
     .union(KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS)
     .union(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES);
 
+/// Set while the TUI owns the terminal (raw mode, alternate screen, mouse
+/// capture, bracketed paste): between [`setup_terminal`] and
+/// [`restore_terminal`]. The panic hook restores only while it is set.
+static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The thread that set the terminal up — the one running the event loop. A
+/// panic on another thread (a spawned sync task) must not tear the terminal
+/// down under a UI that is still running.
+static TUI_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+static PANIC_HOOK: Once = Once::new();
+
+/// Install, once, a panic hook that hands the terminal back before the panic
+/// message prints, then chains to the hook that was there before. Without it
+/// a panic leaves the shell in raw mode on the alternate screen.
+fn install_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let on_tui_thread = TUI_THREAD.get() == Some(&std::thread::current().id());
+            if on_tui_thread && TUI_ACTIVE.load(Ordering::Relaxed) {
+                // Best effort: nothing more can be done about a failure here.
+                let _ = restore_terminal();
+            }
+            previous(info);
+        }));
+    });
+}
+
 /// Setup terminal for TUI mode.
 pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
+    let _ = TUI_THREAD.set(std::thread::current().id());
+    install_panic_hook();
     enable_raw_mode()?;
+    TUI_ACTIVE.store(true, Ordering::Relaxed);
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    if let Err(e) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
+        let _ = restore_terminal();
+        return Err(e.into());
+    }
+    // Pasted text arrives as one `Event::Paste` instead of a stream of keys.
+    // A terminal without support ignores the request; keys then still arrive
+    // as before, so a failure here only costs the paste protection.
+    if let Err(e) = execute!(stdout, EnableBracketedPaste) {
+        warn!("[event-loop] Enabling bracketed paste failed: {e}");
+    }
 
     // Opt into the kitty keyboard protocol where the terminal supports it, so
     // holding a modifier can raise the hint panel. Support is uneven
@@ -277,18 +323,40 @@ pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>>
     }
 
     let backend = CrosstermBackend::new(stdout);
-    Ok(Terminal::new(backend)?)
+    Terminal::new(backend).map_err(|e| {
+        let _ = restore_terminal();
+        e.into()
+    })
 }
 
-/// Restore terminal after TUI mode.
-pub(crate) fn restore_terminal() -> Result<()> {
-    disable_raw_mode()?;
+/// Restore terminal after TUI mode. Best effort: every step runs even when
+/// an earlier one fails, and the first failure is returned.
+fn restore_terminal() -> Result<()> {
+    TUI_ACTIVE.store(false, Ordering::Relaxed);
+    let mut first_error = None;
+    keep_first(&mut first_error, disable_raw_mode());
+    let mut stdout = io::stdout();
     // Pop before leaving the alternate screen, matching the push order.
     if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
-        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
     }
-    execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture)?;
-    Ok(())
+    keep_first(&mut first_error, execute!(stdout, DisableBracketedPaste));
+    keep_first(&mut first_error, execute!(stdout, LeaveAlternateScreen));
+    keep_first(&mut first_error, execute!(stdout, DisableMouseCapture));
+    first_error.map_or(Ok(()), |e| Err(e.into()))
+}
+
+fn keep_first(first: &mut Option<io::Error>, result: io::Result<()>) {
+    if let Err(e) = result {
+        first.get_or_insert(e);
+    }
+}
+
+/// Hand the terminal back whatever the event loop returned, then report the
+/// loop's error first (it is the cause; a restore failure is secondary).
+pub(crate) fn finish_tui(loop_result: Result<()>) -> Result<()> {
+    let restored = restore_terminal();
+    loop_result.and(restored)
 }
 
 /// Route one key event, accounting for the extra event kinds the kitty

@@ -55,6 +55,11 @@ impl LineField {
         self.cursor = insert_str_at(&mut self.text, self.cursor, c.encode_utf8(&mut [0; 4]));
     }
 
+    /// Insert a whole string at the cursor (a paste, `app::input::paste`).
+    pub(crate) fn insert_str(&mut self, text: &str) {
+        self.cursor = insert_str_at(&mut self.text, self.cursor, text);
+    }
+
     pub(crate) fn backspace(&mut self) {
         self.cursor = delete_char_before(&mut self.text, self.cursor);
     }

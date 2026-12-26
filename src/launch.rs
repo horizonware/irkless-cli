@@ -15,7 +15,7 @@ use crate::core::workspace::WorkspaceData;
 use crate::environment::Environment;
 use crate::models::Collection;
 use crate::profile::{ProfileMode, ResolvedProfile};
-use crate::runtime::{MockHandler, StoreHandler, restore_terminal, run_event_loop, setup_terminal};
+use crate::runtime::{MockHandler, StoreHandler, finish_tui, run_event_loop, setup_terminal};
 use crate::store::Store;
 use crate::{config, emoji, sync, welcome};
 
@@ -121,8 +121,8 @@ async fn run_tui_offline(
     app.set_plans_enabled(plans_enabled);
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
 
-    run_event_loop(&mut app, &mut terminal, &handler, None, Some(store.clone())).await?;
-    restore_terminal()?;
+    let looped = run_event_loop(&mut app, &mut terminal, &handler, None, Some(store.clone())).await;
+    finish_tui(looped)?;
     Ok(())
 }
 
@@ -295,15 +295,15 @@ async fn run_tui_online(
     app.undo.feedback = account.notice();
     app.sync.account = account;
 
-    run_event_loop(
+    let looped = run_event_loop(
         &mut app,
         &mut terminal,
         &handler,
         sync_event_rx,
         Some(store),
     )
-    .await?;
-    restore_terminal()?;
+    .await;
+    finish_tui(looped)?;
 
     // Shutdown sync service
     if let Some(sync_handle) = sync_handle {
@@ -342,8 +342,8 @@ pub(crate) async fn run_tui_with_mock(file: Option<String>) -> Result<()> {
     let mut app = App::new_with_profile(workspace, None, ProfileUiState::mock(), SyncStatus::Mock);
     let handler = MockHandler;
 
-    run_event_loop(&mut app, &mut terminal, &handler, None, None).await?;
-    restore_terminal()?;
+    let looped = run_event_loop(&mut app, &mut terminal, &handler, None, None).await;
+    finish_tui(looped)?;
 
     Ok(())
 }

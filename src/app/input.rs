@@ -11,6 +11,7 @@
 //! - `form_keys/` — collection / project / tag / Follow-up / Repeat / notes
 //! - `actions/` — bulk, completion, delete, convert, move, reorder, defer, plans
 //! - `pick/` — search, Leap, inline tag picker, theme / emoji pickers
+//! - `paste` — bracketed paste: text into the focused input, never keys
 //! - `mouse`, `selection` — mouse routing and shared selection movement
 
 mod actions;
@@ -18,6 +19,7 @@ mod create;
 mod form_keys;
 mod mouse;
 mod normal;
+mod paste;
 mod pick;
 mod selection;
 

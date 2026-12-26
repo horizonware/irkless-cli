@@ -5,6 +5,17 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::nav::list_nav::next_row;
 use crate::app::{App, InputMode, PendingMutation};
+use crate::models::Tag;
+
+/// The tags whose name contains `search`, case-insensitively: the picker's
+/// list for a typed (or pasted) filter.
+pub(in crate::app::input) fn filter_tags(tags: &[Tag], search: &str) -> Vec<Tag> {
+    let query = search.to_lowercase();
+    tags.iter()
+        .filter(|t| t.name.to_lowercase().contains(&query))
+        .cloned()
+        .collect()
+}
 
 impl App {
     /// Esc (or Backspace on an empty search): write the picked tags and close.
@@ -66,15 +77,7 @@ impl App {
                 }
                 KeyCode::Char(c) => {
                     picker.search.push(c);
-                    // Filter tags by search
-                    let query = picker.search.to_lowercase();
-                    picker.filtered_tags = self
-                        .data
-                        .tags
-                        .iter()
-                        .filter(|t| t.name.to_lowercase().contains(&query))
-                        .cloned()
-                        .collect();
+                    picker.filtered_tags = filter_tags(&self.data.tags, &picker.search);
                     picker.selected_index = 0;
                 }
                 KeyCode::Backspace => {

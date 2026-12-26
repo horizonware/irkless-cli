@@ -3,6 +3,9 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
+use crate::app::display::text_cursor::{
+    delete_char_before, floor_char_boundary, next_char_boundary, prev_char_boundary,
+};
 use crate::app::{App, InputMode, PendingMutation, QuickAddField};
 
 impl App {
@@ -142,8 +145,9 @@ impl App {
                 } else {
                     // Insert a new line after current
                     let current_line = &qa.lines[qa.cursor_line];
-                    let remainder = current_line[qa.cursor_col..].to_string();
-                    qa.lines[qa.cursor_line] = current_line[..qa.cursor_col].to_string();
+                    let col = floor_char_boundary(current_line, qa.cursor_col);
+                    let remainder = current_line[col..].to_string();
+                    qa.lines[qa.cursor_line] = current_line[..col].to_string();
                     qa.cursor_line += 1;
                     qa.lines.insert(qa.cursor_line, remainder);
                     qa.cursor_col = 0;
@@ -151,8 +155,9 @@ impl App {
             }
             KeyCode::Backspace => {
                 if qa.cursor_col > 0 {
-                    qa.lines[qa.cursor_line].remove(qa.cursor_col - 1);
-                    qa.cursor_col -= 1;
+                    let line = &mut qa.lines[qa.cursor_line];
+                    let col = floor_char_boundary(line, qa.cursor_col);
+                    qa.cursor_col = delete_char_before(line, col);
                 } else if qa.cursor_line > 0 {
                     // Merge with previous line
                     let current = qa.lines.remove(qa.cursor_line);
@@ -163,7 +168,7 @@ impl App {
             }
             KeyCode::Left => {
                 if qa.cursor_col > 0 {
-                    qa.cursor_col -= 1;
+                    qa.cursor_col = prev_char_boundary(&qa.lines[qa.cursor_line], qa.cursor_col);
                 } else if qa.cursor_line > 0 {
                     qa.cursor_line -= 1;
                     qa.cursor_col = qa.lines[qa.cursor_line].len();
@@ -171,7 +176,7 @@ impl App {
             }
             KeyCode::Right => {
                 if qa.cursor_col < qa.lines[qa.cursor_line].len() {
-                    qa.cursor_col += 1;
+                    qa.cursor_col = next_char_boundary(&qa.lines[qa.cursor_line], qa.cursor_col);
                 } else if qa.cursor_line < qa.lines.len() - 1 {
                     qa.cursor_line += 1;
                     qa.cursor_col = 0;
@@ -180,13 +185,13 @@ impl App {
             KeyCode::Up => {
                 if qa.cursor_line > 0 {
                     qa.cursor_line -= 1;
-                    qa.cursor_col = qa.cursor_col.min(qa.lines[qa.cursor_line].len());
+                    qa.cursor_col = floor_char_boundary(&qa.lines[qa.cursor_line], qa.cursor_col);
                 }
             }
             KeyCode::Down => {
                 if qa.cursor_line < qa.lines.len() - 1 {
                     qa.cursor_line += 1;
-                    qa.cursor_col = qa.cursor_col.min(qa.lines[qa.cursor_line].len());
+                    qa.cursor_col = floor_char_boundary(&qa.lines[qa.cursor_line], qa.cursor_col);
                 }
             }
             KeyCode::Home => {
@@ -196,12 +201,62 @@ impl App {
                 qa.cursor_col = qa.lines[qa.cursor_line].len();
             }
             KeyCode::Char(c) => {
-                qa.lines[qa.cursor_line].insert(qa.cursor_col, c);
-                qa.cursor_col += 1;
+                let line = &mut qa.lines[qa.cursor_line];
+                let col = floor_char_boundary(line, qa.cursor_col);
+                line.insert(col, c);
+                qa.cursor_col = col + c.len_utf8();
             }
             _ => {}
         }
     }
+
+    /// Insert pasted text at the text-area cursor (`app::input::paste`).
+    ///
+    /// Newlines split lines exactly as `Enter` does mid-line, but never
+    /// submit: a blank pasted line stays in the buffer (`parse_lines` skips
+    /// it). Leading tabs become one indent level each, the same `INDENT` the
+    /// `Tab` key writes at column 0; any other tab becomes a space (`Tab`
+    /// past column 0 would switch fields, which a paste never does).
+    pub(in crate::app::input) fn quick_add_insert_text(&mut self, text: &str) {
+        let Some(qa) = self.modals.quick_add.as_mut() else {
+            return;
+        };
+        let line = &mut qa.lines[qa.cursor_line];
+        let col = floor_char_boundary(line, qa.cursor_col);
+        let tail = line.split_off(col);
+        // Tabs at the start of the first segment indent only when nothing but
+        // whitespace precedes the cursor, as `Tab` indents only at column 0.
+        let at_line_start = line.bytes().all(|b| b == b' ' || b == b'\t');
+        let mut segments = text.split('\n');
+        if let Some(first) = segments.next() {
+            line.push_str(&expand_tabs(first, at_line_start));
+        }
+        for segment in segments {
+            qa.cursor_line += 1;
+            qa.lines.insert(qa.cursor_line, expand_tabs(segment, true));
+        }
+        let current = &mut qa.lines[qa.cursor_line];
+        qa.cursor_col = current.len();
+        current.push_str(&tail);
+    }
+}
+
+/// Map a pasted line's tabs onto what the keyed path writes: each leading
+/// tab (when `indentable`) one `INDENT`, any other tab a space.
+fn expand_tabs(segment: &str, indentable: bool) -> String {
+    let mut out = String::with_capacity(segment.len());
+    let mut leading = indentable;
+    for c in segment.chars() {
+        match c {
+            '\t' if leading => out.push_str(INDENT),
+            '\t' | ' ' => out.push(' '),
+            _ => {
+                leading = false;
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 /// One indent level in the quick-add text field. `core::quick_add::parse_lines`

@@ -246,6 +246,49 @@ impl RepeatFormState {
         }
     }
 
+    /// Pasted text (`app::input::paste`): only into the fields that take
+    /// typed text, filtered as typing filters it, with the field's re-parse
+    /// run once. Choice fields (where a typed char is a command) drop it, and
+    /// so does the stop-repeating confirm.
+    pub(crate) fn paste_str(&mut self, text: &str, today: NaiveDate) {
+        if self.confirm_stop {
+            return;
+        }
+        let digits: Vec<char> = text.chars().filter(char::is_ascii_digit).collect();
+        let push_digits = |buf: &mut String| digits.iter().for_each(|&c| push_digit(buf, c));
+        match self.field {
+            RepeatField::Text => {
+                let mut buf = std::mem::take(&mut self.text);
+                buf.push_str(text);
+                self.set_text(buf, today);
+            }
+            RepeatField::Every if !digits.is_empty() => {
+                push_digits(&mut self.every_buf);
+                self.apply_every();
+            }
+            RepeatField::Early if !digits.is_empty() => {
+                push_digits(&mut self.early_buf);
+                self.cfg.offset_days = self.early_buf.parse().unwrap_or(0);
+                self.touch();
+            }
+            RepeatField::Ends if self.end_kind == EndKind::Count && !digits.is_empty() => {
+                push_digits(&mut self.end_buf);
+                self.apply_end(today);
+            }
+            RepeatField::Ends if self.end_kind == EndKind::Date => {
+                self.end_buf.push_str(text);
+                self.apply_end(today);
+            }
+            RepeatField::Every
+            | RepeatField::Early
+            | RepeatField::Ends
+            | RepeatField::Mode
+            | RepeatField::Weekdays
+            | RepeatField::Monthly
+            | RepeatField::ShowOn => {}
+        }
+    }
+
     pub(crate) fn backspace(&mut self, today: NaiveDate) {
         match self.field {
             RepeatField::Text => {
