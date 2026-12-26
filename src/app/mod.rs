@@ -43,6 +43,7 @@ mod lifecycle;
 mod marks;
 pub(crate) mod mutation_outcome;
 pub(crate) mod nav;
+mod notes_link;
 pub(crate) mod plans;
 mod rendering;
 pub(crate) mod repeat;

@@ -40,6 +40,15 @@ pub(crate) const BINDINGS: &[Binding] = &[
     },
     Binding {
         modes: NORMAL,
+        trigger: Trigger::Chord {
+            prefix: 'g',
+            key: "x",
+        },
+        desc: "Open the link in notes",
+        section: Section::Tasks,
+    },
+    Binding {
+        modes: NORMAL,
         trigger: Trigger::Key("G"),
         desc: "Jump to last",
         section: Section::Unlisted,
