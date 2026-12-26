@@ -14,16 +14,24 @@ use ratatui::{
 };
 
 use crate::app::{App, SidebarItem, SidebarView};
-use crate::core::view_prefs::LogbookDateFilter;
+use crate::core::view_prefs::{LogbookDateFilter, TaskFilter};
 
 /// A title and an optional subtitle.
 pub(crate) type EmptyCopy = (&'static str, Option<&'static str>);
 
 impl App {
     /// The copy for the current view when its list is empty, or `None` when
-    /// the view has none or a search / flag / overdue filter is what emptied it.
+    /// the view has none or a filter may be what emptied it: a search, the
+    /// flag / overdue toggles, a status filter other than All, or an area
+    /// focus scope. The copy says the view itself is empty, so it never shows
+    /// over a filtered-out list.
     pub(crate) fn empty_state_copy(&self) -> Option<EmptyCopy> {
-        if !self.filters.input.is_empty() || self.filters.flagged || self.filters.overdue {
+        if !self.filters.input.is_empty()
+            || self.filters.flagged
+            || self.filters.overdue
+            || self.filters.status != TaskFilter::All
+            || self.focus_scope().is_some()
+        {
             return None;
         }
         let item = self.get_current_sidebar_item();
@@ -177,6 +185,55 @@ mod tests {
         app.filters.input.clear();
         app.filters.flagged = true;
         assert!(app.empty_state_copy().is_none());
+    }
+
+    #[test]
+    fn a_status_filter_other_than_all_suppresses_the_copy() {
+        use crate::core::view_prefs::TaskFilter;
+        for filter in [
+            TaskFilter::Available,
+            TaskFilter::Remaining,
+            TaskFilter::OtherPeople,
+            TaskFilter::Completed,
+        ] {
+            let mut app = app_on(SidebarItem::Inbox);
+            app.filters.status = filter.clone();
+            assert!(app.empty_state_copy().is_none(), "{filter:?}");
+        }
+    }
+
+    /// An Inbox with an open task, viewed under Completed, is an empty list
+    /// but not an empty Inbox: the pane must not claim "Inbox zero!".
+    #[test]
+    fn a_filtered_out_inbox_does_not_claim_inbox_zero() {
+        use crate::core::view_prefs::TaskFilter;
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(
+            vec![],
+            vec![],
+            vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": "t", "title": "open", "isInInbox": true,
+                }))
+                .expect("valid task json"),
+            ],
+            vec![],
+            None,
+        );
+        app.sidebar.view = SidebarView::Lists;
+        app.sidebar.items = vec![SidebarItem::Inbox];
+        app.sidebar.index = 0;
+        app.filters.status = TaskFilter::Completed;
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).expect("test terminal");
+        terminal.draw(|f| app.ui(f)).expect("draw");
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(!screen.contains("Inbox zero"), "{screen}");
     }
 
     #[test]
