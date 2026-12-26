@@ -325,15 +325,22 @@ fn drag_nest_drop_indicator() {
 /// still stands out (reversed) from the rows around it.
 #[test]
 fn no_color_keeps_the_selection_visible() {
-    use crate::theme::no_color::{plain_backgrounds, strip_colours};
+    for theme in crate::theme::ALL_THEMES {
+        no_color_selection_in(theme);
+    }
+}
+
+/// One theme's NO_COLOR frame, drawn the way the event loop draws it.
+fn no_color_selection_in(theme: &'static crate::theme::Theme) {
     let mut app = fixture();
+    app.current_theme = theme;
     open(&mut app, &SidebarItem::Anytime);
-    let mut buf = render(&mut app, (100, 24));
-    strip_colours(
-        &mut buf,
-        &plain_backgrounds(app.current_theme),
-        Some(app.current_theme.border_focus),
-    );
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal
+        .draw(|f| crate::theme::no_color::draw_without_colour(&mut app, f))
+        .unwrap();
+    let buf = terminal.backend().buffer().clone();
+    assert_eq!(app.current_theme.id, theme.id, "theme restored");
 
     assert!(
         buf.content()

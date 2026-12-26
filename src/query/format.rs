@@ -348,6 +348,8 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 /// Render a table with header, separator, and zebra-striped multi-line rows.
 fn render_table(specs: &[ColSpec], rows: Vec<Vec<String>>) {
     let tw = term_width();
+    // NO_COLOR: no zebra stripe (bold and dim aren't colour, so they stay).
+    let stripe = !crate::theme::no_color::no_color_from_env();
     let widths = compute_col_widths(specs, &rows, tw);
     let gap = "  ";
 
@@ -366,7 +368,7 @@ fn render_table(specs: &[ColSpec], rows: Vec<Vec<String>>) {
 
     // Data rows with zebra striping and multi-line support
     for (row_idx, row) in rows.iter().enumerate() {
-        let is_zebra = row_idx % 2 == 1;
+        let is_zebra = stripe && row_idx % 2 == 1;
 
         let wrapped: Vec<Vec<String>> = row
             .iter()
