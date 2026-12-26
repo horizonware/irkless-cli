@@ -2,10 +2,16 @@
 
 use crate::models::Task;
 
+/// A recurring template (and its checklist rows) is the series' hidden
+/// source row: no view lists it, only its instances (web parity).
+const fn listed(t: &Task) -> bool {
+    !t.is_template
+}
+
 pub(crate) fn today(tasks: &[Task]) -> Vec<Task> {
     tasks
         .iter()
-        .filter(|t| t.is_in_today && !t.is_completed)
+        .filter(|t| listed(t) && t.is_in_today && !t.is_completed)
         .cloned()
         .collect()
 }
@@ -13,7 +19,7 @@ pub(crate) fn today(tasks: &[Task]) -> Vec<Task> {
 pub(crate) fn inbox(tasks: &[Task]) -> Vec<Task> {
     tasks
         .iter()
-        .filter(|t| t.is_in_inbox && !t.is_completed)
+        .filter(|t| listed(t) && t.is_in_inbox && !t.is_completed)
         .cloned()
         .collect()
 }
@@ -21,7 +27,7 @@ pub(crate) fn inbox(tasks: &[Task]) -> Vec<Task> {
 pub(crate) fn anytime(tasks: &[Task]) -> Vec<Task> {
     tasks
         .iter()
-        .filter(|t| t.is_anytime && !t.is_completed)
+        .filter(|t| listed(t) && t.is_anytime && !t.is_completed)
         .cloned()
         .collect()
 }
@@ -29,7 +35,7 @@ pub(crate) fn anytime(tasks: &[Task]) -> Vec<Task> {
 pub(crate) fn upcoming(tasks: &[Task]) -> Vec<Task> {
     tasks
         .iter()
-        .filter(|t| t.is_scheduled && !t.is_completed)
+        .filter(|t| listed(t) && t.is_scheduled && !t.is_completed)
         .cloned()
         .collect()
 }
@@ -37,7 +43,7 @@ pub(crate) fn upcoming(tasks: &[Task]) -> Vec<Task> {
 pub(crate) fn someday(tasks: &[Task]) -> Vec<Task> {
     tasks
         .iter()
-        .filter(|t| t.is_in_someday_maybe && !t.is_completed)
+        .filter(|t| listed(t) && t.is_in_someday_maybe && !t.is_completed)
         .cloned()
         .collect()
 }
@@ -45,7 +51,7 @@ pub(crate) fn someday(tasks: &[Task]) -> Vec<Task> {
 pub(crate) fn waiting(tasks: &[Task]) -> Vec<Task> {
     tasks
         .iter()
-        .filter(|t| t.is_waiting_for && !t.is_completed)
+        .filter(|t| listed(t) && t.is_waiting_for && !t.is_completed)
         .cloned()
         .collect()
 }
@@ -53,13 +59,17 @@ pub(crate) fn waiting(tasks: &[Task]) -> Vec<Task> {
 pub(crate) fn delegated(tasks: &[Task]) -> Vec<Task> {
     tasks
         .iter()
-        .filter(|t| t.is_delegated && !t.is_completed)
+        .filter(|t| listed(t) && t.is_delegated && !t.is_completed)
         .cloned()
         .collect()
 }
 
 pub(crate) fn logbook(tasks: &[Task]) -> Vec<Task> {
-    tasks.iter().filter(|t| t.is_completed).cloned().collect()
+    tasks
+        .iter()
+        .filter(|t| listed(t) && t.is_completed)
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -159,6 +169,30 @@ mod tests {
         assert!(today(&[t.clone()]).is_empty());
         assert!(someday(&[s]).is_empty());
         assert_eq!(logbook(&[t]).len(), 1);
+    }
+
+    #[test]
+    fn views_list_recurring_instances_not_their_template() {
+        type View = fn(&[Task]) -> Vec<Task>;
+        let views: [(&str, View); 8] = [
+            ("today", today),
+            ("inbox", inbox),
+            ("anytime", anytime),
+            ("scheduled", upcoming),
+            ("someday", someday),
+            ("waiting", waiting),
+            ("delegated", delegated),
+            ("completed", logbook),
+        ];
+        for (key, view) in views {
+            let mut template = flag("tpl", key);
+            template.is_template = true;
+            let mut instance = flag("i1", key);
+            instance.template_id = Some("tpl".to_string());
+            let out = view(&[template, instance]);
+            let ids: Vec<&str> = out.iter().map(|t| t.id.as_str()).collect();
+            assert_eq!(ids, ["i1"], "{key}: the template is the series' hidden row");
+        }
     }
 
     #[test]
