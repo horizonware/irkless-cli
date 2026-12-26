@@ -281,6 +281,16 @@ pass the password on stdin so it stays out of your shell history:
 printf '%s' "$IRKLESS_PASSWORD" | irkless --credential-stdin login
 ```
 
+To keep your own copy of your data, `irkless export` downloads it from your account:
+
+```bash
+irkless export                        # everything, as JSON, in the current folder
+irkless export --format csv -o ~/tasks.csv
+irkless export --format backup --zip  # the full backup, attachment files included
+```
+
+It won't replace an existing file unless you pass `--force`.
+
 ## Keys you'll use most
 
 Press `?` in the app for the full list.

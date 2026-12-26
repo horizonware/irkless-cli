@@ -5,6 +5,8 @@
 
 mod attachments;
 pub(crate) use attachments::AttachmentMissing;
+mod export;
+pub(crate) use export::ExportBody;
 mod recurrence;
 #[cfg(test)]
 pub(crate) mod test_server;
