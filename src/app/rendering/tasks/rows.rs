@@ -603,7 +603,7 @@ impl App {
         let due = if !t.is_completed
             && let Some(due_date) = t.due_date.as_ref()
         {
-            let formatted = Self::format_due_date(due_date);
+            let formatted = self.format_due_label(due_date);
             format!("\u{F11E} {formatted}").len() + 1 // +1 minimum spacing
         } else {
             0
@@ -647,7 +647,7 @@ impl App {
             return;
         };
 
-        let formatted_date = Self::format_due_date(due_date);
+        let formatted_date = self.format_due_label(due_date);
         let due_color = if t.is_overdue {
             self.current_theme.error
         } else {

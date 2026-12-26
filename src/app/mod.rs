@@ -43,6 +43,7 @@ mod lifecycle;
 mod marks;
 pub(crate) mod mutation_outcome;
 pub(crate) mod nav;
+mod notes_link;
 pub(crate) mod plans;
 mod rendering;
 pub(crate) mod repeat;
@@ -170,6 +171,9 @@ pub(crate) struct App {
     pub sync: SyncUi,
     pub pending_mutations: PendingMutations,
     pub show_help: bool,
+
+    /// Per-device display preferences. See [`DisplayPrefs`].
+    pub display: DisplayPrefs,
 
     // Theme system
     pub current_theme: &'static Theme,

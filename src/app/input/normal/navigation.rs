@@ -13,6 +13,12 @@ impl App {
     /// Returns `true` when the key was consumed.
     pub(super) fn handle_move_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
+            // `g x`: open the first link in the focused task's notes (vim's
+            // open-URL chord). Ahead of bare `x` (mark).
+            KeyCode::Char('x') if self.chord.g => {
+                self.chord.g = false;
+                self.open_notes_link();
+            }
             KeyCode::Char('H') => {
                 if self.chord.c {
                     self.chord.c = false;

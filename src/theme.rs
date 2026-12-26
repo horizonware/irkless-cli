@@ -3,8 +3,11 @@
 //! Each `Theme` maps semantic colour roles (e.g. `accent_primary`, `text_secondary`)
 //! to ratatui `Color` values. Themes are defined in `ALL_THEMES` and selected at
 //! runtime via the theme picker (T key). Current theme is persisted in `config.json`.
+//! `NO_COLOR` turns colour off altogether (`no_color`).
 
 use ratatui::style::Color;
+
+pub(crate) mod no_color;
 
 /// CLI Theme definition — maps to frontend CSS theme variables
 #[derive(Debug, Clone)]
