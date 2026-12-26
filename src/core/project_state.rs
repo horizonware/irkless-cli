@@ -56,7 +56,9 @@ pub(crate) fn task_in_someday_project(task: &Task, projects: &[Project]) -> bool
 }
 
 /// The project's tasks that block a plain completion: live, unlogged,
-/// incomplete, non-header — subtasks included — in rank order.
+/// incomplete, non-header — subtasks included — in rank order. A recurring
+/// template (and its checklist rows) is the series' hidden source row, never
+/// an open task (web reads its open tasks from the template-free list).
 pub(crate) fn open_tasks<'a>(tasks: &'a [Task], project_id: &str) -> Vec<&'a Task> {
     let mut open: Vec<&Task> = tasks
         .iter()
@@ -65,6 +67,7 @@ pub(crate) fn open_tasks<'a>(tasks: &'a [Task], project_id: &str) -> Vec<&'a Tas
                 && !t.is_trashed
                 && !t.is_logged
                 && !t.is_completed
+                && !t.is_template
                 && !t.is_header()
         })
         .collect();
@@ -181,5 +184,31 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&"open") && ids.contains(&"sub"));
+    }
+
+    #[test]
+    fn open_tasks_count_recurring_instances_not_their_template() {
+        let template = Task {
+            id: "tpl".to_string(),
+            is_template: true,
+            ..task_in(Some("p1"))
+        };
+        let checklist = Task {
+            id: "tpl-c".to_string(),
+            is_template: true,
+            parent_id: Some("tpl".to_string()),
+            ..task_in(Some("p1"))
+        };
+        let instance = Task {
+            id: "i1".to_string(),
+            template_id: Some("tpl".to_string()),
+            ..task_in(Some("p1"))
+        };
+        let tasks = vec![template, checklist, instance];
+        let ids: Vec<&str> = open_tasks(&tasks, "p1")
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(ids, ["i1"], "the series' hidden rows block nothing");
     }
 }
