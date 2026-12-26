@@ -22,6 +22,21 @@ pub(crate) fn no_color_from_env() -> bool {
     no_color_requested(std::env::var_os("NO_COLOR").as_deref())
 }
 
+/// Draw one frame of the app without colour. Colour is stripped afterwards,
+/// so which theme draws it makes no visible difference; the default theme
+/// does, because its highlight backgrounds are distinct from its pane
+/// backgrounds (some themes reuse a pane colour for the selection, which
+/// would leave nothing to turn into reversed). The user's theme is put back
+/// straight after.
+pub(crate) fn draw_without_colour(app: &mut crate::app::App, f: &mut ratatui::Frame) {
+    let theme = app.current_theme;
+    app.current_theme = super::get_theme(super::DEFAULT_THEME_ID);
+    app.ui(f);
+    let plain = plain_backgrounds(app.current_theme);
+    strip_colours(f.buffer_mut(), &plain, Some(app.current_theme.border_focus));
+    app.current_theme = theme;
+}
+
 /// The backgrounds a theme paints panes with. Any other background marks a
 /// highlight: `bg_selected`, and `bg_surface`, which the task list, pickers
 /// and the status bar use as their highlight.
@@ -103,6 +118,18 @@ mod tests {
             buf.content[2].modifier,
             Modifier::DIM | Modifier::UNDERLINED
         );
+    }
+
+    /// `draw_without_colour` relies on this: in the default theme every
+    /// highlight background differs from the pane backgrounds and from the
+    /// unfocused border colour.
+    #[test]
+    fn the_default_theme_keeps_highlights_apart_from_panes() {
+        let t = super::super::get_theme(super::super::DEFAULT_THEME_ID);
+        let plain = plain_backgrounds(t);
+        assert!(!plain.contains(&t.bg_surface));
+        assert!(!plain.contains(&t.bg_selected));
+        assert_ne!(t.border_focus, t.border_primary);
     }
 
     #[test]

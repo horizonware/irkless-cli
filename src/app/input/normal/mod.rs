@@ -37,6 +37,13 @@ impl App {
             _ => {}
         }
 
+        // `g` arms a chord whose second key is `g` (top) or `x` (open notes
+        // link). Any other key disarms it, so a stray `g` never turns a later
+        // `x` (mark) into `g x`, or a later `g` into `g g`.
+        if self.chord.g && !matches!(key.code, KeyCode::Char('g' | 'x')) {
+            self.chord.g = false;
+        }
+
         // Groups are tried in order; the first to claim the key wins. Key sets
         // are disjoint apart from `3`, where the modifier guards separate the
         // sidebar-view switch from the macOS Opt-3 tag picker.
@@ -614,5 +621,40 @@ mod tests {
             app.sidebar.items.get(app.sidebar.index),
             Some(SidebarItem::Inbox)
         ));
+    }
+
+    #[test]
+    fn g_x_reports_when_the_focused_task_has_no_link() {
+        let mut app = app_with_task();
+        app.handle_normal_key(key(KeyCode::Char('g')));
+        app.handle_normal_key(key(KeyCode::Char('x')));
+        assert_eq!(
+            app.undo.feedback.as_deref(),
+            Some("No link in this task's notes")
+        );
+        assert!(app.marks.is_empty(), "g x must not mark the task");
+        assert!(!app.chord.g);
+    }
+
+    #[test]
+    fn a_key_between_g_and_x_disarms_the_chord() {
+        let mut app = app_with_task();
+        app.handle_normal_key(key(KeyCode::Char('g')));
+        app.handle_normal_key(key(KeyCode::Char('a')));
+        app.handle_normal_key(key(KeyCode::Char('x')));
+        assert!(app.marks.contains("t1"), "bare x marks the task");
+        assert_ne!(
+            app.undo.feedback.as_deref(),
+            Some("No link in this task's notes")
+        );
+    }
+
+    #[test]
+    fn g_x_needs_a_task_pane_focus() {
+        let mut app = app_with_task();
+        app.selected_column = 0;
+        app.handle_normal_key(key(KeyCode::Char('g')));
+        app.handle_normal_key(key(KeyCode::Char('x')));
+        assert_eq!(app.undo.feedback.as_deref(), Some("No task selected"));
     }
 }
