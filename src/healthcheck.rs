@@ -46,6 +46,9 @@ impl Status {
 // Kept as named constants so the printer code reads as colour intent
 // rather than raw escape soup. Status::ansi() above maps semantic
 // statuses onto these.
+/// Where to report a problem: the public issue tracker.
+pub(crate) const REPORT_URL: &str = "https://github.com/horizonware/irkless-cli/issues";
+
 const ANSI_RESET: &str = "\x1b[0m";
 const ANSI_BOLD: &str = "\x1b[1m";
 const ANSI_DIM: &str = "\x1b[2m";
@@ -364,6 +367,11 @@ pub(crate) async fn run_cli_for_profile(
 
     say!(nc);
     print_summary(nc, &results);
+    say!(nc);
+    say!(
+        nc,
+        "{ANSI_DIM}Report a problem: {REPORT_URL} (include this output){ANSI_RESET}"
+    );
     Ok(())
 }
 
