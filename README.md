@@ -294,6 +294,35 @@ Press `?` in the app for the full list.
 | `Ctrl+Z` | Undo | `Ctrl+Y` | Redo |
 | `T` | Theme | `?` | Every other key |
 
+## Preferences
+
+A few settings have no key yet. They live in each profile's `config.json`
+(`~/.irkless/profiles/<profile>/data/prod/config.json`, next to your tasks). Quit
+Irkless, edit the file, and start it again. A key you leave out takes its default.
+
+| Key | Values | Default | Does |
+|---|---|---|---|
+| `theme_id` | a theme name, such as `nord` or `github-light` | `catppuccin-mocha` | The colour theme. `T` picks one and saves it here |
+| `due_date_display` | `relative`, `absolute` | `relative` | `relative` names the weekday for dates in the next six days; `absolute` always shows the date |
+| `undo_max_steps` | `1` to `20` | `10` | How many steps `Ctrl+Z` can undo in each view |
+| `trash_retention_days` | days | `30` | How long trashed items stay in Trash. With an account, the server's setting wins |
+
+```json
+{
+  "theme_id": "nord",
+  "due_date_display": "absolute",
+  "undo_max_steps": 20
+}
+```
+
+A few environment variables help too:
+
+| Variable | Does |
+|---|---|
+| `IRKLESS_PROFILE` | The profile plain `irkless` opens |
+| `NO_COLOR` | Draws without colour |
+| `IRKLESS_NO_KITTY` | Turns off the enhanced keyboard mode, for a terminal that claims to support it and then misbehaves |
+
 ## Other ways to use Irkless
 
 - [Web](https://www.irkless.com/?utm_source=github&utm_medium=readme&utm_campaign=cli), the full app in any browser.
