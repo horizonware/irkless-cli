@@ -54,9 +54,21 @@ impl App {
         // place.
         let frame = f.area();
         let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
+        // The report lines only show when they fit under the tallest column:
+        // first without their blank spacer line, then not at all.
+        let mut footer = self.help_report_lines();
+        let spare = usize::from(frame.height).saturating_sub(rows + 2);
+        if spare < footer.len() {
+            footer.remove(0);
+        }
+        if spare < footer.len() {
+            footer.clear();
+        }
+        let footer_height = u16::try_from(footer.len()).unwrap_or(u16::MAX);
         let height = u16::try_from(rows)
             .unwrap_or(u16::MAX)
             .saturating_add(2)
+            .saturating_add(footer_height)
             .min(frame.height);
         let width = u16::try_from(u32::from(frame.width) * 80 / 100).unwrap_or(frame.width);
         let area = Self::centered_rect_fixed(width, height, frame);
@@ -75,6 +87,11 @@ impl App {
             .style(Style::default().bg(self.current_theme.bg_app));
         let inner = block.inner(area);
         f.render_widget(block, area);
+        let [inner, footer_rect] = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(0), Constraint::Length(footer_height)])
+            .areas(inner);
+        f.render_widget(Paragraph::new(footer).centered(), footer_rect);
 
         let cols = Layout::default()
             .direction(Direction::Horizontal)
@@ -88,6 +105,27 @@ impl App {
         for (lines, rect) in columns.into_iter().zip(cols.iter()) {
             f.render_widget(Paragraph::new(lines).block(Block::default()), *rect);
         }
+    }
+}
+
+impl App {
+    /// A blank line, then where to report a problem, under the columns.
+    fn help_report_lines(&self) -> Vec<Line<'static>> {
+        let dim = Style::default().fg(self.current_theme.text_secondary);
+        vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(String::from("Report a problem: "), dim),
+                Span::styled(
+                    String::from(crate::healthcheck::REPORT_URL),
+                    Style::default().fg(self.current_theme.accent_primary),
+                ),
+            ]),
+            Line::styled(
+                String::from("Include the output of `irkless healthcheck`"),
+                dim,
+            ),
+        ]
     }
 }
 
@@ -205,6 +243,13 @@ mod tests {
         ] {
             assert!(screen.contains(expected), "missing {expected}:\n{screen}");
         }
+    }
+
+    #[test]
+    fn help_says_where_to_report_a_problem() {
+        let screen = rendered(160, 60);
+        assert!(screen.contains(crate::healthcheck::REPORT_URL), "{screen}");
+        assert!(screen.contains("irkless healthcheck"), "{screen}");
     }
 
     /// Sizing used to be a fixed 55% of the screen height, so even a 60-row
