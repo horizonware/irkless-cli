@@ -12,8 +12,8 @@ expression: "text(&render(&mut app, WIDE))"
 │󰏤 Waiting For     ││                                                     ││                       │
 │󰀄 Delegated       ││                                                     ││                       │
 │────────────────  ││                                                     ││                       │
-│                  ││                                                     ││                       │
-│                  ││                                                     ││                       │
+│                  ││                     Inbox zero!                     ││                       │
+│                  ││       All captured items have been processed.       ││                       │
 │                  ││                                                     ││                       │
 │                  ││                                                     ││                       │
 │                  ││                                                     ││                       │

@@ -8,8 +8,10 @@
 //! - `header`          — area/project/review/collection context header
 //! - `forecast_strip`  — the Forecast view's date strip
 //! - `chrome`          — pane title, filter indicator, bottom shortcut bar
+//! - `empty_state`     — centred copy when the list has no rows
 
 mod chrome;
+mod empty_state;
 mod forecast_strip;
 mod header;
 mod rows;
@@ -76,6 +78,12 @@ impl App {
         let mut header_lines = self.context_header_lines(area, available_w);
         header_lines.extend(self.forecast_strip_lines(area, available_w));
 
+        let empty_copy = if items.is_empty() {
+            self.empty_state_copy()
+        } else {
+            None
+        };
+
         let header_height = header_lines.len() as u16;
         self.rects.tasks_header_height = header_height;
 
@@ -110,9 +118,18 @@ impl App {
 
             f.render_widget(Paragraph::new(header_lines), chunks[0]);
 
-            let list = List::new(list_items).highlight_style(highlight);
             self.fill_blank(f, chunks[1]);
-            f.render_stateful_widget(list, chunks[1], &mut self.task_list.state);
+            if let Some(copy) = empty_copy {
+                self.render_empty_state(f, chunks[1], copy);
+            } else {
+                let list = List::new(list_items).highlight_style(highlight);
+                f.render_stateful_widget(list, chunks[1], &mut self.task_list.state);
+            }
+        } else if let Some(copy) = empty_copy {
+            let inner = block.inner(area);
+            self.fill_blank(f, area);
+            f.render_widget(block, area);
+            self.render_empty_state(f, inner, copy);
         } else {
             let list = List::new(list_items)
                 .block(block)
