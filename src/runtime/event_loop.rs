@@ -56,14 +56,10 @@ pub(crate) async fn run_event_loop(
             app.loop_flags.needs_clear = false;
         }
         terminal.draw(|f| {
-            app.ui(f);
             if no_color {
-                let plain = crate::theme::no_color::plain_backgrounds(app.current_theme);
-                crate::theme::no_color::strip_colours(
-                    f.buffer_mut(),
-                    &plain,
-                    Some(app.current_theme.border_focus),
-                );
+                crate::theme::no_color::draw_without_colour(app, f);
+            } else {
+                app.ui(f);
             }
         })?;
 
