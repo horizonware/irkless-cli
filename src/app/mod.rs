@@ -29,6 +29,7 @@ pub(crate) use crate::query::trash_bands::TrashBand;
 use crate::theme::Theme;
 
 pub(crate) mod attachments;
+pub(crate) mod auto_logbook;
 pub(crate) mod forms;
 mod state;
 pub(crate) use state::modal_state::*;

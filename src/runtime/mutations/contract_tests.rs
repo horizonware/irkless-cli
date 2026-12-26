@@ -256,3 +256,56 @@ async fn the_store_handler_reports_a_flag_without_an_app() {
     );
     assert_eq!(outcome.feedback, None::<Feedback>);
 }
+
+/// Auto-move to Logbook (`cli-auto-logbook`): both handlers log the same
+/// rows, record no undo and say nothing.
+#[tokio::test]
+async fn auto_logbook_agrees_and_records_no_undo() {
+    let now = chrono::Utc::now();
+    let ago = |days: i64| Some((now - chrono::Duration::days(days)).to_rfc3339());
+    let done = |id: &str, parent: Option<&str>, days: i64| Task {
+        is_completed: true,
+        is_in_inbox: false,
+        completed_at: ago(days),
+        parent_id: parent.map(str::to_string),
+        ..task(id, id)
+    };
+    let mut ctx = context();
+    ctx.workspace.tasks.extend([
+        done("old", None, 10),
+        done("recent", None, 2),
+        done("waits", Some("t1"), 30),
+    ]);
+    ctx.workspace.projects.push(Project {
+        id: "p2".to_string(),
+        name: "Done".to_string(),
+        is_completed: true,
+        completed_at: ago(30),
+        order: Some("0|i".to_string()),
+        ..Project::default()
+    });
+    let (store, _tmp) = store_for(&ctx);
+
+    let mock_outcome = MockHandler.handle_auto_logbook(&ctx, 7, now).await;
+    let real_outcome = store.handle_auto_logbook(&ctx, 7, now).await;
+
+    assert!(mock_outcome.undo.is_none() && real_outcome.undo.is_none());
+    let mock = seen(&mock_outcome);
+    assert_eq!(mock, seen(&real_outcome));
+    let landed = mock_outcome.landed.expect("the sweep landed");
+    let logged: Vec<&str> = landed
+        .workspace
+        .tasks
+        .iter()
+        .filter(|t| t.is_logged)
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(logged, ["old"]);
+    assert!(
+        landed
+            .workspace
+            .projects
+            .iter()
+            .any(|p| p.id == "p2" && p.is_logged)
+    );
+}

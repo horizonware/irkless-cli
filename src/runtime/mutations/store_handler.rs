@@ -39,6 +39,8 @@ mod area_cue_tests;
 #[cfg(test)]
 mod attachment_tests;
 #[cfg(test)]
+mod auto_logbook_tests;
+#[cfg(test)]
 mod bulk_tests;
 #[cfg(test)]
 mod completion_tests;
@@ -363,14 +365,19 @@ impl StoreHandler {
 impl MutationHandler for StoreHandler {
     /// The pre-image comes from the store (see `persist_changes`), not `ctx`.
     async fn commit(&self, _ctx: &MutationContext, commit: Commit<'_>) -> MutationOutcome {
-        self.land(
-            commit.label,
-            commit.is_reorder,
-            commit.workspace,
-            &commit.changes,
-            commit.rebuild_sidebar,
-        )
-        .await
+        let mut outcome = self
+            .land(
+                commit.label,
+                commit.is_reorder,
+                commit.workspace,
+                &commit.changes,
+                commit.rebuild_sidebar,
+            )
+            .await;
+        if !commit.record_undo {
+            outcome.undo = None;
+        }
+        outcome
     }
 
     async fn handle_create_task(&self, ctx: &MutationContext, new_task: Task) -> MutationOutcome {

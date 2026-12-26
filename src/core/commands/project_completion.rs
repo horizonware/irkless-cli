@@ -101,11 +101,19 @@ pub(crate) fn reopen_project(projects: &mut [Project], project_id: &str, now: &s
 /// The logbook sweep's project half: logs every completed, unlogged project,
 /// keeping its `completedAt`.
 pub(super) fn log_completed_projects(projects: &mut [Project], now: &str) -> ChangeSet {
+    log_projects_where(projects, now, |p| {
+        p.is_completed && !p.is_logged && !p.is_trashed
+    })
+}
+
+/// Log every project `keep` selects, filling a missing `completedAt`.
+pub(super) fn log_projects_where(
+    projects: &mut [Project],
+    now: &str,
+    keep: impl Fn(&Project) -> bool,
+) -> ChangeSet {
     let mut changes = ChangeSet::default();
-    for project in projects
-        .iter_mut()
-        .filter(|p| p.is_completed && !p.is_logged && !p.is_trashed)
-    {
+    for project in projects.iter_mut().filter(|p| keep(p)) {
         project.is_logged = true;
         if project.completed_at.is_none() {
             project.completed_at = Some(now.to_string());

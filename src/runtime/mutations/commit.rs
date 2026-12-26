@@ -19,6 +19,9 @@ pub(crate) struct Commit<'a> {
     pub workspace: WorkspaceData,
     pub changes: ChangeSet,
     pub rebuild_sidebar: bool,
+    /// `false`: the change lands with no undo entry (a background write the
+    /// user didn't make, e.g. the auto-logbook sweep).
+    pub record_undo: bool,
 }
 
 impl<'a> Commit<'a> {
@@ -30,12 +33,20 @@ impl<'a> Commit<'a> {
             workspace,
             changes,
             rebuild_sidebar: false,
+            record_undo: true,
         }
     }
 
     /// Mark as a rank-only reorder (undo snapshots ranks only).
     pub(crate) const fn reorder(mut self) -> Self {
         self.is_reorder = true;
+        self
+    }
+
+    /// Land without an undo entry: Ctrl-Z never undoes a write the user
+    /// didn't make.
+    pub(crate) const fn unrecorded(mut self) -> Self {
+        self.record_undo = false;
         self
     }
 

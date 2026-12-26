@@ -156,6 +156,8 @@ pub(crate) struct SyncUi {
     /// The account's standing (`billing-entitlement-guide`): anything but
     /// full refuses local edits at dispatch and labels the status bar.
     pub account: crate::core::account::AccountStanding,
+    /// Auto-move to Logbook: the preference and its poll-driven run state.
+    pub auto_logbook: crate::app::auto_logbook::AutoLogbookUi,
 }
 
 /// Mouse double-click memory.

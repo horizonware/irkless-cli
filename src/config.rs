@@ -36,6 +36,18 @@ pub(crate) struct AppConfig {
     /// or `absolute` (always the date). Per device, like the web preference.
     #[serde(default)]
     pub due_date_display: crate::core::view_prefs::DueDateDisplay,
+    /// Auto-move to Logbook: after a confirmed server poll, at most hourly,
+    /// log completed tasks and projects older than `auto_logbook_days`. Per
+    /// device, like the web preference (which lives only in the browser).
+    #[serde(default)]
+    pub auto_logbook: bool,
+    /// Age in days at which a completion is swept; rounded and clamped to
+    /// 1–365. A value that isn't a number reads as 7, never failing the file.
+    #[serde(
+        default = "default_auto_logbook_days",
+        deserialize_with = "lenient_auto_logbook_days"
+    )]
+    pub auto_logbook_days: u32,
 }
 
 fn default_theme_id() -> String {
@@ -50,6 +62,27 @@ const fn default_undo_max_steps() -> usize {
 const fn default_trash_retention_days() -> u32 {
     crate::query::trash::DEFAULT_RETENTION_DAYS
 }
+const fn default_auto_logbook_days() -> u32 {
+    crate::core::commands::AUTO_LOGBOOK_DEFAULT_DAYS
+}
+
+/// Any JSON value: a number or numeric string is normalised, anything else
+/// is the default — a hand-edited typo must not reset every preference.
+fn lenient_auto_logbook_days<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let number = match &value {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    Ok(number.map_or_else(
+        default_auto_logbook_days,
+        crate::core::commands::normalize_auto_logbook_days,
+    ))
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -60,6 +93,8 @@ impl Default for AppConfig {
             undo_max_steps: default_undo_max_steps(),
             trash_retention_days: default_trash_retention_days(),
             due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
+            auto_logbook: false,
+            auto_logbook_days: default_auto_logbook_days(),
         }
     }
 }
@@ -248,6 +283,8 @@ mod tests {
             undo_max_steps: 10,
             trash_retention_days: 30,
             due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
+            auto_logbook: false,
+            auto_logbook_days: 7,
         };
         save_config(dir.path(), &cfg);
         let loaded = load_config(dir.path());
@@ -327,6 +364,58 @@ mod tests {
             load_config(dir.path()).due_date_display,
             DueDateDisplay::Absolute
         );
+    }
+
+    #[test]
+    fn auto_logbook_is_off_by_default_with_seven_days() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), r#"{"theme_id":"x"}"#).unwrap();
+        let cfg = load_config(dir.path());
+        assert!(!cfg.auto_logbook);
+        assert_eq!(cfg.auto_logbook_days, 7);
+        assert!(!AppConfig::default().auto_logbook);
+        assert_eq!(AppConfig::default().auto_logbook_days, 7);
+    }
+
+    #[test]
+    fn auto_logbook_days_are_rounded_clamped_and_parsed_leniently() {
+        let dir = TempDir::new().unwrap();
+        for (raw, want) in [
+            ("0", 1),
+            ("-4", 1),
+            ("1000", 365),
+            ("7.6", 8),
+            (r#""14""#, 14),
+            (r#"" 3 ""#, 3),
+            ("null", 7),
+            ("true", 7),
+            (r#""soon""#, 7),
+        ] {
+            std::fs::write(
+                dir.path().join(CONFIG_FILE),
+                format!(r#"{{"theme_id":"kept","auto_logbook":true,"auto_logbook_days":{raw}}}"#),
+            )
+            .unwrap();
+            let cfg = load_config(dir.path());
+            assert_eq!(cfg.auto_logbook_days, want, "auto_logbook_days = {raw}");
+            // A bad value never resets the rest of the file.
+            assert_eq!(cfg.theme_id, "kept", "auto_logbook_days = {raw}");
+            assert!(cfg.auto_logbook, "auto_logbook_days = {raw}");
+        }
+    }
+
+    #[test]
+    fn auto_logbook_roundtrips() {
+        let dir = TempDir::new().unwrap();
+        let cfg = AppConfig {
+            auto_logbook: true,
+            auto_logbook_days: 30,
+            ..Default::default()
+        };
+        save_config(dir.path(), &cfg);
+        let loaded = load_config(dir.path());
+        assert!(loaded.auto_logbook);
+        assert_eq!(loaded.auto_logbook_days, 30);
     }
 
     #[test]
@@ -474,6 +563,8 @@ mod tests {
                 undo_max_steps: 10,
                 trash_retention_days: 30,
                 due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
+                auto_logbook: false,
+                auto_logbook_days: 7,
             },
         );
         save_config(
@@ -485,6 +576,8 @@ mod tests {
                 undo_max_steps: 10,
                 trash_retention_days: 30,
                 due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
+                auto_logbook: false,
+                auto_logbook_days: 7,
             },
         );
         let cfg = load_config(dir.path());

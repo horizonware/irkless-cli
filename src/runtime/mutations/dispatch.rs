@@ -239,6 +239,11 @@ pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationH
                 .handle_cleanup_logbook(&app.mutation_context())
                 .await,
         ),
+        PendingMutation::AutoLogbook(days) => app.apply_outcome(
+            handler
+                .handle_auto_logbook(&app.mutation_context(), days, chrono::Utc::now())
+                .await,
+        ),
         PendingMutation::UncompleteLogbook(task_id) => {
             app.apply_outcome(
                 handler

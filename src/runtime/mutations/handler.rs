@@ -517,6 +517,31 @@ pub(crate) trait MutationHandler {
         let commit = Commit::new("Clean up logbook", workspace, changes).rebuilding_sidebar();
         self.commit(ctx, commit).await
     }
+    /// Auto-move to Logbook (`cli-auto-logbook`): log what completed more
+    /// than `days` before `now`. No undo entry and nothing on the status
+    /// line; a failed write is logged once for the run.
+    async fn handle_auto_logbook(
+        &self,
+        ctx: &MutationContext,
+        days: u32,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> MutationOutcome {
+        let mut workspace = ctx.workspace.clone();
+        let changes =
+            commands::sweep_stale_logbook(&mut workspace.tasks, &mut workspace.projects, now, days);
+        let count = changes.updated_tasks.len() + changes.updated_projects.len();
+        let commit = Commit::new("Auto-move to Logbook", workspace, changes)
+            .rebuilding_sidebar()
+            .unrecorded();
+        let mut outcome = self.commit(ctx, commit).await;
+        if outcome.is_failure() {
+            log::warn!("[auto-logbook] Could not move {count} completed item(s) to the Logbook");
+        } else if outcome.landed.is_some() {
+            log::info!("[auto-logbook] Moved {count} item(s) completed over {days} day(s) ago");
+        }
+        outcome.feedback = None;
+        outcome
+    }
     async fn handle_uncomplete_logbook(
         &self,
         ctx: &MutationContext,
