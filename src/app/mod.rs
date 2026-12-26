@@ -172,6 +172,9 @@ pub(crate) struct App {
     pub pending_mutations: PendingMutations,
     pub show_help: bool,
 
+    /// Per-device display preferences. See [`DisplayPrefs`].
+    pub display: DisplayPrefs,
+
     // Theme system
     pub current_theme: &'static Theme,
     /// Theme-picker overlay. See [`ThemePickerUi`].

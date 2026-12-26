@@ -64,6 +64,7 @@ fn save_config_preserves_non_theme_preferences() {
             first_run_completed: true,
             undo_max_steps: 15,
             trash_retention_days: 30,
+            due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
         },
     );
 

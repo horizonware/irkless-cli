@@ -32,6 +32,10 @@ pub(crate) struct AppConfig {
     /// when present; otherwise this value, otherwise 30.
     #[serde(default = "default_trash_retention_days")]
     pub trash_retention_days: u32,
+    /// Due dates on task rows: `relative` (weekday names nearby, the default)
+    /// or `absolute` (always the date). Per device, like the web preference.
+    #[serde(default)]
+    pub due_date_display: crate::core::view_prefs::DueDateDisplay,
 }
 
 fn default_theme_id() -> String {
@@ -55,6 +59,7 @@ impl Default for AppConfig {
             first_run_completed: false,
             undo_max_steps: default_undo_max_steps(),
             trash_retention_days: default_trash_retention_days(),
+            due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
         }
     }
 }
@@ -242,6 +247,7 @@ mod tests {
             first_run_completed: true,
             undo_max_steps: 10,
             trash_retention_days: 30,
+            due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
         };
         save_config(dir.path(), &cfg);
         let loaded = load_config(dir.path());
@@ -302,6 +308,25 @@ mod tests {
         };
         save_config(dir.path(), &cfg);
         assert_eq!(load_config(dir.path()).trash_retention_days, 14);
+    }
+
+    #[test]
+    fn due_date_display_defaults_to_relative_and_roundtrips() {
+        use crate::core::view_prefs::DueDateDisplay;
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(
+            load_config(dir.path()).due_date_display,
+            DueDateDisplay::Relative
+        );
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"due_date_display": "absolute"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_config(dir.path()).due_date_display,
+            DueDateDisplay::Absolute
+        );
     }
 
     #[test]
@@ -448,6 +473,7 @@ mod tests {
                 first_run_completed: false,
                 undo_max_steps: 10,
                 trash_retention_days: 30,
+                due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
             },
         );
         save_config(
@@ -458,6 +484,7 @@ mod tests {
                 first_run_completed: true,
                 undo_max_steps: 10,
                 trash_retention_days: 30,
+                due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
             },
         );
         let cfg = load_config(dir.path());

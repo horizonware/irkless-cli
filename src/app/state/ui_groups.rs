@@ -42,6 +42,12 @@ impl ProfileUiState {
     }
 }
 
+/// Per-device display preferences read from `config.json`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DisplayPrefs {
+    pub due_date: crate::core::view_prefs::DueDateDisplay,
+}
+
 /// Rects of the create/edit task modal's interactive fields, captured at draw
 /// time and read back by mouse-hit detection in the input layer.
 #[derive(Default, Clone)]
