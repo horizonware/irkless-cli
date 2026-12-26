@@ -223,6 +223,53 @@ mod tests {
         assert!(changes.updated_projects[0].is_completed);
     }
 
+    /// A series in `p1`: its hidden template, a checklist row, one instance.
+    fn series() -> Vec<Task> {
+        let hidden = |id: &str, parent: Option<&str>, order: &str| Task {
+            is_template: true,
+            ..in_project(id, parent, order)
+        };
+        vec![
+            hidden("tpl", None, "0|b"),
+            hidden("tpl-c", Some("tpl"), "0|c"),
+            Task {
+                template_id: Some("tpl".to_string()),
+                ..in_project("i1", None, "0|d")
+            },
+        ]
+    }
+
+    #[test]
+    fn a_lone_template_needs_no_choice() {
+        let (projects, _) = fixture();
+        let tasks: Vec<Task> = series().into_iter().filter(|t| t.is_template).collect();
+        assert!(!project_needs_completion_choice(&projects, &tasks, "p1"));
+    }
+
+    #[test]
+    fn either_choice_leaves_the_series_template_alone() {
+        let choices = [
+            ProjectCompletion::CompleteAll,
+            ProjectCompletion::TrashRemaining {
+                batch_id: "b1".to_string(),
+            },
+        ];
+        for choice in choices {
+            let (mut projects, _) = fixture();
+            let mut tasks = series();
+            let changes = complete_project(&mut projects, &mut tasks, "p1", Some(choice), NOW);
+            let ids: Vec<&str> = (changes.updated_tasks.iter())
+                .map(|t| t.id.as_str())
+                .collect();
+            assert_eq!(ids, ["i1"], "only the instance is handled");
+            assert!(
+                (tasks.iter().filter(|t| t.is_template)).all(|t| !t.is_completed && !t.is_trashed),
+                "the template rows stay as they were"
+            );
+            assert!(changes.updated_projects[0].is_completed);
+        }
+    }
+
     #[test]
     fn completed_or_trashed_projects_are_not_recompleted() {
         let (mut projects, mut tasks) = fixture();

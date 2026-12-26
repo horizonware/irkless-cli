@@ -323,4 +323,32 @@ mod tests {
         assert_eq!(today.len(), 1);
         assert_eq!(today[0].id, "live");
     }
+
+    #[test]
+    fn headless_query_data_drops_recurring_templates() {
+        use crate::core::workspace::WorkspaceData;
+        use crate::query::QueryData;
+        let mut template = task("tpl", false, None);
+        template.is_template = true;
+        template.due_date = Some("2026-12-28".to_string());
+        let mut checklist = task("tpl-c", false, None);
+        checklist.is_template = true;
+        checklist.parent_id = Some("tpl".to_string());
+        let mut instance = task("i1", false, None);
+        instance.template_id = Some("tpl".to_string());
+        instance.due_date = Some("2026-12-28".to_string());
+        let data = QueryData::from_workspace(
+            WorkspaceData {
+                tasks: vec![template, checklist, instance],
+                ..WorkspaceData::default()
+            },
+            30,
+        );
+        let ids: Vec<&str> = data.tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["i1"],
+            "forecast, tasks, tag and counts see instances only"
+        );
+    }
 }
