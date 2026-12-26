@@ -1,9 +1,11 @@
 //! Forecast view: interval date-range arithmetic, the fixed forecast
 //! sidebar item list, and the due-date-bucketed task list for the current
-//! forecast mode (interval / single date / past / future).
+//! forecast mode (interval / single date / past / future). Past and Future
+//! group by wide period (`core::wide_periods`).
 
 use super::super::{App, DisplayItem, ForecastInterval, ForecastMode, SidebarItem};
 use crate::core::month;
+use crate::core::wide_periods::{WideDirection, wide_period};
 use crate::models::Task;
 
 impl App {
@@ -140,6 +142,20 @@ impl App {
 
         due_tasks.sort_by_key(|(_t, d)| *d);
 
+        // Past / Future: wide periods (months, rest of year, years).
+        let wide = match self.forecast.mode {
+            ForecastMode::Past => Some((WideDirection::Past, today - chrono::Duration::days(1))),
+            ForecastMode::Future => {
+                let (_, range_end) =
+                    Self::interval_date_range(&self.forecast.interval, self.forecast.extend_weeks);
+                Some((WideDirection::Future, range_end + chrono::Duration::days(1)))
+            }
+            ForecastMode::Interval => None,
+        };
+        if let Some((direction, first)) = wide {
+            return Self::wide_period_items(&due_tasks, first, direction);
+        }
+
         // Group by date using Upcoming-style buckets:
         // Today → Tomorrow → day names (within 7 days) → Next Week → month names → Later
         let end_of_this_week = today + chrono::Duration::days(7);
@@ -180,5 +196,115 @@ impl App {
         }
 
         items
+    }
+
+    /// Past / Future rows: a header per wide period, groups in display order,
+    /// tasks by date inside each group.
+    fn wide_period_items(
+        due_tasks: &[(&Task, chrono::NaiveDate)],
+        first: chrono::NaiveDate,
+        direction: WideDirection,
+    ) -> Vec<DisplayItem> {
+        let mut groups: std::collections::BTreeMap<i64, (String, Vec<&Task>)> =
+            std::collections::BTreeMap::new();
+        for (task, date) in due_tasks {
+            let period = wide_period(*date, first, direction);
+            groups
+                .entry(period.order)
+                .or_insert_with(|| (period.label, Vec::new()))
+                .1
+                .push(task);
+        }
+        let mut items = Vec::new();
+        for (label, tasks) in groups.into_values() {
+            if !items.is_empty() {
+                items.push(DisplayItem::Spacer);
+            }
+            items.push(DisplayItem::DateHeader(label));
+            items.extend(
+                tasks
+                    .into_iter()
+                    .map(|t| DisplayItem::Task(Box::new(t.clone()))),
+            );
+        }
+        items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, Local};
+
+    fn task_due(id: &str, due: chrono::NaiveDate) -> Task {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": id, "dueDate": due.format("%Y-%m-%d").to_string(),
+        }))
+        .expect("valid task json")
+    }
+
+    fn headers(items: &[DisplayItem]) -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::DateHeader(h) => Some(h.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn past_groups_by_wide_period_newest_first() {
+        let today = Local::now().date_naive();
+        let yesterday = today - Duration::days(1);
+        let long_ago = today - Duration::days(800);
+        let tasks = vec![
+            task_due("old", long_ago),
+            task_due("recent", yesterday),
+            task_due("not-overdue", today + Duration::days(3)),
+        ];
+        let mut app = App::new(vec![], vec![], tasks, vec![], None);
+        app.forecast.mode = ForecastMode::Past;
+
+        let items = app.get_forecast_tasks();
+        assert_eq!(
+            headers(&items),
+            vec![
+                yesterday.format("%B %Y").to_string(),
+                long_ago.format("%Y").to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn future_groups_from_the_month_after_the_interval() {
+        let today = Local::now().date_naive();
+        let soon = today + Duration::days(15);
+        let far = today + Duration::days(1200);
+        let tasks = vec![
+            task_due("far", far),
+            task_due("soon", soon),
+            task_due("in-range", today + Duration::days(5)),
+        ];
+        let mut app = App::new(vec![], vec![], tasks, vec![], None);
+        app.forecast.mode = ForecastMode::Future;
+        app.forecast.interval = ForecastInterval::Next14Days;
+        app.forecast.extend_weeks = 0;
+
+        let items = app.get_forecast_tasks();
+        assert_eq!(
+            headers(&items),
+            vec![
+                soon.format("%B %Y").to_string(),
+                far.format("%Y").to_string()
+            ]
+        );
+        assert_eq!(
+            items
+                .iter()
+                .filter(|i| matches!(i, DisplayItem::Task(_)))
+                .count(),
+            2
+        );
     }
 }
