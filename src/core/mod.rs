@@ -17,6 +17,7 @@ pub(crate) mod focus;
 pub(crate) mod gtd;
 pub(crate) mod inbox_watch;
 pub(crate) mod keymap;
+pub(crate) mod links;
 pub(crate) mod month;
 pub(crate) mod nl_date;
 pub(crate) mod plans;
