@@ -98,7 +98,9 @@ Windows (x86-64, experimental), with checksums.
 
 Irkless looks its best with a [Nerd Font](https://www.nerdfonts.com/) and a terminal
 that supports true colour, such as Ghostty, kitty, WezTerm, iTerm2 or Alacritty.
-`irkless healthcheck` tells you whether yours is ready.
+`irkless healthcheck` tells you whether yours is ready. Set
+[`NO_COLOR`](https://no-color.org/) to draw without colour: bold, dim and reversed
+text still show the selection and focus.
 
 <details>
 <summary>Building from source</summary>

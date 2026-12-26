@@ -160,6 +160,15 @@ pub(crate) fn check_truecolor(colorterm: Option<&str>, term: Option<&str>) -> Ch
     )
 }
 
+/// Report whether `NO_COLOR` (no-color.org) has turned colour off.
+pub(crate) fn check_no_color(no_color: bool) -> CheckResult {
+    if no_color {
+        CheckResult::info("Colour", "NO_COLOR is set: the TUI draws without colour")
+    } else {
+        CheckResult::info("Colour", "Colour on (set NO_COLOR=1 to turn it off)")
+    }
+}
+
 /// Collected auth state for the active environment plus a summary line for
 /// "are you using Irkless synced or offline?".
 pub(crate) fn check_account_mode_with_token_dir(
@@ -280,6 +289,7 @@ pub(crate) async fn run_all_for_profile(
     let colorterm = std::env::var("COLORTERM").ok();
     let term = std::env::var("TERM").ok();
     results.push(check_truecolor(colorterm.as_deref(), term.as_deref()));
+    results.push(check_no_color(crate::theme::no_color::no_color_from_env()));
 
     results.push(check_account_mode_with_token_dir(env, offline, token_dir));
 
@@ -296,51 +306,86 @@ pub(crate) async fn run_all_for_profile(
 
 /// Print all checks plus an interactive glyph self-check. Returns Ok always —
 /// a failed check is informational, not a process error.
+/// Print one line, without its ANSI colour codes when `NO_COLOR` is set.
+macro_rules! say {
+    ($nc:expr) => {
+        println!()
+    };
+    ($nc:expr, $($arg:tt)*) => {
+        println!("{}", paint($nc, &format!($($arg)*)))
+    };
+}
+
+/// `line` as it is, or with every SGR sequence (`ESC [ … m`) removed.
+fn paint(no_color: bool, line: &str) -> std::borrow::Cow<'_, str> {
+    if !no_color {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            for d in chars.by_ref() {
+                if d == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub(crate) async fn run_cli_for_profile(
     env: &Environment,
     offline: bool,
     token_dir: Option<&Path>,
     profile_name: Option<&str>,
 ) -> Result<()> {
-    println!("{ANSI_BOLD}Irkless health check{ANSI_RESET}");
+    let nc = crate::theme::no_color::no_color_from_env();
+    say!(nc, "{ANSI_BOLD}Irkless health check{ANSI_RESET}");
     if let Some(name) = profile_name {
-        println!("{ANSI_DIM}Profile: {name}{ANSI_RESET}");
+        say!(nc, "{ANSI_DIM}Profile: {name}{ANSI_RESET}");
     }
-    println!("{ANSI_DIM}Environment: {env}{ANSI_RESET}");
-    println!();
+    say!(nc, "{ANSI_DIM}Environment: {env}{ANSI_RESET}");
+    say!(nc);
 
     // Glyph self-check goes first so the user can decide if the rest of the
     // output is even legible.
-    print_glyph_section();
+    print_glyph_section(nc);
 
-    println!();
-    println!("{ANSI_BOLD}Checks{ANSI_RESET}");
+    say!(nc);
+    say!(nc, "{ANSI_BOLD}Checks{ANSI_RESET}");
     let results = run_all_for_profile(env, offline, token_dir).await;
     for r in &results {
-        print_result(r);
+        print_result(nc, r);
     }
 
-    println!();
-    print_summary(&results);
+    say!(nc);
+    print_summary(nc, &results);
     Ok(())
 }
 
-fn print_glyph_section() {
-    println!("{ANSI_BOLD}Glyph rendering{ANSI_RESET}");
-    println!(
+fn print_glyph_section(nc: bool) {
+    say!(nc, "{ANSI_BOLD}Glyph rendering{ANSI_RESET}");
+    say!(
+        nc,
         "{ANSI_DIM}If any of these appear as tofu (□) or question marks, install a Nerd Font:{ANSI_RESET}"
     );
-    println!(
+    say!(
+        nc,
         "{ANSI_DIM}  https://www.nerdfonts.com/font-downloads — then set it in your terminal.{ANSI_RESET}"
     );
-    println!();
+    say!(nc);
     for (glyph, label) in GLYPH_SAMPLES {
-        println!("  {glyph}  {ANSI_DIM}{label}{ANSI_RESET}");
+        say!(nc, "  {glyph}  {ANSI_DIM}{label}{ANSI_RESET}");
     }
 }
 
-fn print_result(r: &CheckResult) {
-    println!(
+fn print_result(nc: bool, r: &CheckResult) {
+    say!(
+        nc,
         "  {colour}{glyph}{ANSI_RESET} {ANSI_BOLD}{name}{ANSI_RESET} — {detail}",
         colour = r.status.ansi(),
         glyph = r.status.glyph(),
@@ -348,16 +393,17 @@ fn print_result(r: &CheckResult) {
         detail = r.detail,
     );
     if let Some(hint) = &r.hint {
-        println!("       {ANSI_DIM}↳ {hint}{ANSI_RESET}");
+        say!(nc, "       {ANSI_DIM}↳ {hint}{ANSI_RESET}");
     }
 }
 
-fn print_summary(results: &[CheckResult]) {
+fn print_summary(nc: bool, results: &[CheckResult]) {
     let pass = results.iter().filter(|r| r.status == Status::Pass).count();
     let warn = results.iter().filter(|r| r.status == Status::Warn).count();
     let fail = results.iter().filter(|r| r.status == Status::Fail).count();
     let info = results.iter().filter(|r| r.status == Status::Info).count();
-    println!(
+    say!(
+        nc,
         "{ANSI_BOLD}Summary:{ANSI_RESET} \
          {ANSI_GREEN}{pass} pass{ANSI_RESET}, \
          {ANSI_YELLOW}{warn} warn{ANSI_RESET}, \
@@ -373,6 +419,20 @@ fn print_summary(results: &[CheckResult]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_color_check_reports_either_state() {
+        assert!(check_no_color(true).detail.contains("NO_COLOR is set"));
+        assert!(check_no_color(false).detail.contains("NO_COLOR=1"));
+        assert_eq!(check_no_color(true).status, Status::Info);
+    }
+
+    #[test]
+    fn paint_strips_sgr_only_under_no_color() {
+        let line = format!("{ANSI_BOLD}Checks{ANSI_RESET} \u{2713}");
+        assert_eq!(paint(false, &line), line);
+        assert_eq!(paint(true, &line), "Checks \u{2713}");
+    }
 
     #[test]
     fn status_glyphs_are_distinct() {
