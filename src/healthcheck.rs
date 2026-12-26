@@ -369,10 +369,12 @@ pub(crate) async fn run_cli_for_profile(
 
 fn print_glyph_section(nc: bool) {
     say!(nc, "{ANSI_BOLD}Glyph rendering{ANSI_RESET}");
-    say!(nc, 
+    say!(
+        nc,
         "{ANSI_DIM}If any of these appear as tofu (□) or question marks, install a Nerd Font:{ANSI_RESET}"
     );
-    say!(nc, 
+    say!(
+        nc,
         "{ANSI_DIM}  https://www.nerdfonts.com/font-downloads — then set it in your terminal.{ANSI_RESET}"
     );
     say!(nc);
@@ -382,7 +384,8 @@ fn print_glyph_section(nc: bool) {
 }
 
 fn print_result(nc: bool, r: &CheckResult) {
-    say!(nc, 
+    say!(
+        nc,
         "  {colour}{glyph}{ANSI_RESET} {ANSI_BOLD}{name}{ANSI_RESET} — {detail}",
         colour = r.status.ansi(),
         glyph = r.status.glyph(),
@@ -399,7 +402,8 @@ fn print_summary(nc: bool, results: &[CheckResult]) {
     let warn = results.iter().filter(|r| r.status == Status::Warn).count();
     let fail = results.iter().filter(|r| r.status == Status::Fail).count();
     let info = results.iter().filter(|r| r.status == Status::Info).count();
-    say!(nc, 
+    say!(
+        nc,
         "{ANSI_BOLD}Summary:{ANSI_RESET} \
          {ANSI_GREEN}{pass} pass{ANSI_RESET}, \
          {ANSI_YELLOW}{warn} warn{ANSI_RESET}, \

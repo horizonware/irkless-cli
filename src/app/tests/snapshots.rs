@@ -320,3 +320,36 @@ fn drag_nest_drop_indicator() {
     insta::assert_snapshot!("drag_nest", text(&buf));
     insta::assert_snapshot!("drag_nest_styles", emphasis(&buf, app.rects.tasks));
 }
+
+/// NO_COLOR: the stripped frame has no colour left, yet the selected task row
+/// still stands out (reversed) from the rows around it.
+#[test]
+fn no_color_keeps_the_selection_visible() {
+    use crate::theme::no_color::{plain_backgrounds, strip_colours};
+    let mut app = fixture();
+    open(&mut app, &SidebarItem::Anytime);
+    let mut buf = render(&mut app, (100, 24));
+    strip_colours(
+        &mut buf,
+        &plain_backgrounds(app.current_theme),
+        Some(app.current_theme.border_focus),
+    );
+
+    assert!(
+        buf.content()
+            .iter()
+            .all(|c| c.fg == ratatui::style::Color::Reset && c.bg == ratatui::style::Color::Reset)
+    );
+    let pane = app.rects.tasks;
+    let reversed_rows: Vec<u16> = (pane.top() + 1..pane.bottom().saturating_sub(1))
+        .filter(|&y| {
+            (pane.left() + 1..pane.right().saturating_sub(1))
+                .any(|x| buf[(x, y)].modifier.contains(Modifier::REVERSED))
+        })
+        .collect();
+    assert_eq!(
+        reversed_rows.len(),
+        1,
+        "one selected row: {reversed_rows:?}"
+    );
+}

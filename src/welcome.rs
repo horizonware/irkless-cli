@@ -118,7 +118,7 @@ fn run_overlay_loop(
         terminal.draw(|f| {
             render(f, f.area(), page, checks);
             if no_color {
-                crate::theme::no_color::strip_colours(f.buffer_mut(), &[]);
+                crate::theme::no_color::strip_colours(f.buffer_mut(), &[], None);
             }
         })?;
 
