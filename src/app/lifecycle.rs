@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::{
-    App, AttachUi, ChordState, ClickChord, ColumnLayout, FilterUi, FocusUi, ForecastUi,
-    ImagePreviewUi, InboxWatchUi, InfoPaneUi, InputMode, LoopFlags, MarkUi, Modals, MoveModalUi,
-    PaneRects, PendingMutations, ProfileUiState, ReorderUi, RepeatUi, SearchUi, SidebarUi,
-    SidebarView, SyncStatus, SyncUi, TaskListUi, ThemePickerUi, UndoUi, WhichKeyUi, WorkspaceCache,
-    nav::view_history,
+    App, AttachUi, ChordState, ClickChord, ColumnLayout, DisplayPrefs, FilterUi, FocusUi,
+    ForecastUi, ImagePreviewUi, InboxWatchUi, InfoPaneUi, InputMode, LoopFlags, MarkUi, Modals,
+    MoveModalUi, PaneRects, PendingMutations, ProfileUiState, ReorderUi, RepeatUi, SearchUi,
+    SidebarUi, SidebarView, SyncStatus, SyncUi, TaskListUi, ThemePickerUi, UndoUi, WhichKeyUi,
+    WorkspaceCache, nav::view_history,
 };
 use crate::config;
 use crate::core::workspace::WorkspaceData;
@@ -162,6 +162,9 @@ impl App {
             pending_mutations: PendingMutations::default(),
             show_help: false,
             current_theme: theme,
+            display: DisplayPrefs {
+                due_date: app_config.due_date_display,
+            },
             theme_picker: ThemePickerUi {
                 index: theme_index,
                 ..ThemePickerUi::default()

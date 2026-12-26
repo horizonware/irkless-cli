@@ -39,6 +39,17 @@ pub(crate) enum LogbookDateFilter {
     All,
 }
 
+/// How a task row shows its due date (web `dueDateDisplay`, per device).
+/// `Relative`: the weekday for the next six days, else the condensed day.
+/// `Absolute`: always the condensed day.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DueDateDisplay {
+    #[default]
+    Relative,
+    Absolute,
+}
+
 /// Task status filter (cross-cutting, applies on top of sidebar view)
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
