@@ -9,7 +9,13 @@ impl App {
     /// The link `g x` should open for the focused task, with the feedback line
     /// set either way. `None` when there is no task or no link.
     pub(crate) fn notes_link_to_open(&mut self) -> Option<String> {
-        let Some(id) = self.focused_task_id() else {
+        // The sidebar's cursor isn't on a task, whatever the task list holds.
+        let id = if self.selected_column == 0 {
+            None
+        } else {
+            self.focused_task_id()
+        };
+        let Some(id) = id else {
             self.undo.feedback = Some("No task selected".to_string());
             return None;
         };
