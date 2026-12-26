@@ -2,6 +2,7 @@
 //! result list.
 
 use super::super::super::{App, SearchResult, SidebarItem};
+use crate::app::display::text_cursor::byte_cursor_to_char_index;
 use crate::emoji::normalize_emoji_for_display;
 
 use ratatui::{
@@ -45,7 +46,8 @@ impl App {
             .split(popup_area);
 
         // Search input with block cursor
-        let cursor = self.search.cursor;
+        // Byte cursor → char index for the char walk below.
+        let cursor = byte_cursor_to_char_index(&self.search.query, self.search.cursor);
         let before: String = self.search.query.chars().take(cursor).collect();
         let cursor_ch: String = self
             .search

@@ -11,6 +11,7 @@ use ratatui::{
 };
 use serde_json::Value;
 
+use crate::app::display::text_cursor::byte_cursor_to_char_index;
 use crate::app::forms::collection_form::{COMPLETION_CHOICES, RulePicker};
 use crate::app::{App, CollectionFormFocus, CollectionFormState, PickerStage};
 use crate::core::collection_rules::{
@@ -105,13 +106,15 @@ impl App {
 
         let name_active = form.focus == CollectionFormFocus::Name;
         let name_line = if name_active {
-            let before: String = form.name.chars().take(form.name_cursor).collect();
+            // Byte cursor → char index for the char walk.
+            let cursor = byte_cursor_to_char_index(&form.name, form.name_cursor);
+            let before: String = form.name.chars().take(cursor).collect();
             let cursor_ch: String = form
                 .name
                 .chars()
-                .nth(form.name_cursor)
+                .nth(cursor)
                 .map_or(" ".to_string(), |c| c.to_string());
-            let after: String = form.name.chars().skip(form.name_cursor + 1).collect();
+            let after: String = form.name.chars().skip(cursor + 1).collect();
             Line::from(vec![
                 Span::styled(before, Style::default().fg(t.text_primary)),
                 Span::styled(cursor_ch, Style::default().bg(t.warning).fg(t.bg_app)),

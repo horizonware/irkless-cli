@@ -48,6 +48,16 @@ pub(in crate::app) fn insert_str_at(s: &mut String, pos: usize, text: &str) -> u
     pos + text.len()
 }
 
+/// Clamp `pos` into `s` and back to a char boundary: a cursor carried over
+/// from another line, or one an older edit left mid-char, made safe to use.
+pub(in crate::app) const fn floor_char_boundary(s: &str, pos: usize) -> usize {
+    let mut p = if pos > s.len() { s.len() } else { pos };
+    while p > 0 && !s.is_char_boundary(p) {
+        p -= 1;
+    }
+    p
+}
+
 /// Byte offset to char index (clamps to the char count at or past the end).
 pub(in crate::app) fn byte_cursor_to_char_index(s: &str, byte_pos: usize) -> usize {
     if byte_pos >= s.len() {
