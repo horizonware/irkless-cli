@@ -112,9 +112,15 @@ fn run_overlay_loop(
     checks: &[CheckResult],
 ) -> Result<()> {
     let mut page = Page::Welcome;
+    let no_color = crate::theme::no_color::no_color_from_env();
 
     loop {
-        terminal.draw(|f| render(f, f.area(), page, checks))?;
+        terminal.draw(|f| {
+            render(f, f.area(), page, checks);
+            if no_color {
+                crate::theme::no_color::strip_colours(f.buffer_mut(), &[]);
+            }
+        })?;
 
         if event::poll(Duration::from_millis(250))?
             && let Event::Key(key) = event::read()?

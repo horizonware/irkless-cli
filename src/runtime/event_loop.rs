@@ -41,6 +41,7 @@ pub(crate) async fn run_event_loop(
 
     const REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
     let mut last_full_redraw = std::time::Instant::now();
+    let no_color = crate::theme::no_color::no_color_from_env();
 
     loop {
         // --- Periodic full redraw to clear visual artifacts ---
@@ -54,7 +55,13 @@ pub(crate) async fn run_event_loop(
             terminal.clear()?;
             app.loop_flags.needs_clear = false;
         }
-        terminal.draw(|f| app.ui(f))?;
+        terminal.draw(|f| {
+            app.ui(f);
+            if no_color {
+                let plain = crate::theme::no_color::plain_backgrounds(app.current_theme);
+                crate::theme::no_color::strip_colours(f.buffer_mut(), &plain);
+            }
+        })?;
 
         // --- Check for sync events (non-blocking) ---
         if let Some(ref mut rx) = sync_event_rx {
