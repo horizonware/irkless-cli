@@ -106,3 +106,17 @@ async fn a_deferred_resync_says_nothing_until_it_completes() {
     *remote.upsert_fails.lock().unwrap() = false;
     assert!(cycle_says_current(&mut service).await, "resync completed");
 }
+
+#[tokio::test]
+async fn a_failed_delta_pull_says_nothing() {
+    let remote = Arc::new(MockRemote::default());
+    *remote.etag.lock().unwrap() = Some("v2".to_string());
+    *remote.delta_offline.lock().unwrap() = true;
+    let (mut service, _tmp) = harness(remote.clone());
+    service.last_etag = Some("v1".to_string());
+
+    assert!(!cycle_says_current(&mut service).await);
+
+    *remote.delta_offline.lock().unwrap() = false;
+    assert!(cycle_says_current(&mut service).await, "the retry merged");
+}

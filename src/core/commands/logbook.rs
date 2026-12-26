@@ -82,12 +82,26 @@ pub(crate) fn sweep_logbook(tasks: &mut [Task], projects: &mut [Project], now: &
     changes
 }
 
+/// A completion stamp: RFC 3339, or a bare date read as UTC midnight (as
+/// the web's `new Date("YYYY-MM-DD")` does).
+fn parse_completed_at(at: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(at)
+        .map(|dt| dt.with_timezone(&Utc))
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(at, "%Y-%m-%d")
+                .ok()?
+                .and_hms_opt(0, 0, 0)
+                .map(|dt| dt.and_utc())
+        })
+}
+
 /// Whether a completion is strictly older than `days` (web `isOlderThan`).
 /// No date, or one that doesn't parse, is never old: the sweep would have to
 /// invent the date, and the Logbook groups by it.
 fn is_older_than(completed_at: Option<&str>, now: DateTime<Utc>, days: u32) -> bool {
     completed_at
-        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .and_then(parse_completed_at)
         .is_some_and(|at| now.signed_duration_since(at) > chrono::Duration::days(i64::from(days)))
 }
 
@@ -322,6 +336,22 @@ mod tests {
         let changes = sweep_stale_logbook(&mut tasks, &mut [], now(), 7);
         assert!(changes.is_empty());
         assert!(!has_stale_completions(&tasks, &[], now(), 7));
+    }
+
+    #[test]
+    fn server_and_bare_date_stamps_parse() {
+        let mut tasks = vec![
+            Task {
+                completed_at: Some("2026-09-01T11:39:20+00:00".to_string()),
+                ..done("server", None)
+            },
+            Task {
+                completed_at: Some("2026-09-01".to_string()),
+                ..done("bare", None)
+            },
+        ];
+        sweep_stale_logbook(&mut tasks, &mut [], now(), 7);
+        assert_eq!(logged(&tasks), ["server", "bare"]);
     }
 
     #[test]

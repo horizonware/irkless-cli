@@ -183,3 +183,25 @@ async fn a_failed_write_changes_nothing_and_stays_off_the_status_line() {
     assert!(rx.try_recv().is_err());
     assert!(app.undo.feedback.is_none());
 }
+
+/// The completion mirror (`settle`) must leave a recently completed parent
+/// alone when only its old subtask is logged.
+#[tokio::test]
+async fn an_old_subtask_goes_and_its_recent_parent_is_untouched() {
+    let parent = done_ago("p", None, 1);
+    let (h, app, _tmp, _rx) = harness(vec![parent.clone(), done_ago("kid", Some("p"), 30)], vec![]);
+
+    let outcome = h
+        .handle_auto_logbook(&app.mutation_context(), 7, now())
+        .await;
+    assert!(outcome.landed.is_some());
+
+    assert!(stored_task(&h, "kid").is_logged);
+    let p = stored_task(&h, "p");
+    assert!(
+        p.is_completed && !p.is_logged,
+        "parent stays completed, unlogged"
+    );
+    assert_eq!(p.completed_at, parent.completed_at);
+    assert_eq!(p.updated_at, parent.updated_at, "parent not in the write");
+}

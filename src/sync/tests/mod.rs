@@ -42,6 +42,8 @@ struct MockRemote {
     status_payment_required: StdMutex<bool>,
     /// When set, the status probe fails as if offline.
     status_offline: StdMutex<bool>,
+    /// When set, the delta pull fails as if offline.
+    delta_offline: StdMutex<bool>,
     status_probes: StdMutex<usize>,
     /// What `GET /users/me/billing` reports; `None` = no standing in it.
     billing: StdMutex<Option<crate::core::account::AccountStanding>>,
@@ -78,6 +80,9 @@ impl RemoteSyncApi for MockRemote {
 
     async fn fetch_changes_since(&self, since: &str) -> Result<SyncData> {
         self.fetch_since.lock().unwrap().push(since.to_string());
+        if *self.delta_offline.lock().unwrap() {
+            anyhow::bail!("offline");
+        }
         Ok(self.sync_data.lock().unwrap().clone())
     }
 
