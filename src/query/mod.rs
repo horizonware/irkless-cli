@@ -331,10 +331,13 @@ impl QueryData {
     }
 
     /// Headless commands see live rows only — trashed tasks and projects are
-    /// partitioned out here so no query has to filter them itself.
+    /// partitioned out here so no query has to filter them itself. So are
+    /// recurring templates and their checklist rows: the series' hidden
+    /// source rows, never listed or counted (only instances are).
     pub(crate) fn from_workspace(workspace: WorkspaceData, retention_days: u32) -> Self {
         let now = chrono::Utc::now();
-        let (tasks, _) = trash::partition_tasks(workspace.tasks, now, retention_days);
+        let (mut tasks, _) = trash::partition_tasks(workspace.tasks, now, retention_days);
+        tasks.retain(|t| !t.is_template);
         let (projects, _) = trash::partition_projects(workspace.projects, now, retention_days);
         Self {
             tasks,

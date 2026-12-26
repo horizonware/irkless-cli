@@ -37,8 +37,10 @@ impl App {
         }
 
         let data = &self.data;
+        // A recurring template (and its checklist rows) is the series' hidden
+        // source row; only its instances are found (web parity).
         let live = (data.tasks.iter())
-            .filter(|t| t.title.to_lowercase().contains(&query))
+            .filter(|t| !t.is_template && t.title.to_lowercase().contains(&query))
             .map(|t| SearchResult::Task(Box::new(t.clone())))
             .chain(
                 (data.projects.iter())
@@ -503,5 +505,42 @@ mod tests {
             Some(SidebarItem::Inbox)
         ));
         assert_eq!(selected_task_id(&app).as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn search_lists_recurring_instances_not_their_template() {
+        let template = Task {
+            is_template: true,
+            is_anytime: true,
+            ..task("tpl", "Water plants", None)
+        };
+        let checklist = Task {
+            is_template: true,
+            parent_id: Some("tpl".to_string()),
+            ..task("tpl-c", "Water plants: ferns", None)
+        };
+        let instance = Task {
+            template_id: Some("tpl".to_string()),
+            is_anytime: true,
+            ..task("i1", "Water plants", None)
+        };
+        let mut app = App::new(
+            vec![],
+            vec![],
+            vec![template, checklist, instance],
+            vec![],
+            None,
+        );
+
+        app.search.query = "water".to_string();
+        app.update_search_results();
+
+        let found: Vec<&str> = (app.search.results.iter())
+            .filter_map(|r| match r {
+                SearchResult::Task(t) => Some(t.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, ["i1"], "the series' hidden rows are never found");
     }
 }
