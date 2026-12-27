@@ -147,10 +147,20 @@ pub(crate) fn prepare_text(bytes: &[u8]) -> Result<TextDoc, NotText> {
 /// Windows device names, which can't be a file's stem whatever follows.
 pub(crate) fn is_reserved_windows_stem(stem: &str) -> bool {
     let upper = stem.trim().to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.len() == 4
-            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
+    let port = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"));
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || port.is_some_and(|port| {
+        let mut digits = port.chars();
+        // Windows reads superscript digits as digits here.
+        matches!(
+            digits.next(),
+            Some('1'..='9' | '\u{B9}' | '\u{B2}' | '\u{B3}')
+        ) && digits.next().is_none()
+    })
 }
 
 /// The file name a downloaded attachment is written under: the stored

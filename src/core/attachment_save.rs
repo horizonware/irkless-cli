@@ -17,14 +17,15 @@ const MAX_NAME_BYTES: usize = 200;
 const MAX_EXTENSION_BYTES: usize = 16;
 
 /// `filename` as a plain file name: its last path segment, any type and any
-/// script. Escape sequences go; control and invisible characters and those
+/// script. Escape sequences go, and so do characters that only look blank;
+/// control and invisible characters and those
 /// Windows refuses become `_`; runs of blanks shrink to one space, so an
 /// extension can't be pushed out of sight. Never hidden, never a Windows
 /// device name, never ending in a dot or a space.
 pub(crate) fn save_file_name(filename: Option<&str>) -> String {
     let clean = sanitize_line(filename.unwrap_or_default());
     let last = clean.rsplit(['/', '\\']).next().unwrap_or_default();
-    let plain: String = last
+    let plain: String = without_blanks(last)
         .chars()
         .map(|c| match c {
             '\u{FFFD}' | '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
@@ -32,7 +33,17 @@ pub(crate) fn save_file_name(filename: Option<&str>) -> String {
         })
         .collect();
     let spaced = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name = shorten(spaced.trim_matches(['.', ' ']));
+    let hidden = |c| {
+        matches!(
+            c,
+            '.' | ' ' | '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}'
+        )
+    };
+    let name = shorten(
+        spaced
+            .trim_start_matches(hidden)
+            .trim_end_matches(['.', ' ']),
+    );
     let device = name.split('.').next().unwrap_or_default();
     if name.is_empty() {
         FALLBACK.to_string()
@@ -41,6 +52,39 @@ pub(crate) fn save_file_name(filename: Option<&str>) -> String {
     } else {
         name
     }
+}
+
+/// `name` without characters that take up room but show nothing, or show
+/// nothing at all, and aren't needed to write any language. Tags stay where
+/// they belong, in the flag of a region such as England.
+fn without_blanks(name: &str) -> String {
+    const FLAG: char = '\u{1F3F4}';
+    const LAST_TAG: char = '\u{E007F}';
+    let is_tag = |c: &char| ('\u{E0000}'..=LAST_TAG).contains(c);
+    let mut kept = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        // Soft hyphen, Hangul fillers, Braille blank.
+        let blank = matches!(
+            c,
+            '\u{AD}' | '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+        );
+        if blank || is_tag(&c) {
+            continue;
+        }
+        kept.push(c);
+        if c == FLAG {
+            let mut tags = String::new();
+            while let Some(tag) = chars.next_if(is_tag) {
+                tags.push(tag);
+            }
+            // A region is up to six letters and digits.
+            if tags.ends_with(LAST_TAG) && tags.chars().count() <= 7 {
+                kept.push_str(&tags);
+            }
+        }
+    }
+    kept
 }
 
 /// `name` numbered: `report.pdf` → `report (2).pdf`.
@@ -64,6 +108,8 @@ fn shorten(name: &str) -> String {
         end -= 1;
     }
     format!("{}{ext}", stem[..end].trim_end())
+        .trim_end_matches(['.', ' '])
+        .to_string()
 }
 
 #[cfg(test)]
@@ -176,5 +222,76 @@ mod tests {
             let (dir, segment) = split_input(&format!("~/Downloads/{name}"));
             assert_eq!((dir.as_str(), &segment), ("~/Downloads/", &name));
         }
+    }
+
+    #[test]
+    fn characters_that_only_look_blank_are_dropped() {
+        for blank in [
+            '\u{3164}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{FFA0}',
+            '\u{2800}',
+            '\u{AD}',
+            '\u{E0041}',
+        ] {
+            let padded = format!("a.pdf{}.exe", blank.to_string().repeat(40));
+            assert_eq!(saved(&padded), "a.pdf.exe", "{blank:?}");
+            assert_eq!(saved(&format!("{blank}.zshrc")), "zshrc", "{blank:?}");
+            assert_eq!(saved(&blank.to_string()), FALLBACK, "{blank:?}");
+        }
+        assert_eq!(saved("\u{200D}.zshrc"), "zshrc");
+        assert_eq!(saved("\u{FE0F}\u{200C} .zshrc"), "zshrc");
+    }
+
+    #[test]
+    fn emoji_and_other_scripts_keep_their_invisible_parts() {
+        const ENGLAND: &str = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+        for name in [
+            // A flag, a family, a heart, a skin tone, a keycap.
+            &format!("{ENGLAND} fixtures.pdf"),
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}.jpg",
+            "\u{2764}\u{FE0F}.png",
+            "\u{1F44B}\u{1F3FD}.txt",
+            "1\u{FE0F}\u{20E3}.txt",
+            // Persian, Hindi, Korean, French.
+            "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}.txt",
+            "\u{915}\u{94D}\u{200D}\u{937}.txt",
+            "\u{D55C}\u{AE00} \u{1112}\u{1161}\u{11AB}.hwp",
+            "r\u{E9}sum\u{E9}.docx",
+        ] {
+            assert_eq!(saved(name), name);
+        }
+        // Tags that aren't a whole flag.
+        assert_eq!(saved("\u{1F3F4}\u{E0067}\u{E0062}.txt"), "\u{1F3F4}.txt");
+        assert_eq!(saved("a\u{E0067}\u{E007F}.txt"), "a.txt");
+    }
+
+    #[test]
+    fn every_windows_device_name_is_avoided() {
+        for name in [
+            "CONIN$",
+            "conout$.txt",
+            "COM\u{B9}",
+            "lpt\u{B2}.txt",
+            "Com\u{B3}.tar.gz",
+        ] {
+            assert_eq!(saved(name), format!("_{name}"));
+        }
+        for name in [
+            "CONIN.txt",
+            "COM10.txt",
+            "COM.txt",
+            "LPT\u{2074}.txt",
+            "COMB.txt",
+        ] {
+            assert_eq!(saved(name), name);
+        }
+    }
+
+    #[test]
+    fn a_shortened_name_never_ends_in_a_dot() {
+        let long = format!("{}.{}", "x".repeat(MAX_NAME_BYTES - 1), "y".repeat(300));
+        assert_eq!(saved(&long), "x".repeat(MAX_NAME_BYTES - 1));
     }
 }
