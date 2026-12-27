@@ -292,7 +292,10 @@ impl SyncService {
                         T::KIND.as_store_name(),
                         entry.entity.id()
                     );
-                    tally.refuse(entry, "it was deleted on another device");
+                    tally.refuse(
+                        entry,
+                        "it was deleted on another device, so only deleting it here helps",
+                    );
                 }
                 SyncState::New | SyncState::Updated => {
                     if let Err(e) = validate(&entry.entity) {

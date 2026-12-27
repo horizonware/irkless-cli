@@ -59,16 +59,15 @@ pub(crate) async fn run_tui(
     ran
 }
 
-/// What to say on exit about changes the final push didn't get through.
+/// What to say on exit about changes that are still only here. No promise to
+/// send them: some need the user first (refused, signed out, lapsed).
 fn unsynced_notice(unsynced: usize) -> Option<String> {
     let what = match unsynced {
         0 => return None,
         1 => "1 change isn't synced yet. It is".to_string(),
         n => format!("{n} changes aren't synced yet. They are"),
     };
-    Some(format!(
-        "{what} saved on this computer and will be sent the next time you start irkless."
-    ))
+    Some(format!("{what} saved on this computer."))
 }
 
 /// The standing the billing summary reports at launch. Best-effort: an error
