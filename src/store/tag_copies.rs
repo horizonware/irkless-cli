@@ -86,6 +86,16 @@ impl Store {
             .map(|_| ())
     }
 
+    /// A deleted tag's row goes: keep what [`Store::relink_tag`] needs. The
+    /// undo history lives no longer than this process either.
+    pub(super) fn keep_unlinked(&self, tag_id: &str, tasks: Vec<String>) {
+        if !tasks.is_empty()
+            && let Ok(mut unlinked) = self.unlinked.lock()
+        {
+            unlinked.insert(tag_id.to_string(), tasks);
+        }
+    }
+
     /// The delete of a tag was undone: put it back on the tasks
     /// [`Store::strip_deleted_tags`] took it off. They are pushed again, since
     /// the delete may have reached the server.
@@ -94,7 +104,10 @@ impl Store {
         let Some(tag) = tags.iter_mut().find(|t| t.entity.id == tag_id) else {
             return Ok(());
         };
-        let tasks = std::mem::take(&mut tag.sync.unlinked_tasks);
+        let mut tasks = std::mem::take(&mut tag.sync.unlinked_tasks);
+        if let Ok(mut unlinked) = self.unlinked.lock() {
+            tasks.extend(unlinked.remove(tag_id).unwrap_or_default());
+        }
         if tasks.is_empty() {
             return Ok(());
         }

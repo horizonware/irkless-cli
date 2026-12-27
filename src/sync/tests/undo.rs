@@ -251,3 +251,41 @@ async fn a_row_emptied_from_the_trash_during_its_push_is_deleted_on_the_server()
 
     assert_eq!(deleted(&remote), [TASK_ID]);
 }
+
+/// The same, but the delete was sent before the undo.
+#[tokio::test]
+async fn undoing_a_tag_delete_that_was_sent_restores_a_link_pulled_before() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let store = service.store.clone();
+    store.lock().await.merge_snapshot(vec![tag("E")]).unwrap();
+    let (handler, mut app) = ui(&service, vec![tag("E")]);
+    act(
+        &mut app,
+        &handler,
+        PendingMutation::DeleteTag(TAG_ID.into()),
+    )
+    .await;
+    {
+        let store = store.lock().await;
+        let theirs = Task {
+            tags: vec![tag("E")],
+            ..task(TASK_ID, "T")
+        };
+        store.merge_delta(vec![theirs]).unwrap();
+        store.strip_deleted_tags().unwrap();
+    }
+    let (tx, _rx) = mpsc::channel(8);
+    service.push_changes(&tx).await.unwrap();
+    assert_eq!(deleted(&remote), [TAG_ID]);
+
+    act(&mut app, &handler, PendingMutation::Undo).await;
+
+    assert_eq!(app.data.tasks[0].tags[0].id, TAG_ID);
+    service.push_changes(&tx).await.unwrap();
+    let upserts = remote.upserts.lock().unwrap();
+    let ids: Vec<&str> = upserts.iter().map(|u| u.1.as_str()).collect();
+    assert_eq!(ids, [TAG_ID, TASK_ID], "the tag first");
+    let body = serde_json::to_value(&upserts[1].2).unwrap();
+    assert_eq!(body["tagIds"], serde_json::json!([TAG_ID]));
+}

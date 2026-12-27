@@ -73,6 +73,9 @@ pub(crate) struct Store {
     notices: Mutex<set_aside::Notices>,
     /// Up while a push pass runs.
     push_gate: PushGate,
+    /// The tasks a pull linked to a tag deleted here, by tag, kept for an
+    /// undo once the delete reached the server and the tag's row is gone.
+    unlinked: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl Store {
@@ -85,6 +88,7 @@ impl Store {
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
             push_gate: PushGate::default(),
+            unlinked: Mutex::default(),
         })
     }
 
@@ -512,13 +516,13 @@ impl Store {
     /// Remove an entity from the store entirely. Returns whether the entity existed.
     pub(crate) fn remove_entity<T: StoredEntity>(&self, id: &str) -> Result<bool> {
         let mut entities: Vec<WithSync<T>> = self.load()?;
-        let before = entities.len();
-        entities.retain(|e| e.entity.id() != id);
-        let found = entities.len() != before;
-        if found {
-            self.save(&entities)?;
-        }
-        Ok(found)
+        let Some(pos) = entities.iter().position(|e| e.entity.id() == id) else {
+            return Ok(false);
+        };
+        let removed = entities.remove(pos);
+        self.save(&entities)?;
+        self.keep_unlinked(id, removed.sync.unlinked_tasks);
+        Ok(true)
     }
 
     /// Add a new entity to the store with "new" sync state.
