@@ -13,7 +13,7 @@ use super::prompt::EnterAction;
 use super::save_file::{free_path, is_taken};
 use super::{App, PathPromptState};
 use crate::app::{AccountMode, PendingMutation};
-use crate::core::attachment_open::sanitize_line;
+use crate::core::sanitize::sanitize_line;
 use crate::core::attachment_save::save_file_name;
 use crate::core::attachments::{AttachParent, MAX_ATTACHMENT_BYTES, clean_input, resolve_path};
 use crate::models::Attachment;

@@ -3,7 +3,8 @@
 //! The name comes from the server, so whoever uploaded the file chose it. It
 //! may only ever name one plain, visible file in the folder the user picked.
 
-use super::attachment_open::{is_reserved_windows_stem, sanitize_line};
+use super::attachment_open::is_reserved_windows_stem;
+use super::sanitize::sanitize_line;
 
 /// Used when nothing of the server's name is left.
 const FALLBACK: &str = "attachment";
