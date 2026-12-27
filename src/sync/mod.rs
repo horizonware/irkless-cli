@@ -45,6 +45,9 @@ use payload::UpsertPayload;
 /// Interval between sync cycles in seconds.
 const SYNC_INTERVAL_SECS: u64 = 30;
 
+/// Resyncs in a row that rows which did not get through may put off.
+const MAX_RESYNCS_DEFERRED: u32 = 2;
+
 /// How long quitting may take: the sync cycle that is running, if any, and
 /// the final push together. What isn't sent by then goes the next time.
 const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -201,6 +204,10 @@ pub(crate) struct SyncService {
     late_rows: std::sync::Mutex<queue::LateRows>,
     /// How long one request of a push pass may take.
     request_timeout: std::time::Duration,
+    /// How long a pass may go on starting requests.
+    pass_timeout: std::time::Duration,
+    /// Resyncs put off in a row because rows did not get through.
+    resyncs_deferred: u32,
     /// [`QUIT_TIMEOUT`], shorter in tests.
     quit_timeout: std::time::Duration,
 }
@@ -227,6 +234,8 @@ impl SyncService {
             session: std::sync::Mutex::default(),
             late_rows: std::sync::Mutex::default(),
             request_timeout: push::REQUEST_TIMEOUT,
+            pass_timeout: push::PASS_TIMEOUT,
+            resyncs_deferred: 0,
             quit_timeout: QUIT_TIMEOUT,
         }
     }
@@ -344,12 +353,11 @@ impl SyncService {
     /// rank generation → push every pending change → only once that landed,
     /// merge a full snapshot (rows with unpushed changes are kept or set
     /// aside by the merge; synced rows it lacks are dropped) → remember the
-    /// epoch and generation → release. A push that may still get through
-    /// (offline, throttled, a held account) defers the resync to the next
-    /// poll with local data untouched. Rows the server refused, that fail
-    /// validation, or whose pushes keep going unanswered, don't: they would
-    /// hold every later pull back for good, and the merge loses none of
-    /// them. Returns whether the resync completed.
+    /// epoch and generation → release. Rows that may still get through defer
+    /// the resync to the next poll with local data untouched, but only
+    /// [`MAX_RESYNCS_DEFERRED`] times in a row, unless the account holds them;
+    /// rows the server refused or that fail validation don't. They would hold
+    /// every later pull back for good, and the merge loses none of them. Returns whether the resync completed.
     async fn resync_snapshot(
         &mut self,
         event_tx: &mpsc::Sender<SyncEvent>,
@@ -368,17 +376,19 @@ impl SyncService {
         );
         let tally = self.push_changes(event_tx).await?;
         self.adopt_account_refusal(event_tx).await;
-        if tally.failed > 0 {
+        let held = !self.account.allows_writes();
+        if tally.failed > 0 && (held || self.resyncs_deferred < MAX_RESYNCS_DEFERRED) {
+            self.resyncs_deferred += 1;
             warn!(
                 "[sync] Resync deferred: {} pending change(s) did not reach the server",
                 tally.failed
             );
             return Ok(false);
         }
-        if tally.refused + tally.invalid + tally.waiting > 0 {
+        if tally.unsynced() > 0 {
             info!(
-                "[sync] Resync goes ahead over {} refused, {} invalid and {} waiting change(s)",
-                tally.refused, tally.invalid, tally.waiting
+                "[sync] Resync goes ahead over {} unsynced change(s)",
+                tally.unsynced()
             );
         }
         let snapshot = self.remote.fetch_full_snapshot().await?;
@@ -426,6 +436,7 @@ impl SyncService {
             self.pending_generation = None;
         }
         self.store_shape = STORE_SHAPE;
+        self.resyncs_deferred = 0;
         self.save_state().await?;
         info!("[sync] Resynced (rank epoch {epoch:?}, data generation {generation:?})");
         notify_reload(event_tx).await;

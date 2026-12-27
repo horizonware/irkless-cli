@@ -1,5 +1,5 @@
-//! Outages during a push pass: it ends at once, and the row it ended on
-//! neither starves the others nor holds a resync back for good.
+//! Outages during a push pass, among the rows of one kind. The kinds among
+//! each other: `failing_kinds`.
 
 use super::*;
 use crate::models::Project;
@@ -157,10 +157,8 @@ async fn a_task_waits_for_its_new_project_but_not_for_a_synced_one() {
         let (tx, _rx) = mpsc::channel(8);
 
         service.push_changes(&tx).await.unwrap();
-        assert_eq!(attempts(&remote), [A]);
-        service.push_changes(&tx).await.unwrap();
 
-        let expected: &[&str] = if project_is_new { &[C] } else { &[B, C] };
+        let expected: &[&str] = if project_is_new { &[A, C] } else { &[A, B, C] };
         assert_eq!(attempts(&remote), expected, "new: {project_is_new}");
     }
 }

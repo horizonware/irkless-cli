@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 mod account;
 mod data_generation;
+mod failing_kinds;
 mod outages;
 mod push_gate;
 mod quitting;

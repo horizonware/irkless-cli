@@ -6,19 +6,20 @@ use log::{debug, info, warn};
 use tokio::sync::mpsc;
 
 use super::{SyncEvent, SyncService, notify_reload};
+use crate::core::entity::EntityKind;
 use crate::models::Plan;
 
 impl SyncService {
     /// Before pushing dirty plans: pull the delta and drop every local plan
     /// the server has tombstoned since. Only plan tombstones are applied here
     /// (the cursor does not move); the regular pull merges the rest. Errors
-    /// are logged — offline, the push fails anyway. Returns whether no plan
-    /// must be pushed now: the server didn't answer, or the store
-    /// couldn't record what it said.
+    /// are logged. No plan is pushed in this pass when the server didn't
+    /// answer, or the store couldn't record what it said.
     pub(super) async fn drop_remotely_deleted_plans(
         &self,
+        tally: &mut super::push::PushTally,
         event_tx: &mpsc::Sender<SyncEvent>,
-    ) -> bool {
+    ) {
         let dirty = {
             let store = self.store.lock().await;
             store
@@ -26,7 +27,7 @@ impl SyncService {
                 .is_ok_and(|d| !d.is_empty())
         };
         if !dirty {
-            return false;
+            return;
         }
         let since = self
             .last_sync_time
@@ -37,7 +38,11 @@ impl SyncService {
             Err(e) => {
                 debug!("[sync] Plan tombstone check failed: {e}");
                 self.note_session_error(&e);
-                return super::queue::PassEnd::of(&e).is_some();
+                if let Some(outage) = super::queue::Outage::of(&e) {
+                    tally.outage(outage);
+                    self.late_rows().note_kind(EntityKind::Plans);
+                }
+                return;
             }
         };
         let dead: Vec<Plan> = delta
@@ -54,10 +59,9 @@ impl SyncService {
             }
             Err(e) => {
                 warn!("[sync] Failed to drop deleted plans: {e}");
-                return true;
+                tally.kind_over = true;
             }
         }
-        false
     }
 
     /// Replace the local plans with the server's (after a refused plan write

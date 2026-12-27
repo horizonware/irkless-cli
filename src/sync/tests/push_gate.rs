@@ -159,7 +159,7 @@ async fn a_stalled_request_ends_the_pass_with_every_row_kept() {
 
     let tally = service.push_changes(&tx).await.unwrap();
 
-    assert!(tally.ended);
+    assert_eq!(tally.outages, 1);
     assert_eq!(tally.failed, 2);
     assert_eq!(*remote.upsert_hung.lock().unwrap(), 1, "one wait, not two");
     assert!(!gate.is_up());

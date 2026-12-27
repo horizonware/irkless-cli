@@ -12,7 +12,7 @@ use super::payload::{
     UpsertPayload, area_to_api_json, collection_to_api_json, plan_to_api_json, project_to_api_json,
     tag_to_api_json, task_to_api_json,
 };
-use super::queue::{PassEnd, Stalled};
+use super::queue::{MAX_OUTAGES, Outage, Queued, Stalled};
 use super::validation::{
     validate_area, validate_collection, validate_entity_id, validate_plan, validate_project,
     validate_tag, validate_task,
@@ -73,14 +73,32 @@ pub(super) struct PushTally {
     /// Of `rejected`, the tag writes (`cli-tag-management`): the caller
     /// re-pulls the server's tags and shows the refusal.
     pub(super) rejected_tags: usize,
-    /// Rows whose requests keep going unanswered, and the rows that need them
-    /// on the server first: their turn comes in a later pass.
+    /// Rows that need another row on the server first: their turn comes in a
+    /// later pass.
     pub(super) waiting: usize,
     /// The refused and invalid rows, for the user: name and reason.
     pub(super) stuck: Vec<String>,
-    /// A request met an outage (no answer, 429, 503): the rest was not sent.
+    /// Requests that met an outage.
+    pub(super) outages: usize,
+    /// One of them was about the current kind: the rest of it is not sent.
+    pub(super) kind_over: bool,
+    /// Nothing more is sent in this pass.
     pub(super) ended: bool,
 }
+
+/// A running pass, handed from kind to kind.
+struct PassRun<'a> {
+    gate: &'a PushPass,
+    /// No request starts after it.
+    deadline: tokio::time::Instant,
+    /// New rows that can't land as they are: nothing waits for them.
+    stuck: HashSet<String>,
+    tally: &'a mut PushTally,
+}
+
+/// How long a pass may go on starting requests: what is left goes in the
+/// next one, after a pull.
+pub(super) const PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// How long one request of a push pass may take.
 pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -101,8 +119,15 @@ fn stuck_row<T: StoredEntity>(row: &WithSync<T>, why: &str) -> String {
 const MAX_NAME: usize = 40;
 
 impl PushTally {
+    /// Take note of an outage, as far as it concerns the pass.
+    pub(super) const fn outage(&mut self, outage: Outage) {
+        self.outages += 1;
+        self.kind_over = true;
+        self.ended |= matches!(outage, Outage::SignedOut) || self.outages >= MAX_OUTAGES;
+    }
+
     /// Rows this pass left unsynced, whatever the reason.
-    const fn unsynced(&self) -> usize {
+    pub(super) const fn unsynced(&self) -> usize {
         self.failed + self.refused + self.invalid + self.waiting
     }
 
@@ -120,9 +145,8 @@ impl PushTally {
 }
 
 impl SyncService {
-    /// Push locally modified entities to the API.
-    /// Order: areas → projects → tags → tasks → collections → plans
-    /// (dependency order: a plan names tasks and projects).
+    /// Push locally modified entities to the API, by the rule in
+    /// [`super::queue`].
     pub(super) async fn push_changes(
         &self,
         event_tx: &mpsc::Sender<SyncEvent>,
@@ -153,55 +177,52 @@ impl SyncService {
             };
         }
         let mut tally = PushTally::default();
-        // New rows that don't go in this pass; what names them waits too.
-        let mut held = HashSet::new();
-        let held = &mut held;
-
-        // Push areas
-        self.push_typed_entities::<Area>(pass, held, &mut tally, area_to_api_json, validate_area)
-            .await;
-
-        // Push projects
-        self.push_typed_entities::<Project>(
-            pass,
-            held,
-            &mut tally,
-            project_to_api_json,
-            validate_project,
-        )
-        .await;
-
-        // Push tags
-        self.push_typed_entities::<Tag>(pass, held, &mut tally, tag_to_api_json, validate_tag)
-            .await;
-
-        // Push tasks
-        self.push_typed_entities::<Task>(pass, held, &mut tally, task_to_api_json, validate_task)
-            .await;
-
-        // Push collections
-        self.push_typed_entities::<Collection>(
-            pass,
-            held,
-            &mut tally,
-            collection_to_api_json,
-            validate_collection,
-        )
-        .await;
-
-        // Push plans — only to a server that has them (D1). A plan PUT revives
-        // a server tombstone, so plans deleted elsewhere since the last pull
-        // are dropped first rather than pushed back to life.
-        if self.plans_enabled {
-            tally.ended |= self.drop_remotely_deleted_plans(event_tx).await;
-            self.push_typed_entities::<Plan>(
-                pass,
-                held,
-                &mut tally,
-                plan_to_api_json,
-                validate_plan,
-            )
-            .await;
+        let run = &mut PassRun {
+            gate: pass,
+            deadline: tokio::time::Instant::now() + self.pass_timeout,
+            stuck: HashSet::new(),
+            tally: &mut tally,
+        };
+        let kinds = self.late_rows().begin_pass();
+        for kind in kinds {
+            run.tally.kind_over = false;
+            match kind {
+                EntityKind::Areas => {
+                    self.push_typed_entities::<Area>(run, area_to_api_json, validate_area)
+                        .await;
+                }
+                EntityKind::Projects => {
+                    self.push_typed_entities::<Project>(run, project_to_api_json, validate_project)
+                        .await;
+                }
+                EntityKind::Tags => {
+                    self.push_typed_entities::<Tag>(run, tag_to_api_json, validate_tag)
+                        .await;
+                }
+                EntityKind::Tasks => {
+                    self.push_typed_entities::<Task>(run, task_to_api_json, validate_task)
+                        .await;
+                }
+                EntityKind::Collections => {
+                    self.push_typed_entities::<Collection>(
+                        run,
+                        collection_to_api_json,
+                        validate_collection,
+                    )
+                    .await;
+                }
+                // Only to a server that has them (D1). A plan PUT revives a
+                // server tombstone, so plans deleted elsewhere since the last
+                // pull are dropped first rather than pushed back to life.
+                EntityKind::Plans if self.plans_enabled => {
+                    if !run.tally.ended {
+                        self.drop_remotely_deleted_plans(run.tally, event_tx).await;
+                    }
+                    self.push_typed_entities::<Plan>(run, plan_to_api_json, validate_plan)
+                        .await;
+                }
+                EntityKind::Plans => {}
+            }
         }
         tally
     }
@@ -246,44 +267,57 @@ impl SyncService {
     /// The `to_api_json` closure produces the API body (id excluded).
     async fn push_typed_entities<T>(
         &self,
-        pass: &PushPass,
-        held: &mut HashSet<String>,
-        tally: &mut PushTally,
+        run: &mut PassRun<'_>,
         to_api_json: fn(&T) -> UpsertPayload,
         validate: fn(&T) -> Result<()>,
     ) where
         T: StoredEntity + std::fmt::Debug,
     {
-        let dirty: Vec<WithSync<T>> = {
+        let (dirty, mut unsent) = {
             let store = self.store.lock().await;
-            match store.get_needing_sync() {
-                Ok(dirty) => {
+            let read = store.get_needing_sync().and_then(|dirty| {
+                // Every kind's: a late kind goes after the ones that name it.
+                let new = if dirty.is_empty() {
+                    HashSet::new()
+                } else {
+                    store.new_ids()?
+                };
+                Ok((dirty, new))
+            });
+            match read {
+                Ok((dirty, new)) => {
                     let ids = dirty
                         .iter()
                         .map(|e: &WithSync<T>| e.entity.id().to_string());
-                    pass.take(T::KIND, ids);
-                    dirty
+                    run.gate.take(T::KIND, ids);
+                    (dirty, new)
                 }
                 Err(e) => {
                     error!(
                         "Failed to get {} needing sync: {e}",
                         T::KIND.as_store_name()
                     );
-                    tally.failed += 1;
+                    run.tally.failed += 1;
                     return;
                 }
             }
         };
-        let queue = self.late_rows().queue(dirty, held, to_api_json);
-        tally.waiting += queue.waiting;
-        tally.failed += queue.failed;
-        for entry in &queue.send {
-            // A 402 or an outage earlier in this pass: every write would meet
-            // it. Keep the rest dirty and stop calling the server.
-            if tally.ended || self.push_refused_by_account() {
+        unsent.retain(|id| !run.stuck.contains(id));
+        let queue = self.late_rows().queue(dirty, &unsent, to_api_json);
+        let tally = &mut *run.tally;
+        tally.failed += queue.sitting_out;
+        for Queued { row: entry, needs } in &queue.send {
+            tally.ended |= tokio::time::Instant::now() >= run.deadline;
+            // Keep the rest dirty and stop calling the server.
+            if tally.ended || tally.kind_over || self.push_refused_by_account() {
                 tally.failed += 1;
                 continue;
             }
+            if needs.iter().any(|id| unsent.contains(id)) {
+                tally.waiting += 1;
+                continue;
+            }
+            let (done, given_up) = (tally.synced, tally.refused + tally.invalid + tally.rejected);
             match &entry.sync.sync_state {
                 SyncState::Deleted => self.push_delete(tally, entry).await,
                 SyncState::New | SyncState::Updated if entry.sync.deleted_on_server => {
@@ -305,22 +339,26 @@ impl SyncService {
                             entry.entity.id()
                         );
                         tally.invalidate(entry, &e);
-                        continue;
-                    }
-                    if entry.sync.is_local_only()
-                        && !self.record_first_push(tally, &entry.entity).await
+                    } else if !entry.sync.is_local_only()
+                        || self.record_first_push(tally, &entry.entity).await
                     {
-                        continue;
+                        self.push_upsert(tally, entry, to_api_json(&entry.entity))
+                            .await;
                     }
-                    self.push_upsert(tally, entry, to_api_json(&entry.entity))
-                        .await;
                 }
                 SyncState::Synced => {}
+            }
+            let id = entry.entity.id();
+            if tally.refused + tally.invalid + tally.rejected > given_up {
+                unsent.remove(id);
+                run.stuck.insert(id.to_string());
+            } else if tally.synced > done {
+                unsent.remove(id);
             }
         }
     }
 
-    fn late_rows(&self) -> std::sync::MutexGuard<'_, super::queue::LateRows> {
+    pub(super) fn late_rows(&self) -> std::sync::MutexGuard<'_, super::queue::LateRows> {
         // Only the order of a pass depends on it: any state will do.
         self.late_rows.lock().unwrap_or_else(|e| {
             warn!("late rows lock poisoned: {e}");
@@ -385,7 +423,7 @@ impl SyncService {
         let answer = self
             .bounded(self.remote.upsert_entity(kind, id, body))
             .await;
-        if answer.as_ref().err().and_then(PassEnd::of).is_none() {
+        if answer.as_ref().err().and_then(Outage::of).is_none() {
             self.late_rows().clear(row);
         }
         match answer {
@@ -458,8 +496,7 @@ impl SyncService {
     }
 
     /// Count a write the server didn't take: refused for good, or worth
-    /// another try. An outage ends the pass: the rows it didn't reach stay
-    /// dirty, and this one goes behind them next time.
+    /// another try (the rule is in [`super::queue`]).
     fn count_unsent<T: StoredEntity>(
         &self,
         tally: &mut PushTally,
@@ -468,12 +505,12 @@ impl SyncService {
     ) {
         self.note_if_account_refusal(err);
         self.note_session_error(err);
-        let end = PassEnd::of(err);
-        tally.ended |= end.is_some();
+        if let Some(outage) = Outage::of(err) {
+            tally.outage(outage);
+            self.late_rows().note(row, outage);
+        }
         if is_rejected_request(err) {
             tally.refuse(row, &refusal_message(err));
-        } else if end.is_some_and(|end| self.late_rows().note(row, end)) {
-            tally.waiting += 1;
         } else {
             tally.failed += 1;
         }

@@ -417,6 +417,26 @@ impl Store {
             + plans
     }
 
+    /// Every row, of any kind, that the server may not have yet.
+    pub(crate) fn new_ids(&self) -> Result<HashSet<String>> {
+        fn add<T: StoredEntity>(store: &Store, ids: &mut HashSet<String>) -> Result<()> {
+            let rows = store.load::<T>()?.into_iter();
+            ids.extend(
+                rows.filter(|e| e.sync.sync_state == SyncState::New)
+                    .map(|e| e.entity.id().to_string()),
+            );
+            Ok(())
+        }
+        let mut ids = HashSet::new();
+        add::<Area>(self, &mut ids)?;
+        add::<Project>(self, &mut ids)?;
+        add::<Tag>(self, &mut ids)?;
+        add::<Task>(self, &mut ids)?;
+        add::<Collection>(self, &mut ids)?;
+        add::<Plan>(self, &mut ids)?;
+        Ok(ids)
+    }
+
     /// Mark an entity as synced by ID. Returns whether the entity existed.
     /// Test seeding only: the push path settles rows through
     /// [`Store::mark_pushed_synced`], which guards against mid-push writes.
