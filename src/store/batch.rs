@@ -139,6 +139,7 @@ impl Batch<'_> {
 
     /// Write every touched file, or none of them.
     pub(crate) fn commit(self) -> Result<()> {
+        self.store.guard.check()?;
         let mut prepared = Vec::new();
         self.prepare(self.tasks.as_ref(), &mut prepared)?;
         self.prepare(self.projects.as_ref(), &mut prepared)?;

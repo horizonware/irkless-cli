@@ -18,7 +18,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
-const FILE_NAME: &str = "set_aside.jsonl";
+pub(super) const FILE_NAME: &str = "set_aside.jsonl";
 
 /// Beside it: how many of its bytes the user has been told about, so that a
 /// crash before the words were shown doesn't lose them.
@@ -110,6 +110,9 @@ impl Notices {
 impl Store {
     /// The user is being told about everything in the file.
     fn mark_seen(&self) {
+        if self.guard.check().is_err() {
+            return;
+        }
         let Ok(meta) = fs::metadata(self.set_aside_path()) else {
             return;
         };
@@ -152,6 +155,7 @@ impl Store {
     }
 
     fn copy_aside<T: StoredEntity>(&self, rows: &[WithSync<T>], reason: &str) -> Result<()> {
+        self.guard.check()?;
         let path = self.set_aside_path();
         let existing = read_unless_full(&path)?;
         let known = rows_in(&existing);
