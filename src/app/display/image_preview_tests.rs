@@ -3,6 +3,7 @@ use ratatui::backend::TestBackend;
 
 use super::*;
 use crate::api::test_server::{client_for, serve_nothing, serve_once, serve_raw, serve_replies};
+use crate::app::{InfoItem, InputMode};
 use crate::graphics::Protocol;
 use crate::models::Task;
 
@@ -354,7 +355,7 @@ fn long_notes_keep_their_height_and_scroll() {
         let notes = rows_of(&screen, "note ");
         assert_eq!(notes.len(), 19, "{lines}");
         assert_eq!(app.rects.info_attachments.area.y, notes[18] + 2);
-        let hidden = u16::try_from(lines).unwrap().saturating_sub(20);
+        let hidden = u16::try_from(lines).unwrap() - 19;
         assert_eq!(app.info.notes_max_scroll, Some(hidden));
         assert_eq!(rows_of(&screen, "▼ more").len(), usize::from(hidden > 0));
 
@@ -397,4 +398,137 @@ fn a_task_without_attachments_keeps_the_height_of_its_notes() {
         (rows_of(&screen, "Attachments"), area)
     };
     assert_eq!(row(2), row(60));
+}
+
+/// Every line of long notes can be scrolled to, and no further, in a window of
+/// any size; the rows below stay where the mouse finds them.
+#[test]
+fn notes_scroll_to_their_last_line() {
+    type Line = fn(usize) -> String;
+    // Rows each, with the pane 120 columns leave: plain, wrapped, wide.
+    let kinds: [(Line, usize); 3] = [
+        (|n| format!("note {n}."), 1),
+        (
+            |n| format!("{n} {} end{n}.", "word ".repeat(7).trim_end()),
+            2,
+        ),
+        (
+            |n| format!("{n} {} end{n}.", "会議 ".repeat(6).trim_end()),
+            2,
+        ),
+    ];
+    for (line, rows) in kinds {
+        for lines in [18, 19, 20, 21, 60] {
+            for attachments in [true, false] {
+                for size in [(120, 40), (120, 30), (120, 24), (120, 18)] {
+                    let context = format!("{}, {lines}, {attachments}, {size:?}", line(1));
+                    let mut app = with_notes(1);
+                    let text: Vec<String> = (1..=lines).map(line).collect();
+                    app.data.tasks[0].notes = Some(text.join("\n"));
+                    if !attachments {
+                        app.data.tasks[0].attachments.clear();
+                    }
+                    app.update_info_items();
+                    app.info.state.select(Some(0));
+
+                    let top = draw_at(&mut app, size);
+                    let list = app.rects.info_attachments.area;
+                    let header = rows_of(&top, "││Notes")[0];
+                    let drawn = usize::from(list.y - header - 2);
+                    let hidden = (lines * rows).saturating_sub(drawn);
+                    assert_eq!(
+                        rows_of(&top, "▼ more").len(),
+                        usize::from(hidden > 0),
+                        "{context}"
+                    );
+
+                    // One row for each key, then on to the row below.
+                    for _ in 0..hidden {
+                        assert_eq!(app.info.state.selected(), Some(0), "{context}");
+                        app.move_info_selection(1);
+                    }
+                    let end = draw_at(&mut app, size);
+                    assert_eq!(usize::from(app.info.notes_scroll), hidden, "{context}");
+                    let last = line(lines);
+                    let last = last.rsplit(' ').next().unwrap();
+                    let last = rows_of(&end, last);
+                    let bottom = header + u16::try_from(drawn.min(lines * rows)).unwrap();
+                    assert_eq!(last, [bottom], "{context}");
+                    assert!(rows_of(&end, "▼").is_empty(), "{context}");
+                    assert_eq!(app.rects.info_attachments.area, list, "{context}");
+                    app.move_info_selection(1);
+                    assert_eq!(app.info.state.selected(), Some(1), "{context}");
+                }
+            }
+        }
+    }
+}
+
+/// A larger window shows more, so the scroll position goes back with it.
+#[test]
+fn notes_scrolled_to_the_end_stay_there_when_the_window_grows() {
+    let mut app = with_notes(21);
+    draw_at(&mut app, (120, 24));
+    app.info.notes_scroll = u16::MAX;
+    let small = draw_at(&mut app, (120, 24));
+    let before = app.info.notes_scroll;
+    let large = draw_at(&mut app, (120, 40));
+    assert!(app.info.notes_scroll < before);
+    for screen in [small, large] {
+        assert_eq!(rows_of(&screen, "note 21.").len(), 1);
+    }
+}
+
+/// With no row for them there is nothing to scroll through unseen.
+#[test]
+fn notes_without_a_row_do_not_hold_the_cursor() {
+    let mut app = with_notes(60);
+    draw_at(&mut app, (60, 10));
+    app.info.state.select(Some(0));
+    app.move_info_selection(1);
+    assert_eq!(app.info.state.selected(), Some(1));
+}
+
+/// Scrolled to the end, the notes still open in the editor whole, closing it
+/// comes back to the same rows, and a click lands on the row drawn there.
+#[test]
+fn the_editor_and_the_mouse_agree_with_scrolled_notes() {
+    use ratatui::crossterm::event::{
+        KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    for size in [(120, 45), (120, 24)] {
+        let mut app = with_notes(21);
+        app.info.state.select(Some(0));
+        draw_at(&mut app, size);
+        app.info.notes_scroll = u16::MAX;
+        let before = draw_at(&mut app, size);
+
+        app.handle_key(KeyCode::Enter.into());
+        assert!(matches!(app.input_mode, InputMode::EditingNotes));
+        let editing: String = app
+            .info
+            .notes_state
+            .lines
+            .flatten(&Some('\n'))
+            .iter()
+            .collect();
+        assert_eq!(Some(&editing), app.data.tasks[0].notes.as_ref());
+        draw_at(&mut app, size);
+        app.handle_key(KeyCode::Esc.into());
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert_eq!(draw_at(&mut app, size), before);
+
+        // The small window has no row left for the list.
+        let row = rows_of(&before, "Attach file").first().copied();
+        assert_eq!(row.is_some(), size.1 == 45);
+        let Some(row) = row else { continue };
+        app.handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: app.rects.info_attachments.area.x + 3,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+        let at = app.info.state.selected().unwrap();
+        assert_eq!(app.info.items[at], InfoItem::AttachFile, "{size:?}");
+    }
 }
