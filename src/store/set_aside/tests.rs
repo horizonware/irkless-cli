@@ -265,3 +265,25 @@ fn the_file_is_private() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+/// The app died before it could say so: the next start does, once.
+#[test]
+fn a_notice_not_shown_before_a_crash_is_shown_after_it() {
+    let (store, tmp) = store();
+    let reopen = || Store::new_at(tmp.path().to_path_buf()).unwrap();
+    synced_then_edited(&store, "t1", "Mine");
+    store.merge_snapshot(Vec::<Task>::new()).unwrap();
+
+    let words = reopen().take_set_aside_notice().unwrap();
+    assert!(words.contains("1 change couldn't be synced"), "{words}");
+    assert_eq!(reopen().take_set_aside_notice(), None, "told");
+
+    synced_then_edited(&store, "t2", "Mine too");
+    synced_then_edited(&store, "t3", "And this");
+    store.merge_snapshot(Vec::<Task>::new()).unwrap();
+    let words = reopen().take_set_aside_notice().unwrap();
+    assert!(words.contains("2 changes"), "only the new ones: {words}");
+
+    fs::remove_file(store.set_aside_path()).unwrap();
+    assert_eq!(reopen().take_set_aside_notice(), None, "tidied up");
+}

@@ -20,6 +20,10 @@ use std::sync::MutexGuard;
 
 const FILE_NAME: &str = "set_aside.jsonl";
 
+/// Beside it: how many of its bytes the user has been told about, so that a
+/// crash before the words were shown doesn't lose them.
+const SEEN_FILE_NAME: &str = "set_aside.seen";
+
 /// Size at which the file is full. One batch may overshoot it, so a merge
 /// that sets many rows aside at once is never split.
 pub(super) const MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -80,7 +84,41 @@ pub(super) struct Notices {
     blocked_told: Option<String>,
 }
 
+impl Notices {
+    /// What the last session set aside but didn't get to say.
+    pub(super) fn left_over(data_dir: &Path) -> Self {
+        let path = data_dir.join(FILE_NAME);
+        let length = fs::metadata(&path).map_or(0, |meta| meta.len());
+        let seen: u64 = fs::read_to_string(data_dir.join(SEEN_FILE_NAME))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            // Shorter than that: the user tidied it up.
+            .map_or(0, |seen: u64| if seen > length { 0 } else { seen });
+        if length == seen {
+            return Self::default();
+        }
+        let bytes = fs::read(&path).unwrap_or_default();
+        let unseen = usize::try_from(seen).map_or(&[][..], |seen| bytes.get(seen..).unwrap_or(&[]));
+        let lines = unseen.split(|b| *b == b'\n');
+        Self {
+            set_aside: lines.filter(|line| !line.trim_ascii().is_empty()).count(),
+            ..Self::default()
+        }
+    }
+}
+
 impl Store {
+    /// The user is being told about everything in the file.
+    fn mark_seen(&self) {
+        let Ok(meta) = fs::metadata(self.set_aside_path()) else {
+            return;
+        };
+        let path = self.data_dir.join(SEEN_FILE_NAME);
+        if let Err(e) = super::atomic_write_str(&path, &meta.len().to_string()) {
+            log::warn!("The next start may repeat the notice about set-aside changes: {e:#}");
+        }
+    }
+
     pub(crate) fn set_aside_path(&self) -> PathBuf {
         self.data_dir.join(FILE_NAME)
     }
@@ -214,6 +252,9 @@ impl Store {
                 notices.blocked.take(),
             )
         };
+        if !refused_tags.is_empty() || count > 0 {
+            self.mark_seen();
+        }
         let path = self.set_aside_path();
         let copied = set_aside_notice(&refused_tags, count, &path);
         let kept = blocked.map(|why| blocked_notice(&why, &path));
