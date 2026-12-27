@@ -42,3 +42,36 @@ fn a_very_narrow_info_pane_draws_wide_text() {
         }
     }
 }
+
+#[test]
+fn bidi_overrides_never_reach_the_screen_and_letters_do() {
+    let controls = |c: char| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let hebrew = "\u{05E9}\u{05DC}\u{05D5}\u{05DD}";
+    let text = format!("a\u{202E}gpj.exe\u{202C} \u{2067}{hebrew}\u{2069}\u{200F}!");
+    let text = text.as_str();
+    for column in 0..3 {
+        let mut app = app_with(text, text, 0);
+        app.selected_column = column;
+        app.undo.feedback = Some(format!("Refused: {text}"));
+        let screen = |app: &mut App| -> String {
+            let buffer = drawn(app, 160, 40);
+            buffer
+                .content
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect()
+        };
+        let main = screen(&mut app);
+        app.info.notes_state = edtui::EditorState::new(edtui::Lines::from(text));
+        app.input_mode = InputMode::EditingNotes;
+        let editor = screen(&mut app);
+        for drawn in [&main, &editor] {
+            assert!(!drawn.contains(controls), "column {column}");
+            assert!(drawn.contains("agpj.exe"), "column {column}");
+            for letter in hebrew.chars() {
+                assert!(drawn.contains(letter), "column {column}");
+            }
+        }
+        assert!(main.contains('\u{200F}'), "the right-to-left mark stays");
+    }
+}
