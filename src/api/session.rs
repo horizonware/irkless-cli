@@ -14,7 +14,7 @@ use crate::environment::Environment;
 use anyhow::Result;
 use log::{debug, info, warn};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Refresh this long before the token expires.
 const REFRESH_MARGIN_SECS: i64 = 120;
@@ -61,6 +61,14 @@ impl std::fmt::Display for SessionEnded {
 }
 
 impl std::error::Error for SessionEnded {}
+
+/// What one refresh leaves for the requests that waited for it. After a
+/// success they find the new session; this is for a failure.
+#[derive(Default)]
+pub(super) struct RefreshTurn {
+    /// When the last refresh failed without ending the session, and why.
+    failed: Option<(Instant, String)>,
+}
 
 /// Counts a refresh in [`Client::is_refreshing`] until dropped.
 struct Refreshing<'a>(&'a AtomicUsize);
@@ -165,7 +173,12 @@ impl Client {
         Ok(())
     }
 
+    /// Make sure the session is ours and lasts a while longer. One refresh at a
+    /// time: a refresh token can be good for one use only. Dropping this while
+    /// it waits its turn is harmless; see [`Self::is_refreshing`] for later.
     pub(crate) async fn refresh_token_if_due(&self) -> Result<()> {
+        let asked = Instant::now();
+        let mut turn = None;
         let Some(env) = self.environment else {
             return Ok(());
         };
@@ -179,7 +192,8 @@ impl Client {
                 stored
             }
         };
-        for _ in 0..MAX_ADOPTIONS {
+        // One more round: after waiting for the turn everything is looked at again.
+        for _ in 0..=MAX_ADOPTIONS {
             let live = session.is_live_at(chrono::Utc::now().timestamp() + REFRESH_MARGIN_SECS);
             // One small file read per request, so a sign-out or a change of
             // account elsewhere ends this client at its next request.
@@ -194,13 +208,30 @@ impl Client {
                 Some(newer) => Some(newer),
                 None if live => return Ok(()),
                 None if self.was_refused(&session) => return Err(SessionEnded::Refused.into()),
-                None => match session.refresh_token.clone() {
-                    Some(token) => self.refresh_access_token(&env, &session, &token).await?,
-                    None => {
+                None => {
+                    let Some(token) = session.refresh_token.clone() else {
                         debug!("Session expired and has no refresh token; re-login required");
-                        None
-                    }
-                },
+                        return Ok(());
+                    };
+                    let Some(turn) = &mut turn else {
+                        let taken = self.refresh_turn.lock().await;
+                        if let Some((at, why)) = &taken.failed
+                            && *at > asked
+                        {
+                            anyhow::bail!("{why}");
+                        }
+                        turn = Some(taken);
+                        session = self.loaded_session().unwrap_or(session);
+                        continue;
+                    };
+                    let refreshed = self.refresh_access_token(&env, &session, &token).await;
+                    turn.failed = refreshed
+                        .as_ref()
+                        .err()
+                        .filter(|e| !e.is::<SessionEnded>())
+                        .map(|e| (Instant::now(), format!("{e:#}")));
+                    refreshed?
+                }
             };
             let Some(newer) = replaced else {
                 return Ok(());

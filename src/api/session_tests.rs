@@ -1,5 +1,6 @@
 use super::super::test_server::{client_for, serve_seq, serve_status_after};
 use super::*;
+use std::sync::{Arc, Mutex};
 
 const REFRESHED: &str = r#"{"access_token":"fresh","id_token":"fresh-id","expires_in":3600}"#;
 
@@ -271,4 +272,107 @@ async fn losing_the_race_for_a_single_use_refresh_token_is_not_a_sign_out() {
     result.expect("the winner's session is used");
     assert_eq!(client.loaded_token().as_deref(), Some("winner-id"));
     assert_eq!(stored(&client), Some(winner));
+}
+
+/// Answers every refresh with a new session, after `slow`, but takes each
+/// refresh token only once. Returns the address and the tokens it was sent.
+async fn single_use_tokens(slow: Duration) -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let sent = Arc::clone(&sent);
+            tokio::spawn(async move {
+                let mut request = String::new();
+                while !request.ends_with('}') {
+                    let mut buffer = [0; 4096];
+                    let n = socket.read(&mut buffer).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    request.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                }
+                let (_, rest) = request.split_once(r#""refresh_token":""#).unwrap();
+                let token = rest.split('"').next().unwrap().to_string();
+                let used = {
+                    let mut sent = sent.lock().unwrap();
+                    sent.push(token);
+                    sent[..sent.len() - 1].contains(&sent[sent.len() - 1])
+                };
+                let (status, body) = if used {
+                    ("401 Unauthorized", "{}")
+                } else {
+                    tokio::time::sleep(slow).await;
+                    ("200 OK", REFRESHED)
+                };
+                let length = body.len();
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}"
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    (base, seen)
+}
+
+/// The preview and an action of the user, or two of anything: one refresh
+/// serves both. Slower than [`REPLACEMENT_WAIT`], so waiting it out wouldn't do.
+#[tokio::test]
+async fn two_requests_at_once_share_one_refresh() {
+    let slow = REPLACEMENT_WAIT + Duration::from_secs(1);
+    let (base, sent) = single_use_tokens(slow).await;
+    let (client, _dir) = expired_client(base);
+
+    let (first, second) = tokio::join!(client.refresh_token_if_due(), client.refresh_token_if_due());
+
+    first.unwrap();
+    second.expect("the first one's session is used");
+    assert_eq!(*sent.lock().unwrap(), ["old-refresh"]);
+    assert_eq!(client.loaded_token().as_deref(), Some("fresh-id"));
+    assert_eq!(client.refused_account(), None);
+    assert!(!client.is_refreshing());
+}
+
+#[tokio::test]
+async fn a_request_that_stops_waiting_for_a_refresh_changes_nothing() {
+    let (base, sent) = single_use_tokens(Duration::from_millis(500)).await;
+    let (client, _dir) = expired_client(base);
+
+    let (refreshed, gave_up) = tokio::join!(
+        client.refresh_token_if_due(),
+        tokio::time::timeout(Duration::from_millis(100), client.refresh_token_if_due()),
+    );
+
+    assert!(gave_up.is_err(), "it was still waiting");
+    refreshed.unwrap();
+    assert!(!client.is_refreshing());
+    client.refresh_token_if_due().await.unwrap();
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert_eq!(stored(&client).unwrap().access_token, "fresh");
+}
+
+/// A server that can't be reached must not hold up every request in turn.
+#[tokio::test]
+async fn those_who_waited_for_a_failed_refresh_do_not_repeat_it() {
+    let (base, received, answer) = serve_status_after("503 Service Unavailable", "{}").await;
+    let (client, _dir) = expired_client(base);
+
+    let (first, second, ()) = tokio::join!(
+        client.refresh_token_if_due(),
+        client.refresh_token_if_due(),
+        async {
+            received.await.unwrap();
+            answer.send(()).unwrap();
+        }
+    );
+
+    // A second request would fail to connect instead.
+    for result in [first, second] {
+        assert!(result.unwrap_err().to_string().contains("503"));
+    }
+    assert_eq!(client.refused_account(), None);
 }
