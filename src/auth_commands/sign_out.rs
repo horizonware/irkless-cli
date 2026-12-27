@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use crate::api::Client;
 use crate::api::token_store::{AuthSession, TokenStore};
+use crate::api::wire::SignOutEverywhereResult;
 use crate::environment::Environment;
 use crate::profile::ResolvedProfile;
 
@@ -114,13 +115,18 @@ impl SignOut<'_> {
         }
 
         match within(self.wait, client.logout(refresh_token.as_deref())).await {
-            Ok(true) => writeln!(out, "✓ Credential revoked.")?,
+            // Not "revoked": the server answers the same when the identity
+            // provider refused.
+            Ok(true) => writeln!(out, "✓ The server was asked to sign this device out.")?,
             Ok(false) => writeln!(
                 out,
-                "  No refresh token was stored, so there was nothing to revoke."
+                "  No long-lived credential was stored, so there was nothing for the server to end."
             )?,
             Err(e) => {
-                writeln!(err, "! Could not revoke the credential: {e:#}")?;
+                writeln!(
+                    err,
+                    "! The server couldn't be asked to sign this device out: {e:#}"
+                )?;
                 write_still_valid(err)?;
             }
         }
@@ -139,18 +145,14 @@ impl SignOut<'_> {
             // device's credential. The route answers 200 even when that was
             // refused, so any other 200 must still sign this device out.
             Ok(result) if result.cognito_signed_out => {
-                writeln!(
-                    out,
-                    "✓ Signed out everywhere: {} session(s) ended.",
-                    result.sessions_revoked
-                )?;
+                writeln!(out, "✓ Signed out everywhere: {}.", what_ended(&result))?;
                 Ok(true)
             }
             Ok(result) => {
                 writeln!(
                     err,
-                    "! {} session(s) ended, but the server could not sign out every device.",
-                    result.sessions_revoked
+                    "! {}, but the server could not sign out every device.",
+                    what_ended(&result)
                 )?;
                 writeln!(err, "  Other devices may still be signed in.")?;
                 Ok(false)
@@ -161,6 +163,14 @@ impl SignOut<'_> {
                 Ok(false)
             }
         }
+    }
+}
+
+fn what_ended(result: &SignOutEverywhereResult) -> String {
+    let sessions = format!("{} session(s) ended", result.sessions_revoked);
+    match result.mcp_grants_revoked {
+        Some(apps) => format!("{sessions}, {apps} connected app(s) disconnected"),
+        None => sessions,
     }
 }
 
@@ -328,6 +338,30 @@ mod tests {
         assert_eq!(server.await.unwrap().len(), 1);
         assert!(out.contains("Signed out everywhere: 3 session(s)"), "{out}");
         assert_eq!(err, "");
+    }
+
+    #[tokio::test]
+    async fn an_accepted_sign_out_does_not_claim_a_revocation() {
+        let (base, _server) = serve_seq(vec![DONE]).await;
+        let f = Fixture::signed_in(3600);
+        let (out, err) = f.sign_out(&base, false).await;
+        assert!(out.contains("asked to sign this device out"), "{out}");
+        assert!(!out.contains("revoked"), "{out}");
+        assert_eq!(err, "");
+    }
+
+    #[tokio::test]
+    async fn disconnected_apps_are_reported_when_the_server_says_so() {
+        let (base, _server) = serve_seq(vec![
+            r#"{"sessions_revoked":3,"cognito_signed_out":true,"mcp_grants_revoked":2}"#,
+        ])
+        .await;
+        let f = Fixture::signed_in(3600);
+        let (out, _) = f.sign_out(&base, true).await;
+        assert!(
+            out.contains("3 session(s) ended, 2 connected app(s) disconnected."),
+            "{out}"
+        );
     }
 
     #[tokio::test]
