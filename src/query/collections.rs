@@ -244,14 +244,18 @@ fn date_rule(field: Option<&str>, rule: &RawRule, now: DateTime<Utc>) -> bool {
 /// `now` offset by a relative-date value (`{amount, unit}`), forward or
 /// backward. Mirrors the web's `offsetDate`; months/years clamp to the end
 /// of the shorter month (chrono) where JS overflows — an accepted, rare
-/// divergence.
+/// divergence. `None` for an offset no date can hold.
 fn relative_bound(now: DateTime<Utc>, value: &Value, forward: bool) -> Option<DateTime<Utc>> {
     let amount = value.get("amount").and_then(Value::as_i64)?;
     let unit = value.get("unit").and_then(Value::as_str)?;
-    let amount = if forward { amount } else { -amount };
+    let amount = if forward {
+        amount
+    } else {
+        amount.checked_neg()?
+    };
     match unit {
-        "days" => Some(now + Duration::days(amount)),
-        "weeks" => Some(now + Duration::weeks(amount)),
+        "days" => now.checked_add_signed(Duration::try_days(amount)?),
+        "weeks" => now.checked_add_signed(Duration::try_weeks(amount)?),
         "months" => shift_months(now, amount),
         "years" => shift_months(now, amount.checked_mul(12)?),
         _ => None,
@@ -418,6 +422,20 @@ mod tests {
         );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].id, "live");
+    }
+
+    #[test]
+    fn a_relative_date_past_the_calendar_matches_nothing() {
+        for unit in ["days", "weeks", "months", "years"] {
+            for amount in [i64::MAX, i64::MIN, 9_999_999_999] {
+                for operator in ["in_last", "not_in_last", "in_next", "not_in_next"] {
+                    let rule = json!({"field": "due_date", "operator": operator,
+                        "value": {"amount": amount, "unit": unit}});
+                    let due = json!({"dueDate": iso(1)});
+                    assert!(!matches(due, rule), "{operator} {amount} {unit}");
+                }
+            }
+        }
     }
 
     // ── tags ─────────────────────────────────────────────────────────────

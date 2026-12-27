@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::gtd::{self, GtdStatus};
+use crate::core::month;
 use crate::core::workspace::WorkspaceData;
 use crate::models::Task;
 
@@ -429,7 +430,7 @@ pub(crate) fn expand_for(
 
 /// Local calendar day of `completed_at` plus `days`, as a stored date.
 fn due_from(completed_at: &str, days: u32) -> Option<String> {
-    let day = local_date(completed_at)? + chrono::Days::new(u64::from(days));
+    let day = month::add_days(local_date(completed_at)?, i64::from(days))?;
     Some(format!("{}T00:00:00Z", day.format("%Y-%m-%d")))
 }
 

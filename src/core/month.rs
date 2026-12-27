@@ -2,8 +2,22 @@
 //! intervals, the Logbook date buckets). Every helper is total: day 1 of a
 //! month always exists, so they step by whole days from a known date instead
 //! of rebuilding dates with `from_ymd_opt(..).unwrap()`.
+//!
+//! Also the range of dates the app accepts: years 1 to 9999, the ones a
+//! stored `YYYY-MM-DD` can hold.
 
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, Days, Duration, NaiveDate};
+
+/// Whether `day` is in years 1 to 9999.
+pub(crate) fn is_storable(day: NaiveDate) -> bool {
+    (1..=9999).contains(&day.year())
+}
+
+/// `day` moved by `count` days, or `None` when that leaves years 1 to 9999.
+pub(crate) fn add_days(day: NaiveDate, count: i64) -> Option<NaiveDate> {
+    day.checked_add_signed(Duration::try_days(count)?)
+        .filter(|moved| is_storable(*moved))
+}
 
 /// Day 1 of `day`'s month.
 pub(crate) fn month_start(day: NaiveDate) -> NaiveDate {

@@ -264,3 +264,39 @@ fn the_horizon_is_two_years_ahead() {
     assert_eq!(horizon(d("2027-01-04")), d("2029-01-04"));
     assert_eq!(horizon(d("2028-02-29")), d("2030-02-28"));
 }
+
+#[test]
+fn only_skips_inside_the_window_matter_and_order_does_not() {
+    let mut skips: Vec<String> = (0..5_000)
+        .map(|back| format_iso(d("2026-12-31") - Days::new(back)))
+        .collect();
+    skips.extend(
+        [
+            "2027-01-08T00:00:00Z",
+            "2027-01-0",
+            "2027-01-99",
+            "2027-01-05",
+        ]
+        .map(String::from),
+    );
+    let series = template("t", json!({ "exdates": skips }));
+    let w = window("2027-01-05", "2027-01-09");
+    assert_eq!(
+        dues(&[series], &w),
+        ["2027-01-06", "2027-01-07", "2027-01-09"]
+    );
+}
+
+#[test]
+fn a_ghost_carries_the_series_fields_but_not_its_rule() {
+    let series = template("t", json!({"exdates": ["2027-01-06"]}));
+    let out = project_forecast(&[series], &window("2027-01-05", "2027-01-05"), |_| true);
+    let [(_, ghost)] = out.as_slice() else {
+        panic!("one ghost, got {}", out.len());
+    };
+    assert_eq!(ghost.id, "ghost:t:2027-01-05");
+    assert_eq!(ghost.title, "Series t");
+    assert_eq!(ghost.template_id.as_deref(), Some("t"));
+    assert_eq!(ghost.occurrence_date.as_deref(), Some("2027-01-05"));
+    assert!(ghost.recurrence.is_none() && ghost.is_recurring && !ghost.is_template);
+}
