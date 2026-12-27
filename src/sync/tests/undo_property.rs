@@ -291,6 +291,10 @@ impl Wanted {
     }
 }
 
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 /// What the undo steps of all cases replayed: the op and the direction.
 type Replayed = BTreeMap<(&'static str, bool), usize>;
 
@@ -529,7 +533,6 @@ impl Case {
         self.trace.push(format!("edit {step}"));
         let name = self.name();
         let order = format!("0|{}z", self.named);
-        let new_id = || uuid::Uuid::new_v4().to_string();
         let mutation = match step {
             0 | 1 => {
                 let new = task(&new_id(), &name);
@@ -616,6 +619,21 @@ impl Case {
                     PendingMutation::DeleteTag(id)
                 })
             }
+            other => self.other_edit(other, name, order),
+        };
+        if let Some(mutation) = mutation {
+            self.act(mutation).await;
+        }
+    }
+
+    /// The edits of the kinds no intent is about.
+    fn other_edit(
+        &mut self,
+        choice: usize,
+        name: String,
+        order: String,
+    ) -> Option<PendingMutation> {
+        match choice {
             14 => Some(PendingMutation::CreateEntity(PendingCreateEntity::Area {
                 id: new_id(),
                 name,
@@ -695,9 +713,6 @@ impl Case {
                     select: None,
                 }))
             }
-        };
-        if let Some(mutation) = mutation {
-            self.act(mutation).await;
         }
     }
 
