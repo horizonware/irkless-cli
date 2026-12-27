@@ -6,15 +6,30 @@
 //! matched subtask sits under its matched parent, or under a greyed parent
 //! emitted once per bucket (`subtask_membership`).
 
-use chrono::Datelike;
+use chrono::{DateTime, Datelike, TimeZone};
 
 use super::super::{App, DisplayItem, LogbookDateFilter};
 use super::subtask_membership::Membership;
 use crate::core::calendar_periods::{
-    DEFAULT_WEEK_START, LogbookBucket, LogbookRanges, logbook_bucket,
+    DEFAULT_WEEK_START, LogbookBucket, LogbookRanges, completion_day, logbook_bucket,
 };
 use crate::core::subtasks::{is_subtask, subtasks_of};
 use crate::models::{Project, Task};
+
+/// A logged subtask completed by its parent's "complete all" cascade: its
+/// `completed_at` is the logged parent's, byte for byte (`cli-subtasks`
+/// *Logbook Rows And Parent Manifest*). It has no row of its own, only a
+/// manifest entry, so neither the list nor the sidebar counts it.
+pub(in crate::app) fn is_cascaded_into_logged_parent(tasks: &[Task], task: &Task) -> bool {
+    task.parent_id.as_deref().is_some_and(|pid| {
+        tasks.iter().any(|parent| {
+            parent.id == pid
+                && parent.is_logged
+                && task.completed_at.is_some()
+                && parent.completed_at == task.completed_at
+        })
+    })
+}
 
 /// One Logbook row before layout: a logged task or a logged project.
 enum LogbookRow<'a> {
@@ -157,29 +172,15 @@ impl App {
         LogbookRanges::new(today, DEFAULT_WEEK_START)
     }
 
-    /// A logged subtask completed by its parent's "complete all" cascade —
-    /// its `completed_at` is the logged parent's, byte for byte (`cli-subtasks`
-    /// *Logbook Rows And Parent Manifest*). It has no row of its own, only a
-    /// manifest entry.
-    fn is_cascaded_into_logged_parent(&self, task: &Task) -> bool {
-        task.parent_id.as_deref().is_some_and(|pid| {
-            self.data.tasks.iter().any(|parent| {
-                parent.id == pid
-                    && parent.is_logged
-                    && task.completed_at.is_some()
-                    && parent.completed_at == task.completed_at
-            })
-        })
-    }
-
     /// The read-only manifest under an open logged parent: each completed
     /// subtask with its own completion date, marked when that date falls
     /// outside the active filter. Hint rows, so nothing can be done to them.
-    fn logbook_manifest(
+    fn logbook_manifest<Tz: TimeZone>(
         &self,
         parent: &Task,
         filter: &LogbookDateFilter,
         ranges: &LogbookRanges,
+        tz: &Tz,
     ) -> Vec<DisplayItem> {
         let today = ranges.starts.today;
         subtasks_of(&self.data.tasks, &parent.id)
@@ -189,7 +190,7 @@ impl App {
                 let date = t
                     .completed_at
                     .as_deref()
-                    .and_then(Self::parse_completed_date);
+                    .and_then(|s| completion_day(s, tz));
                 let when = date.map_or_else(String::new, |d| {
                     format!(" · {}", crate::core::date_condense::condensed_day(d, today))
                 });
@@ -254,22 +255,24 @@ impl App {
     }
 
     pub(super) fn grouped_tasks_for_logbook(&self, filter: &LogbookDateFilter) -> Vec<DisplayItem> {
-        self.grouped_tasks_for_logbook_at(filter, chrono::Local::now().date_naive())
+        self.grouped_tasks_for_logbook_at(filter, &chrono::Local::now())
     }
 
-    /// The Logbook list seen from `today`: rows in the active date filter,
-    /// under exclusive headings (Today, Yesterday, This Week, Earlier in
-    /// <month>, Last Month, Older), newest first within each.
-    pub(in crate::app) fn grouped_tasks_for_logbook_at(
+    /// The Logbook list seen at `now`, in `now`'s zone: rows in the active
+    /// date filter, under exclusive headings (Today, Yesterday, This Week,
+    /// Earlier in <month>, Last Month, Older), newest first within each.
+    pub(in crate::app) fn grouped_tasks_for_logbook_at<Tz: TimeZone>(
         &self,
         filter: &LogbookDateFilter,
-        today: chrono::NaiveDate,
+        now: &DateTime<Tz>,
     ) -> Vec<DisplayItem> {
         use chrono::NaiveDate;
 
+        let today = now.date_naive();
+        let tz = now.timezone();
         let ranges = Self::logbook_ranges(today);
         let in_range = |completed_at: Option<&String>| -> Option<NaiveDate> {
-            let date = completed_at.and_then(|s| Self::parse_completed_date(s))?;
+            let date = completed_at.and_then(|s| completion_day(s, &tz))?;
             ranges.matches(filter, date).then_some(date)
         };
         // Tasks and logged projects share one date-ordered row list, newest
@@ -282,7 +285,7 @@ impl App {
             .filter(|t| {
                 t.is_logged
                     && self.matches_filter_input(t)
-                    && !self.is_cascaded_into_logged_parent(t)
+                    && !is_cascaded_into_logged_parent(&self.data.tasks, t)
             })
             .filter_map(|t| {
                 let date = in_range(t.completed_at.as_ref())?;
@@ -333,25 +336,26 @@ impl App {
             }
             items.push(DisplayItem::DateHeader(bucket.heading(today)));
             for row in members {
-                self.push_logbook_row(&mut items, row, filter, &ranges);
+                self.push_logbook_row(&mut items, row, filter, &ranges, &tz);
             }
         }
 
         items
     }
 
-    fn push_logbook_row(
+    fn push_logbook_row<Tz: TimeZone>(
         &self,
         items: &mut Vec<DisplayItem>,
         row: LogbookRow<'_>,
         filter: &LogbookDateFilter,
         ranges: &LogbookRanges,
+        tz: &Tz,
     ) {
         match row {
             LogbookRow::Task(task) => {
                 items.push(DisplayItem::Task(Box::new(task.clone())));
                 if self.task_list.open_logbook_manifests.contains(&task.id) {
-                    items.extend(self.logbook_manifest(task, filter, ranges));
+                    items.extend(self.logbook_manifest(task, filter, ranges, tz));
                 }
             }
             LogbookRow::Project(project) => {
@@ -390,16 +394,10 @@ impl App {
     /// Depth of completed-task history the backend sync keeps available.
     pub(crate) const LOGBOOK_SYNC_WINDOW_DAYS: i64 = 90;
 
+    /// A completion stamp's local calendar day (`core::calendar_periods::
+    /// completion_day` in the machine's zone).
     pub(in crate::app) fn parse_completed_date(value: &str) -> Option<chrono::NaiveDate> {
-        use chrono::{NaiveDate, NaiveDateTime};
-
-        NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f%z")
-            .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%z"))
-            .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.fZ"))
-            .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%SZ"))
-            .map(|dt| dt.date())
-            .ok()
-            .or_else(|| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        completion_day(value, &chrono::Local)
     }
 }
 
@@ -407,6 +405,11 @@ impl App {
 mod tests {
     use super::super::test_support::*;
     use crate::app::{App, DisplayItem, LogbookDateFilter};
+
+    /// Noon UTC on `day`: a pinned clock whose zone is the stamps' own.
+    fn noon(day: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+        day.and_hms_opt(12, 0, 0).unwrap().and_utc()
+    }
 
     // ── logbook sync-window notice ───────────────────────────────────────
 
@@ -444,9 +447,7 @@ mod tests {
 
     #[test]
     fn logbook_all_filter_shows_sync_window_hint() {
-        let completed = chrono::Local::now()
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
+        let completed = chrono::Utc::now().to_rfc3339();
         let app = app_with_tasks(vec![test_task(
             "done",
             serde_json::json!({"isLogged": true, "completedAt": completed}),
@@ -458,9 +459,7 @@ mod tests {
 
     #[test]
     fn logbook_this_week_has_no_sync_window_hint() {
-        let completed = chrono::Local::now()
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
+        let completed = chrono::Utc::now().to_rfc3339();
         let app = app_with_tasks(vec![test_task(
             "done",
             serde_json::json!({"isLogged": true, "completedAt": completed}),
@@ -512,7 +511,7 @@ mod tests {
         // Seen from Sat 21 March: the parent was yesterday, the early
         // subtask earlier in the month.
         let today = chrono::NaiveDate::from_ymd_opt(2026, 3, 21).unwrap();
-        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, today);
+        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, &noon(today));
         assert_eq!(
             headers_and_ids(&items),
             ["# Yesterday", "p", "# Earlier in March", "early"]
@@ -537,7 +536,7 @@ mod tests {
             done("thu", "2026-10-01T10:00:00+00:00"),
         ]);
         let friday = chrono::NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
-        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, friday);
+        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, &noon(friday));
         assert_eq!(
             headers_and_ids(&items),
             [
@@ -554,7 +553,7 @@ mod tests {
             ]
         );
         let tuesday = chrono::NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
-        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::ThisMonth, tuesday);
+        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::ThisMonth, &noon(tuesday));
         assert_eq!(
             headers_and_ids(&items),
             ["# Earlier in October", "today", "thu"]
@@ -576,7 +575,7 @@ mod tests {
             ),
         ]);
         let friday = chrono::NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
-        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, friday);
+        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, &noon(friday));
         assert_eq!(headers_and_ids(&items), ["# This Week", "ahead", "mon"]);
     }
 
@@ -597,34 +596,78 @@ mod tests {
             done("first", "2026-10-01T00:00:00+00:00"),
             done("dec", "2025-12-31T23:59:59+00:00"),
             done("old", "2024-06-01T10:00:00+00:00"),
+            // "Complete all" on parent `p`: its two subtasks carry the
+            // parent's exact stamp and have no rows (nor counts) of their own.
+            done("p", "2026-09-28T12:00:00+00:00"),
+            test_task(
+                "p-a",
+                serde_json::json!({"parentId": "p", "isCompleted": true, "isLogged": true,
+                    "completedAt": "2026-09-28T12:00:00+00:00"}),
+            ),
+            test_task(
+                "p-b",
+                serde_json::json!({"parentId": "p", "isCompleted": true, "isLogged": true,
+                    "completedAt": "2026-09-28T12:00:00+00:00"}),
+            ),
         ]);
         let friday = chrono::NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
-        let sidebar = App::build_logbook_sidebar_at(&app.data.tasks, &app.data.projects, friday);
+        let sidebar =
+            App::build_logbook_sidebar_at(&app.data.tasks, &app.data.projects, &noon(friday));
         let mut counts = Vec::new();
         for item in sidebar {
             let SidebarItem::LogbookFilter(filter, _, badge) = item else {
                 continue;
             };
             let listed =
-                displayed_task_ids(&app.grouped_tasks_for_logbook_at(&filter, friday)).len();
+                displayed_task_ids(&app.grouped_tasks_for_logbook_at(&filter, &noon(friday))).len();
             assert_eq!(badge, listed, "{filter:?}");
             counts.push(badge);
         }
         // This Week, This Month, Last Month, Year So Far, Last Year, Older, All.
-        assert_eq!(counts, [2, 2, 2, 3, 1, 1, 5]);
+        assert_eq!(counts, [3, 3, 3, 4, 1, 1, 6]);
     }
 
-    /// `completedAt` names its day as written: the offset is dropped, not
-    /// converted to the local zone (unchanged behaviour, pinned).
+    /// `completedAt` is read as the local day of its instant, as on the web:
+    /// in Los Angeles a task done at 18:00 on 1 Oct, stored as 01:00Z on
+    /// 2 Oct, is listed under Today with that day, and counted under it.
     #[test]
-    fn logbook_completion_day_is_the_stamp_s_own_date() {
-        let day = |s: &str| App::parse_completed_date(s);
-        let d = |m, n| chrono::NaiveDate::from_ymd_opt(2026, m, n);
-        assert_eq!(day("2026-09-30T23:30:00+00:00"), d(9, 30));
-        assert_eq!(day("2026-10-01T00:30:00+02:00"), d(10, 1));
-        assert_eq!(day("2026-09-30T23:30:00.123Z"), d(9, 30));
-        assert_eq!(day("2026-09-30"), d(9, 30));
-        assert_eq!(day("not a date"), None);
+    fn logbook_completion_day_is_the_local_day_of_the_stamp() {
+        use chrono::TimeZone;
+        let la = chrono::FixedOffset::west_opt(7 * 3600).unwrap();
+        let now = la.with_ymd_and_hms(2026, 10, 1, 20, 0, 0).unwrap();
+        let app = app_with_tasks(vec![test_task(
+            "evening",
+            serde_json::json!({"isCompleted": true, "isLogged": true, "completedAt": "2026-10-02T01:00:00Z"}),
+        )]);
+        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, &now);
+        assert_eq!(headers_and_ids(&items), ["# Today", "evening"]);
+        // Counts use the local day too: 18:00 on Sun 27 Sep in LA is stored as
+        // 01:00Z on Mon 28 Sep, so seen from Fri 2 Oct it is before the week.
+        let sunday = app_with_tasks(vec![test_task(
+            "sunday",
+            serde_json::json!({"isCompleted": true, "isLogged": true, "completedAt": "2026-09-28T01:00:00Z"}),
+        )]);
+        let friday = la.with_ymd_and_hms(2026, 10, 2, 12, 0, 0).unwrap();
+        let sidebar =
+            App::build_logbook_sidebar_at(&sunday.data.tasks, &sunday.data.projects, &friday);
+        let badge = |f: LogbookDateFilter| {
+            sidebar.iter().find_map(|i| match i {
+                crate::app::SidebarItem::LogbookFilter(g, _, n) if *g == f => Some(*n),
+                _ => None,
+            })
+        };
+        assert_eq!(badge(LogbookDateFilter::ThisWeek), Some(0));
+        assert_eq!(badge(LogbookDateFilter::LastMonth), Some(1));
+        let items = sunday.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, &friday);
+        assert_eq!(headers_and_ids(&items), ["# Last Month", "sunday"]);
+        // Seen from 2 Oct in UTC the same stamp is today there too.
+        let utc = noon(chrono::NaiveDate::from_ymd_opt(2026, 10, 2).unwrap());
+        let items = app.grouped_tasks_for_logbook_at(&LogbookDateFilter::All, &utc);
+        assert_eq!(headers_and_ids(&items), ["# Today", "evening"]);
+        // A bare date is that day; nonsense is no day.
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 9, 30);
+        assert_eq!(App::parse_completed_date("2026-09-30"), d);
+        assert_eq!(App::parse_completed_date("not a date"), None);
     }
 
     /// Spec "Manifest is read-only": Enter opens a list of hint rows under
@@ -658,6 +701,7 @@ mod tests {
             app.data.tasks.iter().find(|t| t.id == "p").unwrap(),
             &LogbookDateFilter::ThisWeek,
             &App::logbook_ranges(today),
+            &chrono::Utc,
         );
         let texts: Vec<String> = manifest
             .iter()

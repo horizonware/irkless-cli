@@ -92,37 +92,35 @@ impl App {
         projects: &[Project],
         _active_filter: &LogbookDateFilter,
     ) -> Vec<SidebarItem> {
-        Self::build_logbook_sidebar_at(tasks, projects, chrono::Local::now().date_naive())
+        Self::build_logbook_sidebar_at(tasks, projects, &chrono::Local::now())
     }
 
-    /// The Logbook filters with their counts seen from `today`, by the same
-    /// rule as the list they narrow (`App::logbook_ranges`).
-    pub(in crate::app) fn build_logbook_sidebar_at(
+    /// The Logbook filters with their counts seen at `now`, in `now`'s zone,
+    /// by the same rule as the list they narrow (`App::logbook_ranges`):
+    /// cascaded subtasks, which have no rows, are not counted either.
+    pub(in crate::app) fn build_logbook_sidebar_at<Tz: chrono::TimeZone>(
         tasks: &[Task],
         projects: &[Project],
-        today: chrono::NaiveDate,
+        now: &chrono::DateTime<Tz>,
     ) -> Vec<SidebarItem> {
-        let ranges = Self::logbook_ranges(today);
+        use crate::app::task_logic::is_cascaded_into_logged_parent;
+        use crate::core::calendar_periods::completion_day;
+
+        let tz = now.timezone();
+        let ranges = Self::logbook_ranges(now.date_naive());
+        let day = |stamp: Option<&str>| stamp.and_then(|s| completion_day(s, &tz));
 
         // Count logged tasks and logged projects per filter — one badge, as the
         // Trash bands fold both.
         let logged: Vec<chrono::NaiveDate> = tasks
             .iter()
-            .filter(|t| t.is_logged)
-            .filter_map(|t| {
-                t.completed_at
-                    .as_deref()
-                    .and_then(Self::parse_completed_date)
-            })
+            .filter(|t| t.is_logged && !is_cascaded_into_logged_parent(tasks, t))
+            .filter_map(|t| day(t.completed_at.as_deref()))
             .chain(
                 projects
                     .iter()
                     .filter(|p| crate::core::project_state::is_in_logbook(p))
-                    .filter_map(|p| {
-                        p.completed_at
-                            .as_deref()
-                            .and_then(Self::parse_completed_date)
-                    }),
+                    .filter_map(|p| day(p.completed_at.as_deref())),
             )
             .collect();
 

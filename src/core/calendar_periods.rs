@@ -19,7 +19,7 @@
 //!
 //! Pure: callers pass `today` in the zone whose calendar applies.
 
-use chrono::{Days, NaiveDate, Weekday};
+use chrono::{DateTime, Days, NaiveDate, TimeZone, Weekday};
 
 use super::month::{month_start, next_month_start, prev_month_start, year_start};
 use super::view_prefs::LogbookDateFilter;
@@ -39,6 +39,18 @@ impl Period {
     pub(crate) fn contains(self, day: NaiveDate) -> bool {
         day >= self.start && day < self.end
     }
+}
+
+/// The calendar day in `tz` on which a completion stamp falls: the instant's
+/// local day, as on the web (an 18:00 completion in Los Angeles, stored as
+/// 01:00Z the next day, is still that day). A bare `YYYY-MM-DD` is that day.
+pub(crate) fn completion_day<Tz: TimeZone>(value: &str, tz: &Tz) -> Option<NaiveDate> {
+    let value = value.trim();
+    DateTime::parse_from_rfc3339(value)
+        .or_else(|_| DateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f%z"))
+        .map(|at| at.with_timezone(tz).date_naive())
+        .ok()
+        .or_else(|| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
 }
 
 /// The first day of the week holding `day`.
@@ -228,6 +240,40 @@ mod tests {
             .into_iter()
             .filter(|f| ranges.matches(f, day))
             .collect()
+    }
+
+    // ── completion day ───────────────────────────────────────────────────
+
+    #[test]
+    fn completion_day_is_the_local_day_of_the_instant() {
+        use chrono::FixedOffset;
+        let la = FixedOffset::west_opt(7 * 3600).unwrap();
+        let berlin = FixedOffset::east_opt(2 * 3600).unwrap();
+        // 18:00 on 1 Oct in Los Angeles is stored as 01:00Z on 2 Oct.
+        assert_eq!(
+            completion_day("2026-10-02T01:00:00Z", &la),
+            Some(d(2026, 10, 1))
+        );
+        assert_eq!(
+            completion_day("2026-10-02T01:00:00Z", &chrono::Utc),
+            Some(d(2026, 10, 2))
+        );
+        // 00:30 on 1 Oct in Berlin is 22:30Z on 30 Sep.
+        assert_eq!(
+            completion_day("2026-09-30T22:30:00+00:00", &berlin),
+            Some(d(2026, 10, 1))
+        );
+        assert_eq!(
+            completion_day("2026-09-30T22:30:00.123Z", &berlin),
+            Some(d(2026, 10, 1))
+        );
+        assert_eq!(
+            completion_day("2026-09-30T22:30:00+0000", &berlin),
+            Some(d(2026, 10, 1))
+        );
+        // A bare date is that day, in any zone.
+        assert_eq!(completion_day("2026-09-30", &la), Some(d(2026, 9, 30)));
+        assert_eq!(completion_day("not a date", &la), None);
     }
 
     // ── cumulative starts (web calendarPeriods.test.ts) ──────────────────
