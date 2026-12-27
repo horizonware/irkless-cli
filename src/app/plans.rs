@@ -5,7 +5,7 @@
 //! Keys live in `input/plans.rs`, rendering in `rendering/modals/plans.rs`.
 
 use super::task_logic::plan_view::plan_label;
-use super::{App, DisplayItem, InputMode, PendingMutation, PlanWrite, SidebarItem};
+use super::{App, DisplayItem, InputMode, PendingMutation, PlanWrite, SidebarItem, SlotSelect};
 use crate::core::commands::ChangeSet;
 use crate::core::plans::{self, PlanRowSource};
 use crate::models::Plan;
@@ -109,32 +109,41 @@ impl App {
     pub(crate) fn choose_plan_entry(&mut self, entry: &PickerEntry) {
         self.modals.plan_picker = None;
         self.input_mode = InputMode::Normal;
+        if *entry == PickerEntry::Create {
+            self.modals.plan_create = Some(PlanCreateState::default());
+            self.input_mode = InputMode::PlanCreate;
+            return;
+        }
+        self.select_slot(entry, true);
+    }
+
+    /// Put `entry` (Today or a plan) in the Today slot: one slot write, with
+    /// an undo entry only when `record_undo`. The current entry writes nothing.
+    fn select_slot(&mut self, entry: &PickerEntry, record_undo: bool) {
         let (target, label) = match entry {
-            PickerEntry::Create => {
-                self.modals.plan_create = Some(PlanCreateState::default());
-                self.input_mode = InputMode::PlanCreate;
-                return;
-            }
+            PickerEntry::Create => return,
             PickerEntry::Today => (None, "Today".to_string()),
             PickerEntry::Plan(id) => match self.data.plans.iter().find(|p| p.id == *id) {
-                Some(p) => (Some(id.as_str()), p.name.clone()),
+                Some(p) => (Some(id.clone()), p.name.clone()),
                 None => return,
             },
         };
-        let changes = plans::select(&self.data.plans, target);
+        let changes = plans::select(&self.data.plans, target.as_deref());
         if changes.is_empty() {
             return;
         }
-        self.write_plans(
-            "Choose Today slot",
+        self.enqueue_mutation(PendingMutation::WritePlans(PlanWrite {
+            label: "Choose Today slot".to_string(),
             changes,
-            format!("{label} fills the Today slot"),
-        );
+            feedback: Some(format!("{label} fills the Today slot")),
+            record_undo,
+            select: Some(SlotSelect { plan_id: target }),
+        }));
     }
 
     /// `g p` (`plans-slot-toggle`; web: double-click the Today row): a plan
     /// in the slot → Today; Today → the last plan the slot held on this
-    /// device. The same slot write as the picker, then the slot row. A swap
+    /// device. The picker's slot write minus the undo entry, then the slot row. A swap
     /// that can't happen writes nothing and says why; a remembered plan that
     /// no longer resolves is dropped.
     pub(crate) fn toggle_today_slot(&mut self) {
@@ -159,7 +168,9 @@ impl App {
                 }
             }
         };
-        self.choose_plan_entry(&target);
+        // No undo entry (web records none): replaying a swap's older plan
+        // snapshot would drop members added since.
+        self.select_slot(&target, false);
         self.goto_gtd_view(&SidebarItem::Today);
     }
 
@@ -307,6 +318,8 @@ impl App {
             label: label.to_string(),
             changes,
             feedback: Some(feedback),
+            record_undo: true,
+            select: None,
         }));
     }
 

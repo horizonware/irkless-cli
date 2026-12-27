@@ -70,7 +70,7 @@ pub(crate) use nav::trash_nav::ViewBeforeTrash;
 pub(crate) use repeat::{RecurrenceWrite, RepeatUi};
 pub(crate) use state::data::WorkspaceCache;
 pub(crate) use state::pending::{
-    PendingCreateEntity, PendingMutation, PendingMutations, PlanWrite,
+    PendingCreateEntity, PendingMutation, PendingMutations, PlanWrite, SlotSelect,
 };
 pub(crate) use state::ui_state::{
     CapturePicker, CaptureState, ConvertPick, FilterUi, InfoPaneUi, Modals, MoveModalUi, PaneRects,
