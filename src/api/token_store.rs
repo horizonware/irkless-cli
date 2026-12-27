@@ -91,7 +91,7 @@ impl TokenStore {
 
     /// Store a new sign-in over whatever is there.
     pub(crate) fn save_auth_session(&self, env: &Environment, session: &AuthSession) -> Result<()> {
-        let Some(token_dir) = self.resolved_token_dir()? else {
+        let Some(token_dir) = self.private_token_dir()? else {
             return Ok(());
         };
         let _lock = lock_auth(&token_dir, env)?;
@@ -99,7 +99,7 @@ impl TokenStore {
     }
 
     pub(crate) fn load_auth_session(&self, env: &Environment) -> Result<Option<AuthSession>> {
-        let Some(token_dir) = self.resolved_token_dir()? else {
+        let Some(token_dir) = self.token_dir()? else {
             return Ok(None);
         };
         load_auth_session_at(&token_dir, env)
@@ -107,7 +107,7 @@ impl TokenStore {
 
     /// How the stored session relates to `ours`.
     pub(crate) fn compare(&self, env: &Environment, ours: &AuthSession) -> Result<Stored> {
-        let Some(token_dir) = self.resolved_token_dir()? else {
+        let Some(token_dir) = self.token_dir()? else {
             return Ok(Stored::Same);
         };
         compare_at(&token_dir, env, ours)
@@ -122,7 +122,7 @@ impl TokenStore {
         ours: &AuthSession,
         next: &AuthSession,
     ) -> Result<Stored> {
-        let Some(token_dir) = self.resolved_token_dir()? else {
+        let Some(token_dir) = self.private_token_dir()? else {
             return Ok(Stored::Same);
         };
         let _lock = lock_auth(&token_dir, env)?;
@@ -139,7 +139,7 @@ impl TokenStore {
         env: &Environment,
         ours: &AuthSession,
     ) -> Result<Stored> {
-        let Some(token_dir) = self.resolved_token_dir()? else {
+        let Some(token_dir) = self.private_token_dir()? else {
             return Ok(Stored::Same);
         };
         let _lock = lock_auth(&token_dir, env)?;
@@ -155,7 +155,7 @@ impl TokenStore {
     /// for the lock and then finds the file gone. Holding out for the lock is
     /// not worth leaving a credential behind, so this goes on without it.
     pub(crate) fn take(&self, env: &Environment) -> Result<Taken> {
-        let Some(token_dir) = self.resolved_token_dir()? else {
+        let Some(token_dir) = self.token_dir()? else {
             return Ok(Taken {
                 session: Ok(None),
                 removed: Ok(()),
@@ -171,16 +171,23 @@ impl TokenStore {
         })
     }
 
-    /// `None`: this store keeps nothing on disk.
-    fn resolved_token_dir(&self) -> Result<Option<PathBuf>> {
+    /// `None`: this store keeps nothing on disk. Reading and deleting use the
+    /// directory as it is: failing to make it private must not stop either.
+    fn token_dir(&self) -> Result<Option<PathBuf>> {
         Ok(match &self.place {
             Place::DefaultDir => Some(default_token_dir()?),
-            Place::Dir(dir) => {
-                ensure_secret_dir(dir)?;
-                Some(dir.clone())
-            }
+            Place::Dir(dir) => Some(dir.clone()),
             Place::Nowhere => None,
         })
+    }
+
+    /// The directory, private, for storing a session in.
+    fn private_token_dir(&self) -> Result<Option<PathBuf>> {
+        let dir = self.token_dir()?;
+        if let Some(dir) = &dir {
+            ensure_private_dir(dir)?;
+        }
+        Ok(dir)
     }
 }
 
@@ -250,7 +257,7 @@ pub(crate) fn load_auth_session_at(
     token_dir: &Path,
     env: &Environment,
 ) -> Result<Option<AuthSession>> {
-    let path = auth_path_in(token_dir, env)?;
+    let path = auth_session_path(token_dir, env);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -268,7 +275,7 @@ pub(crate) fn load_auth_session_at(
 /// and the rest of the profile directory untouched. A missing file is success:
 /// the caller asked for the session to be gone, and it is.
 pub(crate) fn delete_auth_session_at(token_dir: &Path, env: &Environment) -> Result<()> {
-    let path = auth_path_in(token_dir, env)?;
+    let path = auth_session_path(token_dir, env);
     remove_leftover_temps(&path);
     match fs::remove_file(&path) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
@@ -283,33 +290,20 @@ pub(crate) fn save_auth_session_at(
     env: &Environment,
     session: &AuthSession,
 ) -> Result<()> {
-    let path = auth_path_in(token_dir, env)?;
-    write_secret(&path, serde_json::to_string_pretty(session)?)
+    ensure_private_dir(token_dir)?;
+    let path = auth_session_path(token_dir, env);
+    replace_private_file(&path, serde_json::to_string_pretty(session)?)
 }
 
 fn default_token_dir() -> Result<PathBuf> {
     let mut path = dirs::home_dir().context("Could not find home directory")?;
     path.push(".irkless");
-    ensure_secret_dir(&path)?;
     Ok(path)
 }
 
 /// Where the profile's auth session for `env` is (or would be) stored.
-pub(crate) fn auth_session_path(dir: &Path, env: &Environment) -> Result<PathBuf> {
-    auth_path_in(dir, env)
-}
-
-fn auth_path_in(dir: &Path, env: &Environment) -> Result<PathBuf> {
-    ensure_secret_dir(dir)?;
-    Ok(dir.join(format!("auth.{}.json", env.label())))
-}
-
-fn ensure_secret_dir(path: &Path) -> Result<()> {
-    ensure_private_dir(path)
-}
-
-fn write_secret(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-    replace_private_file(path, contents)
+pub(crate) fn auth_session_path(dir: &Path, env: &Environment) -> PathBuf {
+    dir.join(format!("auth.{}.json", env.label()))
 }
 
 #[cfg(test)]

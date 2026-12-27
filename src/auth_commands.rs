@@ -108,10 +108,8 @@ pub(crate) async fn handle_status(profile: &ResolvedProfile) -> Result<()> {
         .with_token_dir(profile.root_dir.clone());
     match crate::api::token_store::load_client_auth(&client, env) {
         Ok(true) => {
-            match crate::api::token_store::auth_session_path(&profile.root_dir, env) {
-                Ok(path) => println!("Auth:        {}", path.display()),
-                Err(e) => println!("Auth:        cached (path unavailable: {e})"),
-            }
+            let path = crate::api::token_store::auth_session_path(&profile.root_dir, env);
+            println!("Auth:        {}", path.display());
             // Verify token by making a request
             match client.get_current_user().await {
                 Ok(user) => {

@@ -387,6 +387,42 @@ mod tests {
         assert!(!f.auth_file().exists());
     }
 
+    /// macOS: an immutable directory refuses the chmod and the delete.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn the_server_is_asked_even_when_the_folder_cannot_be_changed() {
+        let chflags = |flag: &str, path: &Path| {
+            let done = std::process::Command::new("chflags")
+                .arg(flag)
+                .arg(path)
+                .status();
+            assert!(done.unwrap().success());
+        };
+        let (base, server) = serve_seq(vec![DONE]).await;
+        let f = Fixture::signed_in(3600);
+        let folder = f.dir.path().join("profile");
+        // Not private yet, so a chmod would be attempted.
+        let open = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&folder, open).unwrap();
+        chflags("uchg", &folder);
+        let result = SignOut {
+            base_url: base,
+            env: Environment::Qa,
+            profile: "Default",
+            data_dir: f.dir.path(),
+            store: &f.store,
+            everywhere: false,
+            wait: Duration::from_secs(5),
+        }
+        .run(&mut Vec::new(), &mut Vec::new())
+        .await;
+        chflags("nouchg", &folder);
+
+        assert_eq!(server.await.unwrap().len(), 1, "the server is asked");
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("Failed to remove"), "still reported: {err}");
+    }
+
     #[tokio::test]
     async fn an_accepted_sign_out_does_not_claim_a_revocation() {
         let (base, _server) = serve_seq(vec![DONE]).await;

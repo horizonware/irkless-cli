@@ -10,7 +10,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::environment::Environment;
-use crate::fs_security::{ensure_private_dir, replace_private_file, set_private_file_permissions};
+use crate::fs_security::{
+    ensure_private_dir, open_private_dir, replace_private_file, set_private_file_permissions,
+};
 
 const PROFILE_FILE: &str = "profile.json";
 pub(crate) const DEFAULT_PROFILE_SLUG: &str = "default";
@@ -80,7 +82,7 @@ pub(crate) fn irkless_dir() -> Result<PathBuf> {
 
 pub(crate) fn profiles_dir() -> Result<PathBuf> {
     let path = irkless_dir()?.join("profiles");
-    ensure_private_dir(&path)?;
+    open_private_dir(&path)?;
     Ok(path)
 }
 
@@ -106,7 +108,7 @@ pub(crate) fn resolve_profile(slug: &str, cli_env: Option<Environment>) -> Resul
         config.environment.unwrap_or(Environment::Prod),
     )?;
     let data_dir = profile_data_dir(&profile_root, environment);
-    ensure_private_dir(&data_dir)
+    open_private_dir(&data_dir)
         .with_context(|| format!("Failed to create profile data dir: {}", data_dir.display()))?;
 
     Ok(ResolvedProfile {

@@ -11,9 +11,26 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        // Only when needed: a directory that is private already may be one
+        // whose mode can't be changed.
+        if fs::metadata(path)?.permissions().mode() & 0o777 != 0o700 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
     }
     Ok(())
+}
+
+/// [`ensure_private_dir`] for opening a profile: a directory that exists but
+/// can't be made private is used as it is, or signing out of it would be
+/// impossible. Storing a sign-in still insists.
+pub(crate) fn open_private_dir(path: &Path) -> Result<()> {
+    match ensure_private_dir(path) {
+        Err(e) if path.is_dir() => {
+            log::warn!("Could not make {} private: {e:#}", path.display());
+            Ok(())
+        }
+        done => done,
+    }
 }
 
 pub(crate) fn write_private_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
@@ -114,6 +131,33 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// macOS: an immutable directory refuses the chmod.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_that_cannot_be_made_private_can_still_be_opened() {
+        let chflags = |flag: &str, path: &Path| {
+            let done = std::process::Command::new("chflags")
+                .arg(flag)
+                .arg(path)
+                .status();
+            assert!(done.unwrap().success());
+        };
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = dir.path().join("profile");
+        fs::create_dir(&folder).unwrap();
+        let open = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&folder, open).unwrap();
+        chflags("uchg", &folder);
+        let (strict, lenient) = (ensure_private_dir(&folder), open_private_dir(&folder));
+        chflags("nouchg", &folder);
+        assert!(strict.is_err());
+        lenient.unwrap();
+        // A path that can't be a directory at all is still an error.
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(open_private_dir(&file).is_err());
     }
 
     #[test]
