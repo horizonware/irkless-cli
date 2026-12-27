@@ -21,7 +21,8 @@ use std::sync::{Arc, Once, OnceLock};
 use std::thread::ThreadId;
 use tokio::sync::{Mutex, mpsc};
 
-use super::mutations::{MutationHandler, process_next_mutation};
+use super::mutations::{MutationHandler, process_next_mutation_in, take_exit_note};
+use super::transfer_ui::{TransferUi, draw};
 use crate::app::{App, SyncStatus};
 use crate::core::keymap::Mod as KeyMod;
 use crate::store::Store;
@@ -65,13 +66,7 @@ pub(crate) async fn run_event_loop(
             terminal.clear()?;
             app.loop_flags.needs_clear = false;
         }
-        terminal.draw(|f| {
-            if no_color {
-                crate::theme::no_color::draw_without_colour(app, f);
-            } else {
-                app.ui(f);
-            }
-        })?;
+        draw(terminal, app, no_color)?;
 
         // --- Check for sync events (non-blocking) ---
         if let Some(ref mut rx) = sync_event_rx {
@@ -144,7 +139,8 @@ pub(crate) async fn run_event_loop(
 
         prepare_quit(app);
         if app.loop_flags.dispatcher_wakeup || app.has_pending_mutations() {
-            let _ = process_next_mutation(app, handler).await;
+            let mut ui = TransferUi { terminal, no_color };
+            let _ = process_next_mutation_in(app, handler, &mut ui).await;
             // Catch tasks that just left the Inbox — handlers may edit
             // `app.data.tasks` in place rather than swapping the whole snapshot.
             app.observe_inbox_departures();
@@ -426,6 +422,9 @@ fn keep_first(first: &mut Option<io::Error>, result: io::Result<()>) {
 /// loop's error first (it is the cause; a restore failure is secondary).
 pub(crate) fn finish_tui(loop_result: Result<()>) -> Result<()> {
     let restored = restore_terminal();
+    if let Some(note) = take_exit_note() {
+        eprintln!("{note}");
+    }
     loop_result.and(restored)
 }
 
