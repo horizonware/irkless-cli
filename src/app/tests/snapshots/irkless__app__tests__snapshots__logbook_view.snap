@@ -4,8 +4,8 @@ expression: "text(&render(&mut app, WIDE))"
 ---
 ┌Logbook───────────┐┌ Tasks ── Logbook — All Logged ──────────󰄴 All Tasks ┐┌Info───────────────────┐
 │󰹾 This Week     0 ││  Showing the last 90 days — older history isn't sync││                       │
-│󰹳 This Month    0 ││󰃭 Sunday, Mar 4 2001 ──────────────────────────────  ││                       │
-│󰹳 Last Month    0 ││  󰄴 File 2000 taxes                                  ││                       │
+│󰹳 This Month    0 ││󰃭 Older ───────────────────────────────────────────  ││                       │
+│󰹳 Last Month    0 ││  󰄴 File 2000 taxes                              2001││                       │
 │󰕋 Year So Far   0 ││                                                     ││                       │
 │󰕋 Last Year     0 ││                                                     ││                       │
 │󰆼 Older         1 ││                                                     ││                       │
