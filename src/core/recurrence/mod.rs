@@ -28,6 +28,7 @@
 //!   wins ([`parse_rule`]).
 
 mod body;
+pub(crate) mod engine;
 pub(crate) mod nl;
 mod rrule;
 mod summary;
