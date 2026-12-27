@@ -197,7 +197,7 @@ mod tests {
             handler: StoreHandler {
                 store: Arc::new(tokio::sync::Mutex::new(store)),
                 sync_cmd_tx,
-                client: Some(client),
+                client: Some(Arc::new(client)),
             },
             dir,
             tokens,

@@ -129,6 +129,8 @@ impl App {
                 push_words: None,
                 logged_words: None,
                 session_loss: None,
+                store_guard: None,
+                last_owner_look: None,
                 trash_retention_days,
                 rank_gate: crate::core::rank::epoch::RankGate::new(),
                 account: crate::core::account::AccountStanding::Full,
@@ -231,7 +233,9 @@ impl App {
 
     /// Persist workspace state (collapsed areas, filters, view) to disk.
     pub(crate) fn save_workspace(&self) {
-        if let Some(ref dir) = self.data_dir {
+        if let Some(ref dir) = self.data_dir
+            && self.sync.store_is_ours()
+        {
             let state = config::WorkspaceState {
                 collapsed_areas: self.sidebar.collapsed_areas.iter().cloned().collect(),
                 task_filter: self.filters.status.clone(),
@@ -260,7 +264,9 @@ impl App {
 
     /// Persist the active theme without rewriting unrelated config fields.
     pub(crate) fn save_config(&self) {
-        if let Some(ref dir) = self.data_dir {
+        if let Some(ref dir) = self.data_dir
+            && self.sync.store_is_ours()
+        {
             let mut cfg = config::load_config(dir);
             cfg.theme_id = self.current_theme.id.to_string();
             config::save_config(dir, &cfg);

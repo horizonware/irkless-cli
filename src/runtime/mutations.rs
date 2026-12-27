@@ -7,6 +7,7 @@ mod foreground;
 mod handler;
 mod mock_handler;
 mod recurrence;
+mod refusals;
 mod store_handler;
 
 pub(crate) use commit::Commit;

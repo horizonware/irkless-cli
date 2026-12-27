@@ -1,6 +1,7 @@
 //! Pending mutation dispatcher.
 
 use super::foreground::{Foreground, Transfer, wait_or_cancel};
+use super::refusals;
 use super::{HistoryRequest, MutationHandler, QuickAddRequest, task_from_form};
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::MutationOutcome;
@@ -23,7 +24,7 @@ pub(crate) async fn process_next_mutation_in(
         return false;
     };
 
-    if refused_while_lapsed(app, &mutation) {
+    if refusals::refused(app, &mutation) {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
         return true;
     }
@@ -395,23 +396,6 @@ async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: Re
             );
         }
     }
-}
-
-/// A lapsed account refuses local edits (`billing-entitlement-guide`,
-/// "Client notes"): nothing is written, the cache is kept, and the status
-/// line says why. An automatic sweep the user never asked for is dropped
-/// without the notice. Reads still run. Returns whether `mutation` was refused.
-fn refused_while_lapsed(app: &mut App, mutation: &PendingMutation) -> bool {
-    if mutation.is_read() {
-        return false;
-    }
-    let Some(notice) = app.sync.account.notice() else {
-        return false;
-    };
-    if !matches!(mutation, PendingMutation::AutoLogbook(_)) {
-        app.apply_outcome(MutationOutcome::notice(notice));
-    }
-    true
 }
 
 /// The auto sweep (`cli-auto-logbook`).

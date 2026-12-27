@@ -36,7 +36,7 @@ async fn a_downloaded_text_file_opens_in_the_viewer() {
     response.extend_from_slice(body);
     let (url, server) = serve_raw(response).await;
     let (client, _tokens) = client_for(url);
-    h.client = Some(client);
+    h.client = Some(std::sync::Arc::new(client));
 
     app.enqueue_mutation(PendingMutation::OpenAttachment(
         AttachParent::Task("t1".to_string()),
@@ -71,7 +71,7 @@ async fn a_404_opens_nothing_and_writes_no_file() {
     );
     let (url, _server) = serve_once("404 Not Found", r#"{"detail":"gone"}"#).await;
     let (client, _tokens) = client_for(url);
-    h.client = Some(client);
+    h.client = Some(std::sync::Arc::new(client));
 
     app.enqueue_mutation(PendingMutation::OpenAttachment(
         AttachParent::Task("t1".to_string()),
