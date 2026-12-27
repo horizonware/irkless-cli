@@ -152,27 +152,33 @@ pub(crate) enum Invalid {
 impl Invalid {
     pub(crate) const fn message(self) -> &'static str {
         match self {
-            Self::Interval => "Repeat interval must be at least 1",
-            Self::IntervalDays => "Days after completion must be at least 1",
+            Self::Interval => "Repeat interval must be 1 to 999",
+            Self::IntervalDays => "Days after completion must be 1 to 999",
             Self::NoWeekdays => "Pick at least one weekday",
             Self::Weekday => "Weekday must be Sun to Sat",
             Self::DayOfMonth => "Day of month must be 1 to 31",
             Self::WeekOfMonth => "Week of month must be 1st to 4th, or last",
-            Self::Count => "Number of repeats must be at least 1",
+            Self::Count => "Number of repeats must be 1 to 999",
             Self::EndInPast => "End date can't be before today",
         }
     }
 }
 
+/// The server's cap on an interval, a day gap and a repeat count (the shared
+/// engine's `MAX_INTERVAL` / `MAX_COUNT`).
+pub(crate) const MAX_REPEAT_NUMBER: u32 = 999;
+
 /// Check a config before sending. `today` is the user's local date.
 pub(crate) fn validate(cfg: &RepeatConfig, today: NaiveDate) -> Result<(), Invalid> {
     match cfg.mode {
-        Mode::AfterCompletion { interval_days } if interval_days < 1 => {
+        Mode::AfterCompletion { interval_days }
+            if !(1..=MAX_REPEAT_NUMBER).contains(&interval_days) =>
+        {
             return Err(Invalid::IntervalDays);
         }
         Mode::AfterCompletion { .. } => {}
         Mode::Schedule => {
-            if cfg.interval < 1 {
+            if !(1..=MAX_REPEAT_NUMBER).contains(&cfg.interval) {
                 return Err(Invalid::Interval);
             }
             match cfg.frequency {
@@ -203,7 +209,7 @@ pub(crate) fn validate(cfg: &RepeatConfig, today: NaiveDate) -> Result<(), Inval
         }
     }
     match cfg.end {
-        End::AfterCount(0) => Err(Invalid::Count),
+        End::AfterCount(n) if !(1..=MAX_REPEAT_NUMBER).contains(&n) => Err(Invalid::Count),
         End::OnDate(d) if d < today => Err(Invalid::EndInPast),
         _ => Ok(()),
     }
@@ -391,6 +397,54 @@ mod tests {
         for (cfg, want) in cases {
             assert_eq!(validate(&cfg, today), Err(want), "{cfg:?}");
         }
+    }
+
+    #[test]
+    fn numbers_above_the_server_cap_of_999_are_refused() {
+        let today = d(2026, 10, 13);
+        let over = [
+            (
+                RepeatConfig {
+                    interval: 1000,
+                    ..weekly()
+                },
+                Invalid::Interval,
+            ),
+            (
+                RepeatConfig {
+                    mode: Mode::AfterCompletion {
+                        interval_days: 1000,
+                    },
+                    ..RepeatConfig::default()
+                },
+                Invalid::IntervalDays,
+            ),
+            (
+                RepeatConfig {
+                    end: End::AfterCount(1000),
+                    ..weekly()
+                },
+                Invalid::Count,
+            ),
+        ];
+        for (cfg, want) in over {
+            assert_eq!(validate(&cfg, today), Err(want), "{cfg:?}");
+        }
+        let at_cap = RepeatConfig {
+            interval: 999,
+            end: End::AfterCount(999),
+            ..weekly()
+        };
+        assert_eq!(validate(&at_cap, today), Ok(()));
+        let days_at_cap = RepeatConfig {
+            mode: Mode::AfterCompletion { interval_days: 999 },
+            ..RepeatConfig::default()
+        };
+        assert_eq!(validate(&days_at_cap, today), Ok(()));
+        assert_eq!(
+            Invalid::Interval.message(),
+            "Repeat interval must be 1 to 999"
+        );
     }
 
     #[test]

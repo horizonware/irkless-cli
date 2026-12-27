@@ -123,7 +123,7 @@ fn schedule_dates(cfg: &RepeatConfig, from: NaiveDate, n: usize) -> Vec<NaiveDat
         return Vec::new();
     }
     // COUNT counts from `from` like the preview's limit, so the limit carries
-    // it (and a COUNT above the engine's 999 still previews).
+    // it ([`super::validate`] keeps it within the engine's 999).
     let limit = match cfg.end {
         End::AfterCount(c) => n.min(c as usize),
         _ => n,
@@ -419,12 +419,15 @@ mod tests {
     }
 
     #[test]
-    fn a_count_above_the_engine_cap_still_previews() {
+    fn a_count_above_the_server_cap_is_refused_not_previewed() {
         let cfg = RepeatConfig {
             end: End::AfterCount(5000),
             ..RepeatConfig::default()
         };
-        assert_eq!(dates(&cfg, d(2026, 10, 13), 2).len(), 2);
+        assert_eq!(
+            super::super::validate(&cfg, d(2026, 10, 13)),
+            Err(super::super::Invalid::Count)
+        );
     }
 
     #[test]

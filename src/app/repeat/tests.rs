@@ -193,6 +193,27 @@ fn a_bad_number_or_end_date_is_an_error_not_a_send() {
     assert!(matches!(form.outcome(today()), Outcome::Invalid(_)));
 }
 
+#[test]
+fn every_and_count_take_at_most_three_digits() {
+    let mut form = blank();
+    type_text(&mut form, "daily");
+    form.field = crate::app::repeat::RepeatField::Every;
+    form.backspace(today());
+    for c in "1500".chars() {
+        form.type_char(c, today());
+    }
+    assert_eq!(form.every_buf, "150");
+    assert_eq!(form.cfg.interval, 150);
+    form.field = crate::app::repeat::RepeatField::Ends;
+    form.nudge(1, today()); // never -> after N times
+    form.backspace(today());
+    for c in "5000".chars() {
+        form.type_char(c, today());
+    }
+    assert_eq!(form.cfg.end, End::AfterCount(500));
+    assert!(matches!(form.outcome(today()), Outcome::Save(_)));
+}
+
 // -- key paths -----------------------------------------------------------
 
 fn key(code: KeyCode) -> KeyEvent {
