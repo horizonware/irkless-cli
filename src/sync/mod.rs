@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 mod account;
 pub(crate) mod payload;
 mod push;
+mod queue;
 mod recovery;
 mod validation;
 
@@ -174,6 +175,8 @@ pub(crate) struct SyncService {
     /// The TUI was last told of unsynced rows (or couldn't be told how a
     /// pass went), so the next pass reports even if it had nothing to do.
     push_trouble: AtomicBool,
+    /// Rows whose requests ended earlier passes: they go last, or wait.
+    late_rows: std::sync::Mutex<queue::LateRows>,
     /// How long one request of a push pass may take.
     request_timeout: std::time::Duration,
 }
@@ -197,6 +200,7 @@ impl SyncService {
             account_refusal: std::sync::Mutex::new(None),
             etag_matched: false,
             push_trouble: AtomicBool::new(false),
+            late_rows: std::sync::Mutex::default(),
             request_timeout: push::REQUEST_TIMEOUT,
         }
     }
@@ -316,9 +320,10 @@ impl SyncService {
     /// aside by the merge; synced rows it lacks are dropped) → remember the
     /// epoch and generation → release. A push that may still get through
     /// (offline, throttled, a held account) defers the resync to the next
-    /// poll with local data untouched. Rows the server refused, or that fail
-    /// validation, don't: they would hold every later pull back for good,
-    /// and the merge loses none of them. Returns whether the resync completed.
+    /// poll with local data untouched. Rows the server refused, that fail
+    /// validation, or whose pushes keep going unanswered, don't: they would
+    /// hold every later pull back for good, and the merge loses none of
+    /// them. Returns whether the resync completed.
     async fn resync_snapshot(
         &mut self,
         event_tx: &mpsc::Sender<SyncEvent>,
@@ -344,10 +349,10 @@ impl SyncService {
             );
             return Ok(false);
         }
-        if tally.refused + tally.invalid > 0 {
+        if tally.refused + tally.invalid + tally.waiting > 0 {
             info!(
-                "[sync] Resync goes ahead over {} refused and {} invalid pending change(s)",
-                tally.refused, tally.invalid
+                "[sync] Resync goes ahead over {} refused, {} invalid and {} waiting change(s)",
+                tally.refused, tally.invalid, tally.waiting
             );
         }
         let snapshot = self.remote.fetch_full_snapshot().await?;

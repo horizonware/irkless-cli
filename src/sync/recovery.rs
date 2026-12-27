@@ -13,7 +13,7 @@ impl SyncService {
     /// the server has tombstoned since. Only plan tombstones are applied here
     /// (the cursor does not move); the regular pull merges the rest. Errors
     /// are logged — offline, the push fails anyway. Returns whether no plan
-    /// must be pushed now: the server didn't answer at all, or the store
+    /// must be pushed now: the server didn't answer, or the store
     /// couldn't record what it said.
     pub(super) async fn drop_remotely_deleted_plans(
         &self,
@@ -36,7 +36,7 @@ impl SyncService {
             Ok(delta) => delta,
             Err(e) => {
                 debug!("[sync] Plan tombstone check failed: {e}");
-                return e.is::<super::push::Stalled>();
+                return super::queue::PassEnd::of(&e).is_some();
             }
         };
         let dead: Vec<Plan> = delta

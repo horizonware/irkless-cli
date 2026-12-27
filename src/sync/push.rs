@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use log::{debug, error, info, warn};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 
@@ -11,6 +12,7 @@ use super::payload::{
     UpsertPayload, area_to_api_json, collection_to_api_json, plan_to_api_json, project_to_api_json,
     tag_to_api_json, task_to_api_json,
 };
+use super::queue::{PassEnd, Stalled};
 use super::validation::{
     validate_area, validate_collection, validate_entity_id, validate_plan, validate_project,
     validate_tag, validate_task,
@@ -71,29 +73,20 @@ pub(super) struct PushTally {
     /// Of `rejected`, the tag writes (`cli-tag-management`): the caller
     /// re-pulls the server's tags and shows the refusal.
     pub(super) rejected_tags: usize,
-    /// A request of this pass got no answer: the rest was not sent.
-    pub(super) stalled: bool,
+    /// Rows whose requests keep going unanswered, and the rows that need them
+    /// on the server first: their turn comes in a later pass.
+    pub(super) waiting: usize,
+    /// A request met an outage (no answer, 429, 503): the rest was not sent.
+    pub(super) ended: bool,
 }
 
 /// How long one request of a push pass may take.
 pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// A request that got no answer in time.
-#[derive(Debug)]
-pub(super) struct Stalled;
-
-impl std::fmt::Display for Stalled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the server did not answer in time")
-    }
-}
-
-impl std::error::Error for Stalled {}
-
 impl PushTally {
     /// Rows this pass left unsynced, whatever the reason.
     const fn unsynced(&self) -> usize {
-        self.failed + self.refused + self.invalid
+        self.failed + self.refused + self.invalid + self.waiting
     }
 }
 
@@ -129,14 +122,18 @@ impl SyncService {
             };
         }
         let mut tally = PushTally::default();
+        // New rows that don't go in this pass; what names them waits too.
+        let mut held = HashSet::new();
+        let held = &mut held;
 
         // Push areas
-        self.push_typed_entities::<Area>(pass, &mut tally, area_to_api_json, validate_area)
+        self.push_typed_entities::<Area>(pass, held, &mut tally, area_to_api_json, validate_area)
             .await;
 
         // Push projects
         self.push_typed_entities::<Project>(
             pass,
+            held,
             &mut tally,
             project_to_api_json,
             validate_project,
@@ -144,16 +141,17 @@ impl SyncService {
         .await;
 
         // Push tags
-        self.push_typed_entities::<Tag>(pass, &mut tally, tag_to_api_json, validate_tag)
+        self.push_typed_entities::<Tag>(pass, held, &mut tally, tag_to_api_json, validate_tag)
             .await;
 
         // Push tasks
-        self.push_typed_entities::<Task>(pass, &mut tally, task_to_api_json, validate_task)
+        self.push_typed_entities::<Task>(pass, held, &mut tally, task_to_api_json, validate_task)
             .await;
 
         // Push collections
         self.push_typed_entities::<Collection>(
             pass,
+            held,
             &mut tally,
             collection_to_api_json,
             validate_collection,
@@ -164,9 +162,15 @@ impl SyncService {
         // a server tombstone, so plans deleted elsewhere since the last pull
         // are dropped first rather than pushed back to life.
         if self.plans_enabled {
-            tally.stalled |= self.drop_remotely_deleted_plans(event_tx).await;
-            self.push_typed_entities::<Plan>(pass, &mut tally, plan_to_api_json, validate_plan)
-                .await;
+            tally.ended |= self.drop_remotely_deleted_plans(event_tx).await;
+            self.push_typed_entities::<Plan>(
+                pass,
+                held,
+                &mut tally,
+                plan_to_api_json,
+                validate_plan,
+            )
+            .await;
         }
         tally
     }
@@ -195,8 +199,7 @@ impl SyncService {
     }
 
     /// Await one request of a push pass, but not for ever: undo, later edits
-    /// and quitting wait for the pass. After a stall the pass stops; the
-    /// rows it didn't reach stay dirty for the next one.
+    /// and quitting wait for the pass.
     pub(super) async fn bounded<R>(&self, request: impl Future<Output = Result<R>>) -> Result<R> {
         tokio::time::timeout(self.request_timeout, request)
             .await
@@ -208,6 +211,7 @@ impl SyncService {
     async fn push_typed_entities<T>(
         &self,
         pass: &PushPass,
+        held: &mut HashSet<String>,
         tally: &mut PushTally,
         to_api_json: fn(&T) -> UpsertPayload,
         validate: fn(&T) -> Result<()>,
@@ -234,15 +238,18 @@ impl SyncService {
                 }
             }
         };
-        for entry in &dirty {
-            // A 402 or a stall earlier in this pass: every write would meet
+        let queue = self.late_rows().queue(dirty, held, to_api_json);
+        tally.waiting += queue.waiting;
+        tally.failed += queue.failed;
+        for entry in &queue.send {
+            // A 402 or an outage earlier in this pass: every write would meet
             // it. Keep the rest dirty and stop calling the server.
-            if tally.stalled || self.push_refused_by_account() {
+            if tally.ended || self.push_refused_by_account() {
                 tally.failed += 1;
                 continue;
             }
             match &entry.sync.sync_state {
-                SyncState::Deleted => self.push_delete(tally, &entry.entity).await,
+                SyncState::Deleted => self.push_delete(tally, entry).await,
                 SyncState::New | SyncState::Updated if entry.sync.deleted_on_server => {
                     debug!(
                         "[sync] {} {} was deleted on the server; not sent",
@@ -266,7 +273,7 @@ impl SyncService {
                     {
                         continue;
                     }
-                    self.push_upsert(tally, &entry.entity, to_api_json(&entry.entity))
+                    self.push_upsert(tally, entry, to_api_json(&entry.entity))
                         .await;
                 }
                 SyncState::Synced => {}
@@ -274,7 +281,16 @@ impl SyncService {
         }
     }
 
-    async fn push_delete<T: StoredEntity>(&self, tally: &mut PushTally, entity: &T) {
+    fn late_rows(&self) -> std::sync::MutexGuard<'_, super::queue::LateRows> {
+        // Only the order of a pass depends on it: any state will do.
+        self.late_rows.lock().unwrap_or_else(|e| {
+            warn!("late rows lock poisoned: {e}");
+            e.into_inner()
+        })
+    }
+
+    async fn push_delete<T: StoredEntity>(&self, tally: &mut PushTally, row: &WithSync<T>) {
+        let entity = &row.entity;
         let (name, id) = (T::KIND.as_store_name(), entity.id());
         if let Err(e) = validate_entity_id(name, id) {
             warn!("Skipping invalid local delete for {name} {id}: {e}");
@@ -283,6 +299,7 @@ impl SyncService {
         }
         match self.bounded(self.remote.delete_entity(T::KIND, id)).await {
             Ok(()) => {
+                self.late_rows().clear(row);
                 if let Err(e) = self.store.lock().await.remove_entity::<T>(id) {
                     warn!("Remote delete succeeded but failed to remove local {name} {id}: {e}");
                     tally.failed += 1;
@@ -292,7 +309,7 @@ impl SyncService {
             }
             Err(e) => {
                 warn!("Failed to delete {name} {id}: {e}");
-                self.count_unsent(tally, &e);
+                self.count_unsent(tally, row, &e);
             }
         }
     }
@@ -319,16 +336,20 @@ impl SyncService {
     async fn push_upsert<T: StoredEntity>(
         &self,
         tally: &mut PushTally,
-        entity: &T,
+        row: &WithSync<T>,
         body: UpsertPayload,
     ) {
+        let entity = &row.entity;
         let kind = T::KIND;
         let (name, id) = (kind.as_store_name(), entity.id());
         debug!("[sync] Upserting {name} {id}");
-        match self
+        let answer = self
             .bounded(self.remote.upsert_entity(kind, id, body))
-            .await
-        {
+            .await;
+        if answer.as_ref().err().and_then(PassEnd::of).is_none() {
+            self.late_rows().clear(row);
+        }
+        match answer {
             Ok(response) => match self.settle_upsert(entity, response).await {
                 Ok(()) => tally.synced += 1,
                 Err(e) => {
@@ -362,7 +383,7 @@ impl SyncService {
             }
             Err(e) => {
                 warn!("Failed to upsert {name} {id}: {e}");
-                self.count_unsent(tally, &e);
+                self.count_unsent(tally, row, &e);
             }
         }
     }
@@ -397,12 +418,21 @@ impl SyncService {
     }
 
     /// Count a write the server didn't take: refused for good, or worth
-    /// another try.
-    fn count_unsent(&self, tally: &mut PushTally, err: &anyhow::Error) {
+    /// another try. An outage ends the pass: the rows it didn't reach stay
+    /// dirty, and this one goes behind them next time.
+    fn count_unsent<T: StoredEntity>(
+        &self,
+        tally: &mut PushTally,
+        row: &WithSync<T>,
+        err: &anyhow::Error,
+    ) {
         self.note_if_account_refusal(err);
-        tally.stalled |= err.is::<Stalled>();
+        let end = PassEnd::of(err);
+        tally.ended |= end.is_some();
         if is_rejected_request(err) {
             tally.refused += 1;
+        } else if end.is_some_and(|end| self.late_rows().note(row, end)) {
+            tally.waiting += 1;
         } else {
             tally.failed += 1;
         }
