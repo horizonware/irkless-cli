@@ -16,6 +16,13 @@ use crate::app::{App, SidebarView};
 
 impl App {
     pub(super) fn handle_normal_key(&mut self, key: KeyEvent) {
+        // Any key that isn't the armed prefix's second key disarms it (`g`,
+        // `m`, `z` and `C` alike; the lists come from the keymap table).
+        // Otherwise a key some handler claims without consulting the chord
+        // (`t` = Today after `z`) leaves the prefix armed to swallow a later
+        // one (`r` read as `z r`).
+        self.chord.disarm_unless_second_key(key.code);
+
         match key.code {
             KeyCode::Char('q') => {
                 self.loop_flags.should_quit = true;
@@ -35,15 +42,6 @@ impl App {
                 return;
             }
             _ => {}
-        }
-
-        // `g` arms a chord whose second key is `g` (top), `x` (open notes
-        // link), `t` (go to the task's tag) or `p` (swap Today ⇄ last plan).
-        // Any other key disarms it, so a stray `g` never turns a later `x`
-        // (mark) into `g x`, a later `t` (Today) into `g t`, a later `p` (add
-        // to plan) into `g p`, or a later `g` into `g g`.
-        if self.chord.g && !matches!(key.code, KeyCode::Char('g' | 'x' | 't' | 'p')) {
-            self.chord.g = false;
         }
 
         // Groups are tried in order; the first to claim the key wins. Key sets
@@ -715,5 +713,54 @@ mod tests {
         app.handle_normal_key(key(KeyCode::Char('p')));
         assert!(app.take_next_mutation().is_none());
         assert!(!app.chord.g);
+    }
+
+    /// A claimed non-chord key (`t` = Today) after `z` disarms the fold
+    /// chord, so the next `r` is the Remaining filter, not `z r`.
+    #[test]
+    fn a_stale_z_does_not_swallow_a_later_r() {
+        let mut app = app_with_task();
+        for c in ['z', 't', 'r'] {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        assert!(matches!(app.filters.status, TaskFilter::Remaining));
+        assert_eq!(app.chord.armed_prefix(), None);
+    }
+
+    /// Same in Forecast: `z`, a claimed filter key, `r` must not toggle the
+    /// projected repeats.
+    #[test]
+    fn a_stale_z_in_forecast_does_not_toggle_repeats() {
+        let mut app = app_with_task();
+        app.handle_key(key(KeyCode::Char('4')));
+        let before = app.forecast.show_repeats;
+        for c in ['z', 'F', 'r'] {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.forecast.show_repeats, before);
+        assert!(matches!(app.filters.status, TaskFilter::Remaining));
+    }
+
+    /// A claimed non-chord key after `m` disarms the mark chord, so a later
+    /// `t` goes to Today instead of marking the task Today.
+    #[test]
+    fn a_stale_m_does_not_turn_a_later_t_into_a_mark() {
+        let mut app = app_with_task();
+        for c in ['m', 'v', 't'] {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        assert!(app.take_next_mutation().is_none(), "no mark queued");
+        assert_eq!(app.chord.armed_prefix(), None);
+    }
+
+    /// The `C` chord follows the same rule: `C`, `t`, `A` is Show all.
+    #[test]
+    fn a_stale_cap_c_does_not_turn_a_later_a_into_create_area() {
+        let mut app = app_with_task();
+        for c in ['C', 't', 'A'] {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert!(matches!(app.filters.status, TaskFilter::All));
     }
 }

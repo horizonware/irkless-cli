@@ -8,6 +8,11 @@
 //! arrive by delta sync. A rule edit never reaches delta sync, which is why
 //! the read-back is needed. Stop removes the template quietly (the server
 //! already deleted it; it must not be pushed as a delete).
+//!
+//! Undo replays whole snapshots, rule fields included, so an entry recorded
+//! before a rule write would put the old rule (or a stopped template) back
+//! locally. A landed rule write forgets every undo entry touching the
+//! template (and the task it was set on), as trash and the auto sweep do.
 
 use serde_json::Value;
 
@@ -16,6 +21,7 @@ use crate::api::Client;
 use crate::app::RecurrenceWrite;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{MutationContext, MutationOutcome, UiEffect};
+use crate::core::entity::EntityKind;
 use crate::core::recurrence::{request_body, summary, validate, write_guard};
 use crate::models::Task;
 
@@ -125,7 +131,13 @@ impl StoreHandler {
             Err(e) => return MutationOutcome::notice(format!("{e}")),
         };
         let summary = summary(&write.config);
-        let outcome = match api.get_task(&template_id).await {
+        let forget = UiEffect::ForgetUndo(
+            [&write.target_id, &template_id]
+                .into_iter()
+                .map(|id| (EntityKind::Tasks, id.clone()))
+                .collect(),
+        );
+        let mut outcome = match api.get_task(&template_id).await {
             Ok(template) => {
                 self.store_template(&template).await;
                 MutationOutcome {
@@ -148,6 +160,7 @@ impl StoreHandler {
                 }
             }
         };
+        outcome.effects.push(forget);
         self.signal_change();
         outcome
     }
@@ -170,7 +183,10 @@ impl StoreHandler {
                 self.signal_change();
                 MutationOutcome {
                     feedback: Some(Feedback::RepeatStopped),
-                    effects: vec![UiEffect::CacheSeriesStopped(template_id)],
+                    effects: vec![
+                        UiEffect::ForgetUndo(vec![(EntityKind::Tasks, template_id.clone())]),
+                        UiEffect::CacheSeriesStopped(template_id),
+                    ],
                     ..MutationOutcome::default()
                 }
             }

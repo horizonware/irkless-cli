@@ -215,6 +215,15 @@ pub(crate) fn chord_bindings(prefix: char) -> impl Iterator<Item = &'static Bind
         .filter(move |b| matches!(b.trigger, Trigger::Chord { prefix: p, .. } if p == prefix))
 }
 
+/// Whether `key` completes a chord armed with `prefix`: the single source
+/// the dispatcher uses to disarm a stale prefix, so the second-key lists
+/// can't drift from the table the which-key panel shows.
+pub(crate) fn is_chord_second_key(prefix: char, key: char) -> bool {
+    chord_bindings(prefix).any(|b| {
+        matches!(b.trigger, Trigger::Chord { key: k, .. } if k.chars().eq(std::iter::once(key)))
+    })
+}
+
 /// Every binding using `modifier` that is live in `mode`.
 pub(crate) fn modifier_bindings(
     modifier: Mod,

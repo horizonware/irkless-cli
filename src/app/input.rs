@@ -238,15 +238,6 @@ impl App {
         if self.handle_emoji_picker_key(key) {
             return;
         }
-        // Clear dangling C-chord prefix if the next key isn't one of its chord keys.
-        // Otherwise `C` armed once would silently intercept later `A`/`P`/`H`/`C`
-        // presses.
-        if self.chord.c
-            && matches!(self.input_mode, InputMode::Normal)
-            && !matches!(key.code, KeyCode::Char('A' | 'P' | 'H' | 'C' | 'T'))
-        {
-            self.chord.c = false;
-        }
 
         match self.input_mode {
             InputMode::Normal => self.handle_normal_key(key),

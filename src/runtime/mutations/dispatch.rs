@@ -16,13 +16,7 @@ pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationH
         return false;
     };
 
-    // A lapsed account refuses local edits (`billing-entitlement-guide`,
-    // "Client notes"): nothing is written, the cache is kept, and the status
-    // line says why.
-    if !mutation.is_read()
-        && let Some(notice) = app.sync.account.notice()
-    {
-        app.apply_outcome(MutationOutcome::notice(notice));
+    if refused_while_lapsed(app, &mutation) {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
         return true;
     }
@@ -40,9 +34,9 @@ pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationH
         return false;
     }
 
-    // Attachment calls and repeat-rule writes queue no push, so nothing would
-    // ever clear a raised `sync.in_flight`: leave it alone (and keep undo
-    // unblocked).
+    // Attachment calls, reads and repeat-rule writes queue no push, so
+    // nothing would ever clear a raised `sync.in_flight`: leave it alone (and
+    // keep undo unblocked).
     let Some(mutation) = run_direct_call(app, handler, mutation).await else {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
         return true;
@@ -117,23 +111,10 @@ pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationH
                     .await,
             );
         }
-        PendingMutation::ImagePreview => match handler.image_client() {
-            None => app.clear_image_preview(),
-            Some(client) => {
-                if let Some((parent, attachment)) = app.update_image_preview(client).await {
-                    app.apply_outcome(
-                        handler
-                            .handle_missing_attachment(&app.mutation_context(), parent, attachment)
-                            .await,
-                    );
-                }
-            }
-        },
-        PendingMutation::OpenAttachment(parent, attachment) => {
-            open_attachment(app, handler, parent, attachment).await;
-        }
         // Taken by `run_direct_call` above; the compiler can't see that.
-        PendingMutation::UploadAttachment(..)
+        PendingMutation::ImagePreview
+        | PendingMutation::OpenAttachment(..)
+        | PendingMutation::UploadAttachment(..)
         | PendingMutation::DeleteAttachment(..)
         | PendingMutation::SetRecurrence(_)
         | PendingMutation::StopRecurrence(..)
@@ -242,22 +223,11 @@ pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationH
                 .handle_cleanup_logbook(&app.mutation_context())
                 .await,
         ),
-        PendingMutation::AutoLogbook(_) if app.auto_logbook_blocked() => {
-            // Never sweep a cache a reload or reorder is about to replace;
-            // nothing ran, so no push follows either.
-            app.rearm_auto_logbook();
-            app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
-            return true;
-        }
         PendingMutation::AutoLogbook(days) => {
-            app.apply_outcome(
-                handler
-                    .handle_auto_logbook(&app.mutation_context(), days, chrono::Utc::now())
-                    .await,
-            );
-            // Rows left the list without a keypress: keep the cursors on it.
-            clamp_task_selection(app);
-            clamp_sidebar_selection(app);
+            if !run_auto_logbook(app, handler, days).await {
+                app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
+                return true;
+            }
         }
         PendingMutation::UncompleteLogbook(task_id) => {
             app.apply_outcome(
@@ -433,15 +403,59 @@ async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: Re
     }
 }
 
-/// Run an attachment or repeat-rule call — the server writes these directly
-/// (rule writes also clear their in-flight ids afterwards). Returns the
-/// mutation untouched when it is not one of them.
+/// A lapsed account refuses local edits (`billing-entitlement-guide`,
+/// "Client notes"): nothing is written, the cache is kept, and the status
+/// line says why. An automatic sweep the user never asked for is dropped
+/// without the notice. Reads still run. Returns whether `mutation` was refused.
+fn refused_while_lapsed(app: &mut App, mutation: &PendingMutation) -> bool {
+    if mutation.is_read() {
+        return false;
+    }
+    let Some(notice) = app.sync.account.notice() else {
+        return false;
+    };
+    if !matches!(mutation, PendingMutation::AutoLogbook(_)) {
+        app.apply_outcome(MutationOutcome::notice(notice));
+    }
+    true
+}
+
+/// The auto sweep (`cli-auto-logbook`). Returns whether it wrote anything,
+/// i.e. whether a push follows: an empty sweep must not raise
+/// `sync.in_flight`, which only a push's `PushComplete` clears.
+async fn run_auto_logbook(app: &mut App, handler: &dyn MutationHandler, days: u32) -> bool {
+    if app.auto_logbook_blocked() {
+        // Never sweep a cache a reload or reorder is about to replace.
+        app.rearm_auto_logbook();
+        return false;
+    }
+    let outcome = handler
+        .handle_auto_logbook(&app.mutation_context(), days, chrono::Utc::now())
+        .await;
+    let landed = outcome.landed.is_some();
+    app.apply_outcome(outcome);
+    if landed {
+        // Rows left the list without a keypress: keep the cursors on it.
+        clamp_task_selection(app);
+        clamp_sidebar_selection(app);
+    }
+    landed
+}
+
+/// Run an attachment call, a read or a repeat-rule call — the server writes
+/// these directly, or nothing is written (rule writes also clear their
+/// in-flight ids afterwards). Returns the mutation untouched when it is not
+/// one of them.
 async fn run_direct_call(
     app: &mut App,
     handler: &dyn MutationHandler,
     mutation: PendingMutation,
 ) -> Option<PendingMutation> {
     match mutation {
+        PendingMutation::ImagePreview => image_preview(app, handler).await,
+        PendingMutation::OpenAttachment(parent, attachment) => {
+            open_attachment(app, handler, parent, attachment).await;
+        }
         PendingMutation::UploadAttachment(parent, path) => {
             app.apply_outcome(
                 handler
@@ -485,15 +499,26 @@ async fn run_direct_call(
     None
 }
 
-/// Keep `task_list.state.select` pointing at a valid row after the list shrank.
+/// Keep `task_list.state.select` on a valid row after the list shrank: in
+/// range, and on a selectable row (never a header, spacer or Forecast
+/// repeat). Steps back to the nearest selectable row first, then forward; a
+/// list with none keeps the clamped index.
 fn clamp_task_selection(app: &mut App) {
-    let items_len = app.get_grouped_tasks().len();
-    if let Some(sel) = app.task_list.state.selected()
-        && sel >= items_len
-    {
-        app.task_list
-            .state
-            .select(Some(items_len.saturating_sub(1)));
+    if let Some(sel) = app.task_list.state.selected() {
+        let items = app.get_grouped_tasks();
+        let grouped = app.status_grouping_active();
+        let selectable = |i: &usize| items[*i].is_selectable(grouped);
+        let at = sel.min(items.len().saturating_sub(1));
+        let at = if at < items.len() && selectable(&at) {
+            at
+        } else {
+            (0..at)
+                .rev()
+                .find(selectable)
+                .or_else(|| (at + 1..items.len()).find(selectable))
+                .unwrap_or(at)
+        };
+        app.task_list.state.select(Some(at));
     }
     app.update_info_items();
 }
@@ -502,6 +527,21 @@ fn clamp_task_selection(app: &mut App) {
 fn clamp_sidebar_selection(app: &mut App) {
     if app.sidebar.index >= app.sidebar.items.len() {
         app.sidebar.index = app.sidebar.items.len().saturating_sub(1);
+    }
+}
+
+/// `ImagePreview`: refresh the focused image; a 404 reconciles its parent.
+async fn image_preview(app: &mut App, handler: &dyn MutationHandler) {
+    let Some(client) = handler.image_client() else {
+        app.clear_image_preview();
+        return;
+    };
+    if let Some((parent, attachment)) = app.update_image_preview(client).await {
+        app.apply_outcome(
+            handler
+                .handle_missing_attachment(&app.mutation_context(), parent, attachment)
+                .await,
+        );
     }
 }
 
@@ -675,6 +715,68 @@ mod tests {
         assert!(app.undo.feedback.as_deref().unwrap().contains("connection"));
     }
 
+    /// Reads queue no push either: an attachment open (its "Opening…"
+    /// requeue pass and its download alike) and an image preview.
+    #[tokio::test]
+    async fn reads_leave_sync_in_flight_clear() {
+        let mut app = app_with_task();
+        app.sync.enabled = true;
+        app.enqueue_mutation(PendingMutation::OpenAttachment(
+            crate::core::attachments::AttachParent::Task("t1".to_string()),
+            crate::models::Attachment {
+                id: "a1".to_string(),
+                filename: Some("notes.md".to_string()),
+                file_path: None,
+                thumbnail_path: None,
+                mime_type: None,
+                size: None,
+                expires_at: None,
+                expired_at: None,
+            },
+        ));
+        app.enqueue_mutation(PendingMutation::ImagePreview);
+
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(!app.sync.in_flight, "an open raises nothing");
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(!app.sync.in_flight, "a preview raises nothing");
+    }
+
+    /// A sweep that lands nothing pushes nothing; one that lands does.
+    #[tokio::test]
+    async fn an_auto_logbook_sweep_raises_sync_in_flight_only_when_it_lands() {
+        let mut app = app_with_task();
+        app.sync.enabled = true;
+        app.enqueue_mutation(PendingMutation::AutoLogbook(7));
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(!app.sync.in_flight, "nothing qualified, nothing landed");
+
+        let mut done = task("t2");
+        done.is_completed = true;
+        done.completed_at = Some((chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339());
+        app.data.tasks.push(done);
+        app.enqueue_mutation(PendingMutation::AutoLogbook(7));
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(app.data.tasks.iter().any(|t| t.id == "t2" && t.is_logged));
+        assert!(app.sync.in_flight, "the sweep landed: a push follows");
+    }
+
+    /// The sweep is automatic: a lapse between queueing and dispatch drops
+    /// it without the refusal notice the user never asked for.
+    #[tokio::test]
+    async fn a_lapsed_account_drops_an_auto_logbook_sweep_silently() {
+        let mut app = app_with_task();
+        app.sync.enabled = true;
+        app.sync.account = AccountStanding::Locked;
+        app.enqueue_mutation(PendingMutation::AutoLogbook(7));
+
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+
+        assert_eq!(app.undo.feedback, None);
+        assert!(!app.sync.in_flight);
+        assert!(!app.has_pending_mutations());
+    }
+
     #[tokio::test]
     async fn rule_writes_record_no_undo_leave_sync_in_flight_clear_and_release_the_busy_ids() {
         let mut app = app_with_task();
@@ -791,5 +893,83 @@ mod tests {
             Some("Opened photo.png in the system viewer")
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// Bulk-trashing the bottom rows of Forecast must not park the cursor on
+    /// the trailing repeat (empty info pane, dead keys): the clamp steps to
+    /// the nearest real row, back first.
+    #[tokio::test]
+    async fn trashing_the_bottom_rows_never_parks_the_cursor_on_a_repeat() {
+        use crate::app::{DisplayItem, ForecastInterval, SidebarItem, SidebarView};
+        use crate::core::commands::BulkAction;
+        use serde_json::json;
+        let day = |n: i64| {
+            (chrono::Local::now().date_naive() + chrono::Duration::days(n))
+                .format("%Y-%m-%d")
+                .to_string()
+        };
+        let row = |v: serde_json::Value| -> Task { serde_json::from_value(v).unwrap() };
+        let mut app = App::new(
+            vec![],
+            vec![],
+            vec![
+                row(json!({"id": "keep", "title": "keep", "dueDate": day(0)})),
+                row(json!({"id": "b1", "title": "b1", "dueDate": day(1)})),
+                row(json!({"id": "b2", "title": "b2", "dueDate": day(1)})),
+                row(
+                    json!({"id": "s", "title": "s", "isTemplate": true, "isRecurring": true,
+                    "recurrence": {"repeatMode": "schedule", "rruleString": "FREQ=DAILY",
+                        "dateAnchor": "due_date", "dtstart": day(1), "until": day(1),
+                        "exdates": []}}),
+                ),
+            ],
+            vec![],
+            None,
+        );
+        app.sidebar.view = SidebarView::Forecast;
+        app.rebuild_sidebar();
+        app.sidebar.index = app
+            .sidebar
+            .items
+            .iter()
+            .position(|i| {
+                matches!(
+                    i,
+                    SidebarItem::ForecastInterval(ForecastInterval::Next14Days, _)
+                )
+            })
+            .expect("Next 14 Days row");
+        app.selected_column = 1;
+        let items = app.get_grouped_tasks();
+        let last_real = items
+            .iter()
+            .rposition(|i| matches!(i, DisplayItem::Task(t) if t.id == "b2"))
+            .expect("b2 listed");
+        assert!(
+            matches!(items.last(), Some(DisplayItem::Ghost(_))),
+            "a repeat trails the list"
+        );
+        app.task_list.state.select(Some(last_real));
+        let on_a_real_row = |app: &App| {
+            let at = app.task_list.state.selected().expect("a selection");
+            app.get_grouped_tasks()
+                .get(at)
+                .is_some_and(|i| i.is_selectable(false))
+        };
+
+        // A single trash (no sidebar rebuild): the clamp alone moves it.
+        app.enqueue_mutation(PendingMutation::TrashTask("b2".to_string()));
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(on_a_real_row(&app));
+        assert_eq!(app.focused_task_id().as_deref(), Some("b1"));
+
+        // A bulk trash of the bottom row: back to the row before it.
+        let trash = BulkAction::Trash {
+            batch_id: "batch".to_string(),
+        };
+        app.enqueue_mutation(PendingMutation::Bulk(trash, vec!["b1".to_string()]));
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(on_a_real_row(&app));
+        assert_eq!(app.focused_task_id().as_deref(), Some("keep"));
     }
 }
