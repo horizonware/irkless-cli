@@ -64,10 +64,18 @@ fn without_blanks(name: &str) -> String {
     let mut kept = String::with_capacity(name.len());
     let mut chars = name.chars().peekable();
     while let Some(c) = chars.next() {
-        // Soft hyphen, Hangul fillers, Braille blank.
+        // Soft hyphen, Hangul fillers, Braille blank, Mongolian separator,
+        // invisible operators.
         let blank = matches!(
             c,
-            '\u{AD}' | '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+            '\u{AD}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{180E}'
+                | '\u{2061}'..='\u{2064}'
         );
         if blank || is_tag(&c) {
             continue;
@@ -233,6 +241,10 @@ mod tests {
             '\u{FFA0}',
             '\u{2800}',
             '\u{AD}',
+            '\u{180E}',
+            '\u{2061}',
+            '\u{2063}',
+            '\u{2064}',
             '\u{E0041}',
         ] {
             let padded = format!("a.pdf{}.exe", blank.to_string().repeat(40));
