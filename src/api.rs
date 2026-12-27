@@ -9,6 +9,7 @@ mod export;
 pub(crate) use export::ExportBody;
 mod http;
 mod recurrence;
+mod refusal;
 mod session;
 #[cfg(test)]
 pub(crate) mod test_server;
@@ -182,7 +183,10 @@ impl Client {
         let resp = self.auth_request(&url)?.json(&body).send().await?;
 
         if !resp.status().is_success() {
-            return Err(response_error("Cognito login POST /auth/cognito/login", resp).await);
+            // Only the wording: the typed cause would print the raw reply
+            // under it.
+            let refused = refusal::explained("Sign-in", resp).await;
+            return Err(anyhow::anyhow!("{refused}"));
         }
 
         let cognito_resp: CognitoLoginResponse = resp

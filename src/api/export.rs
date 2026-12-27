@@ -10,8 +10,9 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+use super::Client;
 use super::http::Lane;
-use super::{Client, response_error};
+use super::refusal::explained;
 
 /// Every data type the server exports. Sent explicitly: left out, the server
 /// defaults to tasks, projects, areas and tags only (no collections, plans or
@@ -58,7 +59,7 @@ impl Client {
             .await
             .with_context(|| format!("export request to {url} failed"))?;
         if !resp.status().is_success() {
-            return Err(response_error("export data", resp).await);
+            return Err(explained("The export", resp).await);
         }
         let body: Value = resp
             .json()
@@ -79,7 +80,7 @@ impl Client {
             .await
             .with_context(|| format!("export request to {url} failed"))?;
         if !resp.status().is_success() {
-            return Err(response_error("export zip", resp).await);
+            return Err(explained("The export", resp).await);
         }
         Ok(resp)
     }
