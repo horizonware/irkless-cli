@@ -1,6 +1,7 @@
 //! Task-status filters (`a` `A` `P` `r` `o` `c`), the boolean filter
 //! toggles (`F` `O`), the faded-history toggles (`S` `X`), the area folds
-//! (`z a`, `z A`) and the fold-all for subtask groups (`z S`).
+//! (`z a`, `z A`), the fold-all for subtask groups (`z S`) and Forecast's
+//! repeats toggle (`z r`).
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
@@ -68,6 +69,17 @@ impl App {
             KeyCode::Char('P') if self.chord.c => {
                 self.chord.c = false;
                 self.open_create_project_modal();
+            }
+            // `z r`: show / hide the projected repeats (`cli-forecast-ghosts`).
+            // Forecast only; consumed and inert elsewhere.
+            KeyCode::Char('r') if self.chord.z => {
+                self.chord.z = false;
+                if self.sidebar.view == SidebarView::Forecast {
+                    let focused = self.focused_task_id();
+                    self.forecast.show_repeats = !self.forecast.show_repeats;
+                    self.save_workspace();
+                    self.select_task_row(focused.as_deref());
+                }
             }
             KeyCode::Char('r') => {
                 self.set_task_filter(TaskFilter::Remaining);

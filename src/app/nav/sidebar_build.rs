@@ -5,7 +5,7 @@
 use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 
-use crate::app::{App, LogbookDateFilter, ReviewCategory, SidebarItem, SidebarView};
+use crate::app::{App, DisplayItem, LogbookDateFilter, ReviewCategory, SidebarItem, SidebarView};
 use crate::models::{Area, Collection, Project, Tag, Task};
 
 impl App {
@@ -245,7 +245,8 @@ impl App {
         }
 
         // Restore task selection — clamp to current task list length
-        let task_count = self.get_grouped_tasks().len();
+        let items = self.get_grouped_tasks();
+        let task_count = items.len();
         if let Some(prev) = prev_task_index {
             if prev < task_count {
                 self.task_list.state.select(Some(prev));
@@ -256,6 +257,15 @@ impl App {
             }
         } else {
             self.task_list.state.select(Some(0));
+        }
+        // A Forecast repeat never holds the cursor (`cli-forecast-ghosts`):
+        // they trail their groups, so step back to the nearest real row.
+        if let Some(at) = self.task_list.state.selected()
+            && matches!(items.get(at), Some(DisplayItem::Ghost(_)))
+        {
+            let grouped = self.status_grouping_active();
+            let back = (0..at).rev().find(|&i| items[i].is_selectable(grouped));
+            self.task_list.state.select(Some(back.unwrap_or(0)));
         }
         self.update_info_items();
     }

@@ -138,12 +138,19 @@ pub(crate) struct WorkspaceState {
     /// Per device and profile; never synced.
     #[serde(default)]
     pub attach_last_dir: Option<String>,
+    /// Forecast shows projected repeats (`z r`, `cli-forecast-ghosts`).
+    /// Per device and profile; never synced. Absent = shown, as web.
+    #[serde(default = "default_true")]
+    pub forecast_show_repeats: bool,
     /// The last plan the Today slot held (`g p` swaps back to it; web
     /// `lastSlotPlanId`). Per device and profile; never synced.
     #[serde(default)]
     pub last_slot_plan_id: Option<String>,
 }
 
+const fn default_true() -> bool {
+    true
+}
 const fn default_task_filter() -> TaskFilter {
     TaskFilter::All
 }
@@ -174,6 +181,7 @@ impl Default for WorkspaceState {
             gtd_status_grouped: false,
             focus_area_id: None,
             attach_last_dir: None,
+            forecast_show_repeats: true,
             last_slot_plan_id: None,
         }
     }
@@ -490,6 +498,7 @@ mod tests {
             gtd_status_grouped: true,
             focus_area_id: Some("area-2".into()),
             attach_last_dir: Some("~/receipts/".into()),
+            forecast_show_repeats: false,
             last_slot_plan_id: Some("plan-1".into()),
         };
         save_workspace(dir.path(), &ws);
@@ -511,6 +520,12 @@ mod tests {
         );
         let old: WorkspaceState = serde_json::from_str(r#"{"sidebar_view":"lists"}"#).unwrap();
         assert!(!old.gtd_status_grouped, "absent = off");
+        assert!(
+            !loaded.forecast_show_repeats,
+            "hidden repeats are remembered"
+        );
+        assert!(old.forecast_show_repeats, "absent = shown");
+        assert!(WorkspaceState::default().forecast_show_repeats);
     }
 
     #[test]

@@ -92,6 +92,7 @@ impl App {
             DisplayItem::TrashedProject(p) => self.trashed_project_row(p, ctx, dim),
             DisplayItem::LoggedProject(p) => self.logged_project_row(p, ctx, dim),
             DisplayItem::SomedayProject(p) => self.someday_project_row(p, ctx, dim),
+            DisplayItem::Ghost(t) => self.ghost_row(t, ctx, dim),
             DisplayItem::Spacer => ListItem::new(""),
         };
         // Marked for a bulk action (`add-cli-multi-select`).
@@ -707,7 +708,7 @@ fn is_future_date(date: &str) -> bool {
 
 /// Clip a title to `max_width`, appending an ellipsis. Widths are **byte**
 /// lengths here — see the module doc.
-fn truncate_title(title: &str, max_width: usize) -> String {
+pub(super) fn truncate_title(title: &str, max_width: usize) -> String {
     if title.len() > max_width && max_width > 1 {
         let mut truncated: String = title.chars().take(max_width.saturating_sub(1)).collect();
         if truncated.ends_with(' ') {

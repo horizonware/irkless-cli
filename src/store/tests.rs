@@ -40,6 +40,7 @@ pub(super) fn make_task(id: &str, title: &str) -> Task {
         is_template: false,
         template_id: None,
         instance_number: None,
+        occurrence_date: None,
         recurrence: None,
         notes: None,
         tags: vec![],
@@ -497,6 +498,7 @@ fn test_sync_state_persistence() {
         rank_epoch: Some("1".to_string()),
         plans_enabled: false,
         data_generation: Some(3),
+        store_shape: 1,
     };
     store.save_sync_state(&state).unwrap();
 

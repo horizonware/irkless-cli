@@ -168,6 +168,10 @@ pub(crate) enum DisplayItem {
     /// A Someday project listed as a selectable row (Someday view's Projects
     /// group only). Enter opens the project's own view.
     SomedayProject(Box<Project>),
+    /// A projected repeat (`cli-forecast-ghosts`, Forecast only): the open
+    /// occurrence a series would create, faded and display-only. Never
+    /// selectable, never acted on, never counted; not a stored task.
+    Ghost(Box<Task>),
     Spacer,
 }
 

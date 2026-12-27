@@ -16,14 +16,13 @@
 //! contract string. Dates are [`chrono::NaiveDate`] limited to years
 //! 1..=9999; arithmetic runs on day numbers (`date.rs`).
 
-// future: only the repeat preview calls the engine so far; the Forecast
-// recurrence ghosts will use occurrences / next_projected_slot.
-#![cfg_attr(not(test), allow(dead_code, unused_imports))]
-
 mod date;
 mod dates;
 mod error;
 mod expand;
+// future: ported for the conformance fixtures; client-side Skip / Move on a
+// Forecast repeat (`cli-forecast-ghosts` leaves them out) will call it.
+#[cfg_attr(not(test), allow(dead_code))]
 mod materialise;
 mod rule;
 
@@ -33,11 +32,19 @@ mod conformance;
 mod tests;
 
 pub(crate) use date::{format_iso, parse_iso};
-pub(crate) use dates::{dates_for, next_after_completion, parse_anchor};
-pub(crate) use error::ErrorCode;
+pub(crate) use dates::{dates_for, lead_days};
 pub(crate) use expand::{Window, occurrences};
+pub(crate) use rule::{ByDay, Freq, Rule, parse_rule};
+
+// future: only the conformance fixtures call these so far.
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use dates::{next_after_completion, parse_anchor};
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use error::ErrorCode;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use materialise::{
     MaterialiseInput, initial_materialised_through, next_projected_slot, rebase,
     slots_to_materialise,
 };
-pub(crate) use rule::{ByDay, Freq, Rule, format_rule, parse_rule};
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use rule::format_rule;

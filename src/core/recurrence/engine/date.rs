@@ -145,6 +145,8 @@ pub(crate) fn add_days(date: NaiveDate, n: i64) -> Result<NaiveDate> {
 
 /// Add calendar months, clamping the day to the target month
 /// (31 Jan + 1 month = 28/29 Feb).
+// future: conformance-only until after-completion / rule writes run client-side.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn add_months(date: NaiveDate, n: i64) -> Result<NaiveDate> {
     to_days(date)?;
     let total = i64::from(date.year()) * 12 + i64::from(date.month0()) + n;
@@ -157,6 +159,8 @@ pub(crate) fn add_months(date: NaiveDate, n: i64) -> Result<NaiveDate> {
 }
 
 /// Add calendar years, clamping 29 Feb to 28 Feb in common years.
+// future: conformance-only until after-completion / rule writes run client-side.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn add_years(date: NaiveDate, n: i64) -> Result<NaiveDate> {
     add_months(date, n * 12)
 }

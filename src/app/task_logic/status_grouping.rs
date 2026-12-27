@@ -25,9 +25,9 @@ use crate::core::status_groups::{STATUS_GROUPS, StatusGroupId, classify, render_
 use crate::models::Task;
 
 impl DisplayItem {
-    /// Can the cursor rest on this row? Headers, spacers and hints never;
-    /// in a status-grouped list (`grouped`) neither can a faded context
-    /// parent — one interactive row per task per list.
+    /// Can the cursor rest on this row? Headers, spacers, hints and repeat
+    /// ghosts never; in a status-grouped list (`grouped`) neither can a
+    /// faded context parent — one interactive row per task per list.
     pub(crate) fn is_selectable(&self, grouped: bool) -> bool {
         match self {
             Self::Task(t) => !(grouped && t.is_context_parent),
@@ -37,6 +37,7 @@ impl DisplayItem {
             | Self::DateHeader(_)
             | Self::Hint(_)
             | Self::StatusGroupHeader(_)
+            | Self::Ghost(_)
             | Self::Spacer => false,
         }
     }
