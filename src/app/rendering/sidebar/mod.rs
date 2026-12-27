@@ -15,16 +15,23 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::super::{App, SidebarItem};
+use super::super::{App, SidebarItem, SidebarView};
+use crate::core::tag_tree::TagTree;
+use crate::models::Tag;
 
 impl App {
     pub(crate) fn render_sidebar(&mut self, f: &mut Frame, area: Rect) {
+        let tags: &[Tag] = match self.sidebar.view {
+            SidebarView::Tags => &self.data.tags,
+            _ => &[],
+        };
+        let tree = TagTree::new(tags);
         let items: Vec<ListItem> = self
             .sidebar
             .items
             .iter()
             .enumerate()
-            .map(|(i, item)| self.sidebar_row(i, item, area.width))
+            .map(|(i, item)| self.sidebar_row(i, item, area.width, &tree))
             .collect();
         self.draw_sidebar_chrome(f, area, items);
     }
@@ -32,7 +39,13 @@ impl App {
     /// One row: the special layouts get first refusal, in the order they were
     /// tried when this all lived in one closure; everything else falls through
     /// to the padded plain label.
-    fn sidebar_row(&self, i: usize, item: &SidebarItem, area_width: u16) -> ListItem<'static> {
+    fn sidebar_row(
+        &self,
+        i: usize,
+        item: &SidebarItem,
+        area_width: u16,
+        tree: &TagTree<'_>,
+    ) -> ListItem<'static> {
         let content = self.sidebar_item_content(item, area_width);
         // Available display width inside the sidebar (minus border chars)
         let pane_width = area_width.saturating_sub(2) as usize;
@@ -40,7 +53,7 @@ impl App {
         if let Some(row) = self
             .logbook_filter_row(i, item, pane_width)
             .or_else(|| self.trash_row(i, item, pane_width))
-            .or_else(|| self.tag_row(i, item, pane_width))
+            .or_else(|| self.tag_row(i, item, pane_width, tree))
             .or_else(|| self.review_header_row(item, &content, pane_width))
             .or_else(|| self.lists_count_row(i, item, &content, pane_width))
             .or_else(|| self.forecast_calendar_row(item))
