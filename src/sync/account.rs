@@ -12,8 +12,6 @@ use tokio::sync::mpsc;
 
 use super::{SyncEvent, SyncService};
 use crate::core::account::AccountStanding;
-use crate::models::{Area, Collection, Plan, Project, Tag, Task};
-use crate::store::StoredEntity;
 
 impl SyncService {
     /// Take a new standing: remember it and tell the TUI. No-op when same.
@@ -92,20 +90,8 @@ impl SyncService {
         true
     }
 
-    /// Rows waiting to be pushed — what a lapsed account holds back. A store
-    /// read error counts as one, so a resync never snapshots over it.
+    /// Rows waiting to be pushed — what a lapsed account holds back.
     pub(super) async fn count_unpushed(&self) -> usize {
-        let store = self.store.lock().await;
-        fn count<T: StoredEntity>(store: &crate::store::Store) -> usize {
-            store
-                .get_needing_sync::<T>()
-                .map_or(1, |rows: Vec<_>| rows.len())
-        }
-        count::<Area>(&store)
-            + count::<Project>(&store)
-            + count::<Tag>(&store)
-            + count::<Task>(&store)
-            + count::<Collection>(&store)
-            + count::<Plan>(&store)
+        self.store.lock().await.count_needing_sync()
     }
 }

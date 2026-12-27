@@ -6,13 +6,22 @@ use crate::api::wire::SyncData;
 use crate::core::sync_metadata::{SyncState, WithSync};
 use crate::models::{Collection, Plan, Tag, Task};
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 
 mod account;
 mod data_generation;
+mod failing_kinds;
+mod outages;
+mod push_gate;
+mod quitting;
 mod recovery;
+mod refused;
+mod session;
 mod store_current;
 mod store_shape;
+mod undo;
+mod undo_property;
 
 #[derive(Default)]
 struct MockRemote {
@@ -31,6 +40,20 @@ struct MockRemote {
     upsert_fails: StdMutex<bool>,
     /// Ids whose upsert the server refuses with a 400.
     upsert_rejects: StdMutex<Vec<String>>,
+    /// Status answered per upserted id, for anything but that 400.
+    upsert_statuses: StdMutex<std::collections::HashMap<String, reqwest::StatusCode>>,
+    /// When set, an upsert never answers.
+    upsert_hangs: StdMutex<bool>,
+    /// Ids whose upsert never answers.
+    upsert_hangs_for: StdMutex<Vec<String>>,
+    /// The id of every upsert request, whatever came of it.
+    attempts: StdMutex<Vec<String>>,
+    /// A request is renewing the sign-in.
+    refreshing: AtomicBool,
+    /// Upserts that never answered.
+    upsert_hung: StdMutex<usize>,
+    /// When set, the full snapshot fails as if offline.
+    full_offline: StdMutex<bool>,
     /// Refused upsert attempts.
     rejected_attempts: StdMutex<usize>,
     deletes: StdMutex<Vec<(EntityKind, String)>>,
@@ -43,6 +66,8 @@ struct MockRemote {
     status_payment_required: StdMutex<bool>,
     /// When set, the status probe fails as if offline.
     status_offline: StdMutex<bool>,
+    /// When set, the status probe is refused: no session.
+    signed_out: StdMutex<bool>,
     /// When set, the delta pull fails as if offline.
     delta_offline: StdMutex<bool>,
     status_probes: StdMutex<usize>,
@@ -63,10 +88,22 @@ const TASK_ID: &str = "11111111-1111-4111-8111-111111111111";
 
 #[async_trait::async_trait]
 impl RemoteSyncApi for MockRemote {
+    fn is_refreshing(&self) -> bool {
+        self.refreshing.load(Ordering::Relaxed)
+    }
+
     async fn check_sync_status(&self) -> Result<SyncStatusProbe> {
         *self.status_probes.lock().unwrap() += 1;
         if *self.status_payment_required.lock().unwrap() {
             return Err(payment_required("Sync status check", ""));
+        }
+        if *self.signed_out.lock().unwrap() {
+            return Err(crate::api::HttpStatusError {
+                operation: "Sync status check".to_string(),
+                status: reqwest::StatusCode::UNAUTHORIZED,
+                body: String::new(),
+            }
+            .into());
         }
         if *self.status_offline.lock().unwrap() {
             anyhow::bail!("offline");
@@ -89,6 +126,9 @@ impl RemoteSyncApi for MockRemote {
 
     async fn fetch_full_snapshot(&self) -> Result<SyncData> {
         *self.full_fetches.lock().unwrap() += 1;
+        if *self.full_offline.lock().unwrap() {
+            anyhow::bail!("offline");
+        }
         Ok(self.full_snapshot.lock().unwrap().clone())
     }
 
@@ -110,6 +150,17 @@ impl RemoteSyncApi for MockRemote {
         id: &str,
         data: UpsertPayload,
     ) -> Result<Option<serde_json::Value>> {
+        self.attempts.lock().unwrap().push(id.to_string());
+        let hangs = self
+            .upsert_hangs_for
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|h| h == id);
+        if hangs || *self.upsert_hangs.lock().unwrap() {
+            *self.upsert_hung.lock().unwrap() += 1;
+            std::future::pending::<()>().await;
+        }
         if *self.upsert_fails.lock().unwrap() {
             anyhow::bail!("offline");
         }
@@ -128,8 +179,16 @@ impl RemoteSyncApi for MockRemote {
                 body: "Referenced taskIds not found".to_string(),
             }));
         }
+        let status = self.upsert_statuses.lock().unwrap().get(id).copied();
         if let Some(write) = self.during_upsert.lock().unwrap().as_ref() {
             write();
+        }
+        if let Some(status) = status {
+            return Err(anyhow::Error::new(crate::api::HttpStatusError {
+                operation: format!("upsert {}/{id}", kind.as_api_path()),
+                status,
+                body: r#"{"detail":"Refused for a test"}"#.to_string(),
+            }));
         }
         self.upserts
             .lock()
@@ -260,7 +319,8 @@ async fn push_changes_upserts_dirty_task_and_marks_it_synced() {
         event_rx.try_recv(),
         Ok(SyncEvent::PushComplete {
             synced: 1,
-            failed: 0
+            failed: 0,
+            ..
         })
     ));
 

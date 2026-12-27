@@ -57,19 +57,24 @@ async fn a_current_state_does_not_resync() {
     assert_eq!(*remote.full_fetches.lock().unwrap(), 0);
 }
 
+/// The server refuses a delta from 1970, so a store without a cursor (its
+/// start-up merge failed) starts from the full snapshot.
 #[tokio::test]
-async fn a_fresh_install_needs_no_resync() {
+async fn a_store_without_a_cursor_takes_the_full_snapshot() {
     let remote = Arc::new(MockRemote::default());
+    remote.full_snapshot.lock().unwrap().server_time = Some("2026-12-27T00:00:00Z".to_string());
     let (mut service, _tmp) = harness(remote.clone());
     service.load_state().await.unwrap();
     let (tx, _rx) = mpsc::channel(8);
 
     service.sync_cycle(&tx).await;
+    service.sync_cycle(&tx).await;
 
+    assert_eq!(*remote.full_fetches.lock().unwrap(), 1);
+    assert!(remote.fetch_since.lock().unwrap().is_empty());
     assert_eq!(
-        *remote.full_fetches.lock().unwrap(),
-        0,
-        "no cursor: nothing cached"
+        service.last_sync_time.as_deref(),
+        Some("2026-12-27T00:00:00Z")
     );
 }
 

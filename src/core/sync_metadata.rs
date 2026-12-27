@@ -29,6 +29,20 @@ pub(crate) struct SyncMetadata {
     /// its PUT arrives). `0` on rows written before the field existed.
     #[serde(default)]
     pub write_seq: u64,
+    /// Only read on a `New` row: the server may have it all the same (a push
+    /// of it was never answered, or it was deleted here and restored).
+    /// Deleting such a row must reach the server; one that never left this
+    /// computer just goes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server_may_have: bool,
+    /// The server deleted the row, but its unpushed edit could not be set
+    /// aside: it is kept, and not pushed, which would bring it back to life.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted_on_server: bool,
+    /// On a tag deleted here: the tasks another device put it on before the
+    /// delete reached the server. Undoing the delete gives them the tag back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlinked_tasks: Vec<String>,
 }
 
 impl SyncMetadata {
@@ -39,6 +53,9 @@ impl SyncMetadata {
             last_synced_at: Some(now.clone()),
             locally_modified_at: now,
             write_seq: 0,
+            server_may_have: false,
+            deleted_on_server: false,
+            unlinked_tasks: Vec::new(),
         }
     }
 
@@ -48,6 +65,9 @@ impl SyncMetadata {
             last_synced_at: None,
             locally_modified_at: Utc::now().to_rfc3339(),
             write_seq: 0,
+            server_may_have: false,
+            deleted_on_server: false,
+            unlinked_tasks: Vec::new(),
         }
     }
 
@@ -64,6 +84,21 @@ impl SyncMetadata {
     pub(crate) fn mark_synced(&mut self) {
         self.sync_state = SyncState::Synced;
         self.last_synced_at = Some(Utc::now().to_rfc3339());
+        self.server_may_have = false;
+        self.deleted_on_server = false;
+    }
+
+    /// The row is wanted here, whether or not the server still has it: sent
+    /// with the next push, and kept when a pull lacks it.
+    pub(crate) fn mark_restored(&mut self) {
+        self.sync_state = SyncState::New;
+        self.server_may_have = true;
+        self.locally_modified_at = Utc::now().to_rfc3339();
+    }
+
+    /// Nothing of this row ever left this computer.
+    pub(crate) fn is_local_only(&self) -> bool {
+        self.sync_state == SyncState::New && !self.server_may_have
     }
 
     pub(crate) const fn needs_sync(&self) -> bool {

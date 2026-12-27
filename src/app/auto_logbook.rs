@@ -73,8 +73,8 @@ impl App {
     /// - the last sweep was over an hour ago;
     /// - the account may edit. A lapsed account's refusal notice would
     ///   otherwise appear for a write the user didn't ask for;
-    /// - at least one row qualifies. An empty write would raise
-    ///   `sync.in_flight` with no push behind it.
+    /// - at least one row qualifies. An empty write would
+    ///   signal a push for nothing.
     pub(crate) fn maybe_queue_auto_logbook(&mut self, now: Instant, wall: DateTime<Utc>) -> bool {
         let auto = &self.sync.auto_logbook;
         if !auto.enabled || !auto.contact_pending {

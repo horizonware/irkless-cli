@@ -319,18 +319,19 @@ impl StoreHandler {
 
     // -- Undo/redo replay ---------------------------------------------------
 
-    /// Replay an undo/redo entry under the sync-race guard: while a push is
-    /// in flight and the entry touches a still-dirty row, defer (the entry
-    /// stays put) and retry after a cooldown. Otherwise replay and reload.
-    async fn run_history(&self, ctx: &MutationContext, request: HistoryRequest) -> MutationOutcome {
+    /// Replay an undo/redo entry under the sync-race guard: while a push
+    /// that may include one of its rows runs, defer (the entry stays put) and
+    /// retry after a cooldown; the push is asked to stop after its current
+    /// row. Otherwise replay and reload. Check and replay
+    /// share one store lock, so no pass can read the rows in between.
+    async fn run_history(&self, request: HistoryRequest) -> MutationOutcome {
         let HistoryRequest { dir, view, entry } = request;
-        let blocked = {
-            let store = self.store.lock().await;
-            crate::undo::referenced_ids(&entry)
-                .iter()
-                .any(|(k, id)| Self::kind_needs_sync(&store, *k, id))
-        };
-        if ctx.sync_in_flight && blocked {
+        let store = self.store.lock().await;
+        if crate::undo::referenced_ids(&entry)
+            .iter()
+            .any(|(kind, id)| Self::push_may_include(&store, *kind, id))
+        {
+            store.push_gate().ask();
             return MutationOutcome {
                 deferred: Some(Deferred {
                     retry_after: Duration::from_millis(300),
@@ -340,12 +341,11 @@ impl StoreHandler {
             };
         }
 
-        let replay = self.replay(&entry, dir).await;
+        store.push_gate().thank();
+        let replay = Self::replay(&store, &entry, dir);
         // A partial replay changed the store too: show what landed.
-        let workspace = {
-            let store = self.store.lock().await;
-            store.load_workspace().unwrap_or_default()
-        };
+        let workspace = store.load_workspace().unwrap_or_default();
+        drop(store);
         let feedback = match (dir, replay.ok) {
             (Direction::Undo, true) => Feedback::Undone {
                 label: entry.label,
@@ -610,10 +610,10 @@ impl MutationHandler for StoreHandler {
 
     async fn handle_history(
         &self,
-        ctx: &MutationContext,
+        _ctx: &MutationContext,
         request: HistoryRequest,
     ) -> MutationOutcome {
-        self.run_history(ctx, request).await
+        self.run_history(request).await
     }
 
     async fn handle_permanent_delete(
