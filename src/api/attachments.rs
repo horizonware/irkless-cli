@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use super::Client;
 use super::http::{Lane, upload_timeout};
+use super::{Client, body};
 use crate::core::attachments::AttachParent;
 use crate::models::Attachment;
 
@@ -128,7 +128,7 @@ impl Client {
             .map_err(|e| anyhow::anyhow!(describe_send_error("Upload", &e)))?;
 
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = body::read_short_text(resp).await.unwrap_or_default();
         if !status.is_success() {
             return Err(anyhow::anyhow!(server_error_text("Upload", status, &body)));
         }
@@ -160,7 +160,7 @@ impl Client {
             return Err(AttachmentMissing.into());
         }
         if !status.is_success() {
-            let body = tokio::time::timeout(stall, resp.text())
+            let body = tokio::time::timeout(stall, body::read_short_text(resp))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -220,10 +220,11 @@ impl Client {
             .await
             .map_err(|e| anyhow::anyhow!(describe_send_error("Refresh", &e)))?;
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            let body = body::read_short_text(resp).await.unwrap_or_default();
             return Err(anyhow::anyhow!(server_error_text("Refresh", status, &body)));
         }
+        let body = body::read_text(resp).await.unwrap_or_default();
         let parent: Parent = serde_json::from_str(&body)
             .context("Refresh succeeded but the reply was unreadable")?;
         Ok(parent.attachments.unwrap_or_default())
@@ -243,7 +244,7 @@ impl Client {
         if status.is_success() {
             return Ok(());
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = body::read_short_text(resp).await.unwrap_or_default();
         Err(anyhow::anyhow!(server_error_text("Delete", status, &body)))
     }
 }

@@ -5,6 +5,7 @@
 
 mod attachments;
 pub(crate) use attachments::{AttachmentMissing, AttachmentTooLarge, DownloadLimit};
+mod body;
 mod export;
 pub(crate) use export::ExportBody;
 mod http;
@@ -231,7 +232,7 @@ impl Client {
             return Err(anyhow::anyhow!("{refused}"));
         }
 
-        resp.json()
+        body::read_short_json(resp)
             .await
             .context("Failed to parse Cognito login response")
     }
@@ -315,7 +316,7 @@ impl Client {
         // Missing fields default (see `SignOutEverywhereResult`), but a body
         // that isn't that object at all is an error, not a silent "0 sessions,
         // not signed out" that reads like the server's verdict.
-        let body = resp.text().await?;
+        let body = body::read_short_text(resp).await?;
         serde_json::from_str(&body).map_err(|e| {
             warn!("sign-out-everywhere: unreadable 200 body: {e}");
             anyhow::anyhow!("the server's reply couldn't be read")
@@ -338,7 +339,7 @@ impl Client {
             ));
         }
 
-        let user: User = resp.json().await?;
+        let user: User = body::read_json(resp).await?;
         Ok(user)
     }
 
@@ -413,7 +414,7 @@ impl Client {
             return Err(response_error("Fetch sync data", resp).await);
         }
 
-        let text = resp.text().await?;
+        let text = body::read_text(resp).await?;
         let sync_data: SyncData = match serde_json::from_str(&text) {
             Ok(d) => d,
             Err(e) => {
@@ -492,7 +493,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(response_error("empty trash", resp).await);
         }
-        let text = resp.text().await?;
+        let text = body::read_text(resp).await?;
         if text.trim().is_empty() {
             return Ok(EmptyTrashResult::default());
         }
@@ -514,7 +515,7 @@ impl Client {
             return Err(response_error(&format!("fetch changes since {since}"), resp).await);
         }
 
-        let text = resp.text().await?;
+        let text = body::read_text(resp).await?;
         let sync_data: SyncData = serde_json::from_str(&text)
             .with_context(|| format!("Failed to parse sync changes response since {since}"))?;
         Ok(sync_data)
@@ -549,8 +550,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(response_error("fetch billing summary", resp).await);
         }
-        let body: serde_json::Value = resp
-            .json()
+        let body: serde_json::Value = body::read_json(resp)
             .await
             .context("Failed to parse the billing summary")?;
         Ok(AccountStanding::from_billing(&body))
@@ -575,8 +575,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(response_error(&format!("upsert {entity_type}/{id}"), resp).await);
         }
-        let result: T = resp
-            .json()
+        let result: T = body::read_json(resp)
             .await
             .with_context(|| format!("Failed to parse upsert {entity_type}/{id} response"))?;
         Ok(result)
@@ -585,7 +584,7 @@ impl Client {
 
 async fn response_error(operation: &str, resp: reqwest::Response) -> anyhow::Error {
     let status = resp.status();
-    let body = match resp.text().await {
+    let body = match body::read_short_text(resp).await {
         Ok(text) => cap_response_body(&text),
         Err(e) => format!("<failed to read response body: {e}>"),
     };

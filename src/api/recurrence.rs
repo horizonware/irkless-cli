@@ -10,7 +10,7 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use super::{Client, attachments::server_error_text};
+use super::{Client, attachments::server_error_text, body};
 use crate::models::Task;
 
 /// What `PUT /tasks/{id}/recurrence` tells us we can use: the template id.
@@ -40,11 +40,10 @@ impl Client {
             .map_err(|e| send_error("Repeat", &e))?;
         let status = resp.status();
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
+            let text = body::read_short_text(resp).await.unwrap_or_default();
             return Err(anyhow::anyhow!(server_error_text("Repeat", status, &text)));
         }
-        let text = resp
-            .text()
+        let text = body::read_text(resp)
             .await
             .context("Repeat saved but the reply could not be read")?;
         template_id_of(&text).context("Repeat saved but the reply named no template")
@@ -67,7 +66,7 @@ impl Client {
         if status.is_success() || matches!(status.as_u16(), 400 | 404) {
             return Ok(());
         }
-        let text = resp.text().await.unwrap_or_default();
+        let text = body::read_short_text(resp).await.unwrap_or_default();
         Err(anyhow::anyhow!(server_error_text(
             "Stop repeating",
             status,
@@ -99,14 +98,15 @@ impl Client {
             .await
             .map_err(|e| send_error("Reading the task", &e))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            let text = body::read_short_text(resp).await.unwrap_or_default();
             return Err(anyhow::anyhow!(server_error_text(
                 "Reading the task",
                 status,
                 &text
             )));
         }
+        let text = body::read_text(resp).await.unwrap_or_default();
         serde_json::from_str(&text).context("The server's task reply was unreadable")
     }
 }

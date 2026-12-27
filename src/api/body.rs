@@ -9,22 +9,36 @@ use serde::de::DeserializeOwned;
 /// above any real account.
 const MAX_BODY: usize = 256 * 1024 * 1024;
 
-/// The whole body, or an error once it is known to pass [`MAX_BODY`].
-pub(crate) async fn read_bytes(resp: Response) -> Result<Vec<u8>> {
-    read_up_to(resp, MAX_BODY).await
+/// Largest body accepted where a short one is expected: an error, or the
+/// answer to a sign-in request.
+const MAX_SHORT_BODY: usize = 1024 * 1024;
+
+/// The user's data as text; invalid UTF-8 becomes replacement characters.
+pub(super) async fn read_text(resp: Response) -> Result<String> {
+    Ok(text(read_up_to(resp, MAX_BODY).await?))
 }
 
-/// [`read_bytes`] as text; invalid UTF-8 becomes replacement characters.
-pub(crate) async fn read_text(resp: Response) -> Result<String> {
-    let bytes = read_bytes(resp).await?;
-    Ok(String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+/// The user's data parsed as JSON.
+pub(super) async fn read_json<T: DeserializeOwned>(resp: Response) -> Result<T> {
+    json(&read_up_to(resp, MAX_BODY).await?)
 }
 
-/// [`read_bytes`] parsed as JSON.
-pub(crate) async fn read_json<T: DeserializeOwned>(resp: Response) -> Result<T> {
-    let bytes = read_bytes(resp).await?;
-    serde_json::from_slice(&bytes).context("The server's reply is not the expected JSON")
+/// [`read_text`] for an error or a sign-in answer.
+pub(super) async fn read_short_text(resp: Response) -> Result<String> {
+    Ok(text(read_up_to(resp, MAX_SHORT_BODY).await?))
+}
+
+/// [`read_json`] for a sign-in answer.
+pub(super) async fn read_short_json<T: DeserializeOwned>(resp: Response) -> Result<T> {
+    json(&read_up_to(resp, MAX_SHORT_BODY).await?)
+}
+
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+fn json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes).context("The server's reply is not the expected JSON")
 }
 
 /// Refuses on a declared length over `max` before reading anything. The
@@ -60,7 +74,9 @@ fn too_large(max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::test_server::serve_raw;
+    use crate::api::HttpStatusError;
+    use crate::api::test_server::{client_for, serve_raw};
+    use crate::environment::Environment;
 
     async fn fetch(raw: &[u8]) -> Response {
         let (url, _server) = serve_raw(raw.to_vec()).await;
@@ -89,8 +105,33 @@ mod tests {
     async fn a_declared_length_over_the_limit_is_refused_unread() {
         // Only the headers arrive: reading on would end in "cut short".
         let huge = b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\n";
-        let err = read_bytes(fetch(huge).await).await.unwrap_err();
+        let err = read_text(fetch(huge).await).await.unwrap_err();
         assert_eq!(err.to_string(), "The server's reply is larger than 256 MiB");
+        let err = read_short_text(fetch(huge).await).await.unwrap_err();
+        assert_eq!(err.to_string(), "The server's reply is larger than 1 MiB");
+        let err = read_short_json::<u8>(fetch(huge).await).await.unwrap_err();
+        assert_eq!(err.to_string(), "The server's reply is larger than 1 MiB");
+    }
+
+    #[tokio::test]
+    async fn a_client_refuses_a_large_error_but_keeps_its_status() {
+        let raw = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 1048577\r\n\r\n";
+        let (url, _server) = serve_raw(raw.to_vec()).await;
+        let (client, _dir) = client_for(url);
+        let err = client.fetch_sync_data().await.unwrap_err();
+        let http = err.downcast_ref::<HttpStatusError>().unwrap();
+        assert_eq!(http.status, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        assert!(http.body.contains("larger than 1 MiB"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_client_refuses_a_large_answer_to_a_sign_in() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n";
+        let (url, _server) = serve_raw(raw.to_vec()).await;
+        let (mut client, _dir) = client_for(url);
+        let login = client.login("me@example.com", "pw", &Environment::Qa).await;
+        let err = login.unwrap_err();
+        assert!(format!("{err:#}").contains("larger than 1 MiB"), "{err:#}");
     }
 
     #[tokio::test]
