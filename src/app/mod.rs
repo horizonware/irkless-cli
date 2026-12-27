@@ -32,6 +32,7 @@ pub(crate) mod attachments;
 pub(crate) mod auto_logbook;
 pub(crate) mod forms;
 mod state;
+pub(crate) use display::image_decode::DECODE_THREAD;
 pub(crate) use state::modal_state::*;
 pub(crate) use state::ui_groups::*;
 mod display;

@@ -8,6 +8,7 @@ use std::io::{self, IsTerminal, Read, Write};
 
 use crate::api::Client;
 use crate::api::session::SessionEnded;
+use crate::core::sanitize::sanitize_line;
 use crate::environment::Environment;
 use crate::profile::{self, ResolvedProfile};
 
@@ -26,15 +27,18 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
         let email = profile_username(profile)?.to_string();
         println!(
             "Irkless Login ({env}, profile: {}) — credential stdin",
-            profile.display_name()
+            sanitize_line(profile.display_name())
         );
         (email, read_credential_stdin()?)
     } else {
-        println!("Irkless Login ({env}, profile: {})", profile.display_name());
+        println!(
+            "Irkless Login ({env}, profile: {})",
+            sanitize_line(profile.display_name())
+        );
         println!("{}\n", "=".repeat(14 + env.label().len()));
 
         let email = if let Some(saved) = &profile.config.username {
-            print!("Email [{saved}]: ");
+            print!("Email [{}]: ", sanitize_line(saved));
             io::stdout().flush()?;
             let mut email = String::new();
             io::stdin().read_line(&mut email)?;
@@ -73,7 +77,7 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
             Ok(())
         }
         Err(e) => {
-            eprintln!("\n✗ Login failed: {e}");
+            eprintln!("\n✗ Login failed: {}", sanitize_line(&e.to_string()));
             Err(e)
         }
     }
@@ -85,7 +89,7 @@ pub(crate) async fn handle_status(profile: &ResolvedProfile) -> Result<()> {
     println!("==================");
     println!(
         "Profile:     {} ({})",
-        profile.display_name(),
+        sanitize_line(profile.display_name()),
         profile.slug()
     );
     println!(
@@ -117,11 +121,14 @@ pub(crate) async fn handle_status(profile: &ResolvedProfile) -> Result<()> {
                     println!("✓ Token is valid");
                     println!("  Logged in as: {}", user.email);
                 }
-                Err(e) => println!("✗ Token is invalid or API is unreachable: {e}"),
+                Err(e) => println!(
+                    "✗ Token is invalid or API is unreachable: {}",
+                    sanitize_line(&e.to_string())
+                ),
             }
         }
         Ok(false) => println!("✗ No token found. Please run 'irkless login'"),
-        Err(e) => println!("Error loading token: {e}"),
+        Err(e) => println!("Error loading token: {}", sanitize_line(&e.to_string())),
     }
     Ok(())
 }
@@ -210,11 +217,18 @@ fn ask_password(reason: &str, email: &str, credential_stdin: bool) -> Result<Opt
     if !io::stdin().is_terminal() {
         return Ok(None);
     }
-    println!("{reason}");
-    println!("Email: {email}");
-    print!("Password: ");
+    print!("{}", password_prompt(reason, email));
     io::stdout().flush()?;
     Ok(Some(rpassword::read_password()?))
+}
+
+/// Both come from files: a profile's name and the saved or signed-in email.
+fn password_prompt(reason: &str, email: &str) -> String {
+    format!(
+        "{}\nEmail: {}\nPassword: ",
+        sanitize_line(reason),
+        sanitize_line(email)
+    )
 }
 
 fn missing_online_auth_error(profile: &ResolvedProfile, env: &Environment) -> anyhow::Error {
@@ -274,6 +288,14 @@ mod tests {
             data_dir: profile::profile_data_dir(&PathBuf::from(root_dir), Environment::Qa),
             environment: Environment::Qa,
         }
+    }
+
+    #[test]
+    fn the_password_prompt_is_three_printable_lines() {
+        assert_eq!(
+            password_prompt("Profile 'a\u{1b}[2J' ended.", "me@x.io\nforged\u{9b}"),
+            "Profile 'a' ended.\nEmail: me@x.io forged\u{fffd}\nPassword: "
+        );
     }
 
     #[test]

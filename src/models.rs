@@ -8,7 +8,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub(crate) struct User {
     pub id: String,
+    /// Shown by `irkless status`, so made safe to print as it is read.
+    #[serde(deserialize_with = "printable_line")]
     pub email: String,
+}
+
+fn printable_line<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    String::deserialize(deserializer).map(|text| crate::core::sanitize::sanitize_line(&text))
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]

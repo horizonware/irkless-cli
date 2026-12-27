@@ -8,7 +8,10 @@
 //! so the MIME type can only veto the in-app text view (a binary type on a
 //! `.txt` name); it never widens what may be opened. Text shown in the app
 //! is capped, must be UTF-8, and is stripped of control characters and
-//! terminal escape sequences, because the file content is untrusted.
+//! terminal escape sequences (`core::sanitize`), because the file content is
+//! untrusted.
+
+use super::sanitize::sanitize;
 
 /// Read in the in-app viewer. `svg` is XML that a browser would run script
 /// in, so it is shown as text rather than handed to the system viewer.
@@ -36,9 +39,6 @@ pub(crate) const TEXT_CAP_BYTES: usize = 1024 * 1024;
 
 /// How many leading bytes are checked for NUL, the mark of a binary file.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
-
-/// Spaces a tab expands to in the viewer.
-const TAB_WIDTH: usize = 4;
 
 /// What opening an attachment does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,97 +142,6 @@ pub(crate) fn prepare_text(bytes: &[u8]) -> Result<TextDoc, NotText> {
         sanitize(text).split('\n').map(str::to_string).collect()
     };
     Ok(TextDoc { lines, truncated })
-}
-
-/// One line of untrusted text (a file name) made safe to draw: line breaks
-/// become spaces, the rest as [`sanitize`].
-pub(crate) fn sanitize_line(text: &str) -> String {
-    sanitize(text).replace('\n', " ")
-}
-
-/// Make untrusted text safe to draw in a terminal. Escape sequences (CSI,
-/// OSC and two-byte `ESC x`) are dropped whole; CRLF and lone CR become LF;
-/// tabs expand to spaces; every other C0/C1 control, DEL and the bidi
-/// override/isolate marks (which can reorder what the eye sees) become
-/// U+FFFD.
-pub(crate) fn sanitize(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => {
-                if skip_escape(&mut chars) {
-                    out.push('\n');
-                }
-            }
-            '\r' => {
-                if chars.peek() != Some(&'\n') {
-                    out.push('\n');
-                }
-            }
-            '\n' => out.push('\n'),
-            '\t' => out.extend(std::iter::repeat_n(' ', TAB_WIDTH)),
-            c if c.is_control() || is_bidi_control(c) => out.push('\u{FFFD}'),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Consume the rest of an escape sequence whose `ESC` was just read. An
-/// unterminated sequence ends at a line break, so a stray `ESC ]` can't
-/// swallow the rest of the file; returns true when it ended on one (the
-/// caller keeps the break).
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
-    match chars.next() {
-        // CSI: parameters and intermediates up to a final byte `@`..=`~`.
-        Some('[') => {
-            for c in chars.by_ref() {
-                if c == '\n' {
-                    return true;
-                }
-                if ('@'..='~').contains(&c) {
-                    break;
-                }
-            }
-        }
-        // OSC / DCS / APC / PM / SOS: up to BEL or the string terminator.
-        Some(']' | 'P' | '_' | '^' | 'X') => {
-            while let Some(c) = chars.next() {
-                if c == '\n' {
-                    return true;
-                }
-                // BEL, or C1 ST (U+009C), ends the string.
-                if c == '\u{7}' || c == '\u{9c}' {
-                    break;
-                }
-                if c == '\u{1b}' && chars.peek() == Some(&'\\') {
-                    chars.next();
-                    break;
-                }
-            }
-        }
-        Some('\n') => return true,
-        // Two-byte sequences (`ESC c`, `ESC 7`, …): the second char goes too.
-        _ => {}
-    }
-    false
-}
-
-/// Invisible marks that can reorder or hide what the eye sees: bidi
-/// embeddings, overrides, isolates and marks (LRM, RLM, ALM), and the
-/// zero-width space, joiners, word joiner and BOM. (A leading BOM is
-/// stripped before this; ZWJ emoji sequences show split.)
-const fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{061C}'
-            | '\u{2060}'
-            | '\u{FEFF}'
-    )
 }
 
 /// Windows device names, which can't be a file's stem whatever follows.
@@ -467,70 +376,14 @@ mod tests {
     }
 
     #[test]
-    fn escape_sequences_are_dropped_whole() {
-        assert_eq!(sanitize("\u{1b}[31mred\u{1b}[0m"), "red");
-        assert_eq!(sanitize("\u{1b}[2J\u{1b}[1;1Hx"), "x");
-        // OSC 8 hyperlink and OSC 52 clipboard write, BEL- and ST-terminated.
-        assert_eq!(
-            sanitize("\u{1b}]8;;https://evil\u{7}link\u{1b}]8;;\u{7}"),
-            "link"
-        );
-        assert_eq!(sanitize("a\u{1b}]52;c;Zm9v\u{1b}\\b"), "ab");
-        assert_eq!(sanitize("\u{1b}cafter"), "after");
-        assert_eq!(sanitize("tail\u{1b}"), "tail");
-    }
-
-    #[test]
-    fn an_unterminated_escape_ends_at_the_line_break() {
-        assert_eq!(sanitize("a\u{1b}]0;title\nrest\nmore"), "a\nrest\nmore");
-        assert_eq!(sanitize("a\u{1b}P1;2\nrest"), "a\nrest");
-        assert_eq!(sanitize("a\u{1b}[12\nrest"), "a\nrest");
-        assert_eq!(sanitize("a\u{1b}\nrest"), "a\nrest");
-    }
-
-    #[test]
     fn an_empty_file_has_no_lines() {
         assert_eq!(prepare_text(b"").unwrap().lines, Vec::<String>::new());
         assert_eq!(prepare_text("\u{FEFF}".as_bytes()).unwrap().lines.len(), 0);
-    }
-
-    #[test]
-    fn other_controls_and_bidi_overrides_become_replacement_chars() {
-        assert_eq!(
-            sanitize("a\u{7}b\u{8}c\u{7f}d"),
-            "a\u{FFFD}b\u{FFFD}c\u{FFFD}d"
-        );
-        // C1 CSI (U+009B) is a single-char escape on some terminals.
-        assert_eq!(sanitize("x\u{9b}31my"), "x\u{FFFD}31my");
-        assert_eq!(sanitize("ab\u{202E}cd\u{2066}"), "ab\u{FFFD}cd\u{FFFD}");
-        assert_eq!(sanitize("\tx"), "    x");
-        assert_eq!(sanitize_line("two\nlines\u{1b}[1m"), "two lines");
-    }
-
-    #[test]
-    fn invisible_marks_and_zero_width_characters_are_shown() {
-        for c in [
-            '\u{200E}', '\u{200F}', '\u{061C}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}',
-            '\u{FEFF}',
-        ] {
-            assert_eq!(
-                sanitize(&format!("a{c}b")),
-                "a\u{FFFD}b",
-                "{:04X}",
-                c as u32
-            );
-        }
         // Only a leading BOM is dropped silently.
         assert_eq!(
             prepare_text("\u{FEFF}a\u{FEFF}b".as_bytes()).unwrap().lines,
             ["a\u{FFFD}b"]
         );
-    }
-
-    #[test]
-    fn an_osc_ends_at_a_c1_string_terminator() {
-        assert_eq!(sanitize("a\u{1b}]0;title\u{9c}visible"), "avisible");
-        assert_eq!(sanitize("a\u{1b}P1$q\u{9c}b"), "ab");
     }
 
     #[test]

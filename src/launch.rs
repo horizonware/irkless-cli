@@ -181,7 +181,10 @@ async fn fetch_and_cache_workspace(
                 return Ok(Some(standing));
             }
             error!("Failed to fetch data: {e}");
-            eprintln!("Failed to fetch data: {e}. Please check your token with 'irkless login'");
+            eprintln!(
+                "Failed to fetch data: {}. Please check your token with 'irkless login'",
+                crate::core::sanitize::sanitize_line(&e.to_string())
+            );
             return Err(fetch_sync_data_error(profile, env, e));
         }
     };

@@ -7,9 +7,9 @@
 //! account, this client is finished: it neither refreshes nor writes. Its stale session stays in memory on purpose, so every later
 //! request is refused the same way instead of loading whoever signed in next.
 
-use super::Client;
 use super::token_store::{AuthSession, Stored};
 use super::wire::CognitoLoginResponse;
+use super::{Client, body, shown_body};
 use crate::environment::Environment;
 use anyhow::Result;
 use log::{debug, info, warn};
@@ -231,8 +231,8 @@ impl Client {
         let resp = self.auth_request(&url)?.json(&body).send().await?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            warn!("Token refresh failed: {status} - {body}");
+            let body = body::read_short_text(resp).await.unwrap_or_default();
+            warn!("Token refresh failed: {status} - {}", shown_body(&body));
 
             // 401/403 is the server refusing the credential itself: revoked,
             // or otherwise dead. Say that signing in fixes it, and don't ask
@@ -249,7 +249,7 @@ impl Client {
             return Err(anyhow::anyhow!("Token refresh failed: {status}"));
         }
 
-        let refreshed: CognitoLoginResponse = resp.json().await?;
+        let refreshed: CognitoLoginResponse = body::read_short_json(resp).await?;
         let next = AuthSession {
             email: session.email.clone(),
             access_token: refreshed.access_token,

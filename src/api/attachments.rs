@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use super::Client;
 use super::http::{Lane, upload_timeout};
+use super::{Client, body};
 use crate::core::attachments::AttachParent;
 use crate::models::Attachment;
 
@@ -29,6 +29,24 @@ impl std::fmt::Display for AttachmentMissing {
 }
 
 impl std::error::Error for AttachmentMissing {}
+
+/// A download went past its [`DownloadLimit::Refuse`] cap and was dropped.
+#[derive(Debug)]
+pub(crate) struct AttachmentTooLarge {
+    limit: usize,
+}
+
+impl std::fmt::Display for AttachmentTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The file is larger than {} MiB",
+            self.limit / (1024 * 1024)
+        )
+    }
+}
+
+impl std::error::Error for AttachmentTooLarge {}
 
 /// How much of a download to keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,16 +75,15 @@ pub(crate) struct CappedDownload {
 
 /// The text to show for a non-2xx answer: the JSON body's `message` (or
 /// `detail`), else its `error`, which can be a bare code, else a generic line
-/// naming the status.
+/// naming the status. Safe to print.
 pub(super) fn server_error_text(action: &str, status: reqwest::StatusCode, body: &str) -> String {
     let from_body = serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| {
             ["message", "detail", "error"]
                 .iter()
-                .filter_map(|k| v.get(*k)?.as_str())
+                .filter_map(|k| v.get(*k)?.as_str().map(super::shown_body))
                 .find(|text| !text.trim().is_empty())
-                .map(str::to_string)
         });
     from_body.unwrap_or_else(|| format!("{action} failed ({status})"))
 }
@@ -111,7 +128,7 @@ impl Client {
             .map_err(|e| anyhow::anyhow!(describe_send_error("Upload", &e)))?;
 
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = body::read_short_text(resp).await.unwrap_or_default();
         if !status.is_success() {
             return Err(anyhow::anyhow!(server_error_text("Upload", status, &body)));
         }
@@ -143,7 +160,7 @@ impl Client {
             return Err(AttachmentMissing.into());
         }
         if !status.is_success() {
-            let body = tokio::time::timeout(stall, resp.text())
+            let body = tokio::time::timeout(stall, body::read_short_text(resp))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -168,7 +185,7 @@ impl Client {
             let room = cap.saturating_sub(bytes.len());
             if chunk.len() > room {
                 if let DownloadLimit::Refuse(_) = limit {
-                    anyhow::bail!("The file is larger than {} MiB", cap / (1024 * 1024));
+                    return Err(AttachmentTooLarge { limit: cap }.into());
                 }
                 bytes.extend_from_slice(&chunk[..room]);
                 return Ok(CappedDownload {
@@ -178,33 +195,6 @@ impl Client {
             }
             bytes.extend_from_slice(&chunk);
         }
-    }
-
-    /// `GET /api/attachments/{id}/download`: the file's bytes. A 404 is
-    /// [`AttachmentMissing`].
-    pub(crate) async fn fetch_attachment(&self, attachment_id: &str) -> Result<Vec<u8>> {
-        let url = format!("{}/attachments/{attachment_id}/download", self.base_url);
-        let resp = self
-            .authed_request_builder(reqwest::Method::GET, &url)
-            .await?
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!(describe_send_error("Download", &e)))?;
-        let status = resp.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(AttachmentMissing.into());
-        }
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!(server_error_text(
-                "Download", status, &body
-            )));
-        }
-        Ok(resp
-            .bytes()
-            .await
-            .context("Download was cut short")?
-            .to_vec())
     }
 
     /// The parent's current attachment list, from its item GET
@@ -230,10 +220,11 @@ impl Client {
             .await
             .map_err(|e| anyhow::anyhow!(describe_send_error("Refresh", &e)))?;
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            let body = body::read_short_text(resp).await.unwrap_or_default();
             return Err(anyhow::anyhow!(server_error_text("Refresh", status, &body)));
         }
+        let body = body::read_text(resp).await.unwrap_or_default();
         let parent: Parent = serde_json::from_str(&body)
             .context("Refresh succeeded but the reply was unreadable")?;
         Ok(parent.attachments.unwrap_or_default())
@@ -253,7 +244,7 @@ impl Client {
         if status.is_success() {
             return Ok(());
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = body::read_short_text(resp).await.unwrap_or_default();
         Err(anyhow::anyhow!(server_error_text("Delete", status, &body)))
     }
 }
@@ -313,7 +304,10 @@ mod tests {
             serve_once("404 Not Found", r#"{"detail":"Attachment not found"}"#).await;
         let (client, _tokens) = client_for(base);
 
-        let err = client.fetch_attachment("a1").await.unwrap_err();
+        let err = client
+            .download_attachment("a1", DownloadLimit::Refuse(1024), STALL)
+            .await
+            .unwrap_err();
 
         assert!(err.downcast_ref::<AttachmentMissing>().is_some(), "{err:#}");
         assert!(
@@ -416,6 +410,10 @@ mod tests {
             server_error_text("Upload", status, r#"{"message":"too big"}"#),
             "too big"
         );
+        assert_eq!(
+            server_error_text("Upload", status, r#"{"error":"no\u001b[2J\nway\u009b"}"#),
+            "no way\u{FFFD}"
+        );
     }
 
     #[test]
@@ -429,6 +427,7 @@ mod tests {
             (r#"{"error":"x","detail":"Bad date"}"#, "Bad date"),
             (r#"{"error":"No file uploaded"}"#, "No file uploaded"),
             (r#"{"error":"Too big","message":" "}"#, "Too big"),
+            (r#"{"error":"Too big","message":"\u001b[2J"}"#, "Too big"),
         ] {
             assert_eq!(server_error_text("Upload", status, body), expected);
         }
