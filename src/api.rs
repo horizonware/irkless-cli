@@ -183,22 +183,7 @@ impl Client {
         password: &str,
         env: &Environment,
     ) -> Result<()> {
-        let url = format!("{}/auth/cognito/login", self.base_url);
-        info!("Attempting Cognito login for: {email}");
-        let body = serde_json::json!({ "email": email, "password": password });
-        let resp = self.auth_request(&url)?.json(&body).send().await?;
-
-        if !resp.status().is_success() {
-            // Only the wording: the typed cause would print the raw reply
-            // under it.
-            let refused = refusal::explained("Sign-in", resp).await;
-            return Err(anyhow::anyhow!("{refused}"));
-        }
-
-        let cognito_resp: CognitoLoginResponse = resp
-            .json()
-            .await
-            .context("Failed to parse Cognito login response")?;
+        let cognito_resp = self.request_login(email, password).await?;
 
         // Cognito doesn't always hand back a refresh token. When it does,
         // use it. When it doesn't, carry over a previously-stored refresh
@@ -229,6 +214,25 @@ impl Client {
         self.save_auth_session(env, &session)?;
         info!("Cognito login successful, session saved");
         Ok(())
+    }
+
+    /// Exchange a password for tokens; stores nothing.
+    async fn request_login(&self, email: &str, password: &str) -> Result<CognitoLoginResponse> {
+        let url = format!("{}/auth/cognito/login", self.base_url);
+        info!("Attempting Cognito login for: {email}");
+        let body = serde_json::json!({ "email": email, "password": password });
+        let resp = self.auth_request(&url)?.json(&body).send().await?;
+
+        if !resp.status().is_success() {
+            // Only the wording: the typed cause would print the raw reply
+            // under it.
+            let refused = refusal::explained("Sign-in", resp).await;
+            return Err(anyhow::anyhow!("{refused}"));
+        }
+
+        resp.json()
+            .await
+            .context("Failed to parse Cognito login response")
     }
 
     /// Ask the server to revoke this device's credential.

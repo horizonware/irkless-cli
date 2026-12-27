@@ -40,18 +40,25 @@ pub(super) fn client_with_limits(base_url: String, limits: Limits) -> (Client, t
 /// saw — the count matters as much as the content: a logout that quietly
 /// refreshed first shows up as two requests. Reads one chunk per request.
 pub(crate) async fn serve_seq(responses: Vec<&'static str>) -> (String, JoinHandle<Vec<String>>) {
+    serve_replies(responses.into_iter().map(|body| ("200 OK", body)).collect()).await
+}
+
+/// [`serve_seq`] with a status line for each body.
+pub(crate) async fn serve_replies(
+    responses: Vec<(&'static str, &'static str)>,
+) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
         let mut seen = Vec::new();
-        for body in responses {
+        for (status_line, body) in responses {
             let Some(mut socket) = accept(&listener).await else {
                 break;
             };
             let mut buf = vec![0u8; 8192];
             let n = socket.read(&mut buf).await.unwrap_or(0);
             seen.push(String::from_utf8_lossy(&buf[..n]).to_string());
-            respond(&mut socket, "200 OK", body).await;
+            respond(&mut socket, status_line, body).await;
         }
         seen
     });

@@ -137,7 +137,35 @@ impl Client {
         self.refreshing.load(Ordering::Relaxed) > 0
     }
 
-    pub(super) async fn refresh_token_if_due(&self) -> Result<()> {
+    /// The account whose stored session the server refused to renew.
+    pub(crate) fn refused_account(&self) -> Option<String> {
+        let refused = self.refused_session.lock().ok()?;
+        Some(refused.as_ref()?.email.clone())
+    }
+
+    /// Sign the refused account in again. The new session is stored only over
+    /// the refused one: a newer sign-in to the same account is used instead,
+    /// and a sign-out or another account's sign-in meanwhile ends this client.
+    pub(crate) async fn login_again(&self, password: &str) -> Result<()> {
+        let refused = self.refused_session.lock().ok().and_then(|s| s.clone());
+        let (Some(env), Some(refused)) = (self.environment, refused) else {
+            anyhow::bail!("There is no refused session to replace");
+        };
+        let reply = self.request_login(&refused.email, password).await?;
+        let next = AuthSession {
+            email: refused.email.clone(),
+            access_token: reply.access_token,
+            id_token: reply.id_token,
+            // Never the old one: that is what the server refused.
+            refresh_token: reply.refresh_token,
+            expires_at: Self::expires_at_from_now(reply.expires_in),
+        };
+        let found = self.token_store.replace_if_current(&env, &refused, &next)?;
+        self.apply_stored_session(still_ours(found)?.unwrap_or(next));
+        Ok(())
+    }
+
+    pub(crate) async fn refresh_token_if_due(&self) -> Result<()> {
         let Some(env) = self.environment else {
             return Ok(());
         };
