@@ -36,6 +36,28 @@ pub(super) fn client_with_limits(base_url: String, limits: Limits) -> (Client, t
     (client, dir)
 }
 
+/// [`client_for`] signed in with a session that has expired, so its next
+/// request refreshes the token first.
+pub(crate) fn expired_client_for(base_url: String) -> (Client, tempfile::TempDir) {
+    let (client, dir) = client_for(base_url);
+    let session = super::token_store::AuthSession {
+        email: "me@example.com".to_string(),
+        access_token: "old".to_string(),
+        id_token: None,
+        refresh_token: Some("old-refresh".to_string()),
+        expires_at: 0,
+    };
+    client
+        .save_auth_session(&Environment::Qa, &session)
+        .unwrap();
+    (client, dir)
+}
+
+/// The token `client` sends now.
+pub(crate) fn token_of(client: &Client) -> Option<String> {
+    client.loaded_token()
+}
+
 /// Answers each request with the next canned body (200) and records what it
 /// saw — the count matters as much as the content: a logout that quietly
 /// refreshed first shows up as two requests. Reads one chunk per request.

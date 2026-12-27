@@ -182,6 +182,8 @@ impl App {
                     }
                 }
             }
+            // Info pane: save the attachment under the cursor to a folder.
+            KeyCode::Char('D') => return self.open_save_prompt(),
             KeyCode::Char('J') => self.reorder_task(1),
             KeyCode::Char('K') => self.reorder_task(-1),
             _ => return false,

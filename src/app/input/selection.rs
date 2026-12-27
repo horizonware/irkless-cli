@@ -2,7 +2,7 @@
 //! the sidebar or task list, jumping to a GTD view, and the sidebar
 //! last-project-in-area test used for drop placement.
 
-use super::super::{App, ForecastMode, MoveTarget, PendingMutation, SidebarItem};
+use super::super::{App, ForecastMode, MoveTarget, SidebarItem};
 
 impl App {
     pub(crate) fn move_selection(&mut self, delta: i32) {
@@ -125,8 +125,6 @@ impl App {
         } else if self.selected_column == 2 {
             // Info navigation
             self.move_info_selection(delta);
-            // Mark that we need to update image preview
-            self.enqueue_mutation(PendingMutation::ImagePreview);
         }
     }
 

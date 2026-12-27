@@ -74,10 +74,14 @@ pub(crate) enum PendingMutation {
     ToggleFlag(String),
     DeleteArea(String, DeleteAreaMode),
     UpdateNotes(String, String),
-    ImagePreview,
+    /// An image preview 404'd: drop or keep the row, by what the server said.
+    ReconcileMissingAttachment(crate::core::attachments::MissingFile),
     /// Download an attachment and open it (`att-viewers`): the text viewer
     /// or the system viewer. A read: never queued offline, never undoable.
     OpenAttachment(AttachParent, crate::models::Attachment),
+    /// Download an attachment and save it at this path. Reads the server and
+    /// writes only that file: allowed on a lapsed account, never undoable.
+    SaveAttachment(AttachParent, crate::models::Attachment, PathBuf),
     /// Upload a file to a task / project (`add-cli-attachments`): online-only,
     /// outside the `ChangeSet` / undo path.
     UploadAttachment(AttachParent, PathBuf),
@@ -146,7 +150,10 @@ impl PendingMutation {
     pub(crate) const fn is_read(&self) -> bool {
         matches!(
             self,
-            Self::ImagePreview | Self::OpenAttachment(..) | Self::FetchTemplateOf(_)
+            Self::ReconcileMissingAttachment(..)
+                | Self::OpenAttachment(..)
+                | Self::SaveAttachment(..)
+                | Self::FetchTemplateOf(_)
         )
     }
 }
@@ -173,9 +180,12 @@ impl PendingMutations {
         self.queue.is_empty()
     }
 
-    /// Drop every queued read ([`PendingMutation::is_read`]); writes stay.
+    /// Drop every queued read ([`PendingMutation::is_read`]); writes stay,
+    /// and so does a save, whose file the user asked to keep.
     pub(crate) fn drop_reads(&mut self) {
-        self.queue.retain(|mutation| !mutation.is_read());
+        self.queue.retain(|mutation| {
+            !mutation.is_read() || matches!(mutation, PendingMutation::SaveAttachment(..))
+        });
     }
 
     /// Take every queued upload out of the queue; their files, in order.

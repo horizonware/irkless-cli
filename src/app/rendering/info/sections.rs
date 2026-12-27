@@ -392,12 +392,19 @@ impl App {
                 Style::default()
             }
         };
-        let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        let tertiary = Style::default().fg(self.current_theme.text_tertiary);
+        let mut header = vec![Span::styled(
             "Attachments",
-            Style::default()
-                .add_modifier(Modifier::UNDERLINED)
-                .fg(self.current_theme.text_tertiary),
-        ))];
+            tertiary.add_modifier(Modifier::UNDERLINED),
+        )];
+        if let Some(InfoItem::Attachment(idx)) = selected
+            && attachments
+                .get(*idx)
+                .is_some_and(|a| a.expired_at.is_none())
+        {
+            header.push(Span::styled(" · D saves", tertiary));
+        }
+        let mut lines: Vec<Line> = vec![Line::from(header)];
         for (idx, att) in attachments.iter().enumerate() {
             // Server data: never let control characters reach the terminal.
             let name =

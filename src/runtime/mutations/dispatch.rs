@@ -116,8 +116,9 @@ pub(crate) async fn process_next_mutation_in(
             );
         }
         // Taken by `run_direct_call` above; the compiler can't see that.
-        PendingMutation::ImagePreview
+        PendingMutation::ReconcileMissingAttachment(..)
         | PendingMutation::OpenAttachment(..)
+        | PendingMutation::SaveAttachment(..)
         | PendingMutation::UploadAttachment(..)
         | PendingMutation::DeleteAttachment(..)
         | PendingMutation::SetRecurrence(_)
@@ -444,9 +445,16 @@ async fn run_direct_call(
     mutation: PendingMutation,
 ) -> Option<PendingMutation> {
     match mutation {
-        PendingMutation::ImagePreview => image_preview(app, handler).await,
+        PendingMutation::ReconcileMissingAttachment(missing) => app.apply_outcome(
+            handler
+                .handle_reconcile_missing_attachment(&app.mutation_context(), missing)
+                .await,
+        ),
         PendingMutation::OpenAttachment(parent, attachment) => {
             open_attachment(app, handler, ui, parent, attachment).await;
+        }
+        PendingMutation::SaveAttachment(parent, attachment, target) => {
+            super::save_attachment::dispatch(app, handler, ui, parent, attachment, target).await;
         }
         PendingMutation::UploadAttachment(parent, path) => {
             upload_attachment(app, handler, ui, parent, path).await;
@@ -518,21 +526,6 @@ fn clamp_sidebar_selection(app: &mut App) {
     }
 }
 
-/// `ImagePreview`: refresh the focused image; a 404 reconciles its parent.
-async fn image_preview(app: &mut App, handler: &dyn MutationHandler) {
-    let Some(client) = handler.image_client() else {
-        app.clear_image_preview();
-        return;
-    };
-    if let Some((parent, attachment)) = app.update_image_preview(client).await {
-        app.apply_outcome(
-            handler
-                .handle_missing_attachment(&app.mutation_context(), parent, attachment)
-                .await,
-        );
-    }
-}
-
 /// `UploadAttachment`. A cancelled one changes nothing here: the attachment
 /// is cached only once the server has confirmed it, and if the file did
 /// arrive the next sync brings it.
@@ -547,7 +540,7 @@ async fn upload_attachment(
     let transfer = Transfer {
         status: &format!("Uploading (Esc cancels): {name}"),
         finishing: Some("Finishing upload, then quitting. Esc cancels, q quits now"),
-        client: handler.image_client(),
+        client: handler.image_client().map(AsRef::as_ref),
     };
     let ctx = app.mutation_context();
     let call = handler.handle_upload_attachment(&ctx, parent, path);
@@ -600,7 +593,7 @@ async fn open_attachment(
         app.show_fetched_attachment(&attachment, Some(&bytes));
         return;
     }
-    let Some(client) = handler.image_client() else {
+    let Some(client) = handler.image_client().map(AsRef::as_ref) else {
         app.undo.feedback = Some("Opening attachments needs a connection".to_string());
         return;
     };
@@ -716,7 +709,7 @@ mod tests {
     async fn a_lapsed_account_still_runs_reads() {
         let mut app = app_with_task();
         app.sync.account = AccountStanding::Locked;
-        app.enqueue_mutation(PendingMutation::ImagePreview);
+        app.enqueue_mutation(PendingMutation::FetchTemplateOf("t1".to_string()));
 
         assert!(process_next_mutation(&mut app, &MockHandler).await);
 

@@ -4,6 +4,8 @@
 use super::{
     Commit, HistoryRequest, QuickAddRequest, bulk_label, conversion_ids, task_edit_patch_from_form,
 };
+use std::sync::Arc;
+
 use crate::api::Client;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{MutationContext, MutationOutcome, UiEffect};
@@ -51,13 +53,25 @@ pub(crate) trait MutationHandler {
         mode: DeleteAreaMode,
     ) -> MutationOutcome;
     /// The client image previews download through; `None` = no previews.
-    fn image_client(&self) -> Option<&Client>;
-    /// An image preview 404'd: reconcile the attachment with the server.
+    fn image_client(&self) -> Option<&Arc<Client>>;
+    /// A file is missing on the server, which has said what it lists now.
+    async fn handle_reconcile_missing_attachment(
+        &self,
+        ctx: &MutationContext,
+        missing: crate::core::attachments::MissingFile,
+    ) -> MutationOutcome;
+    /// An open or a save 404'd: ask the server, then reconcile.
     async fn handle_missing_attachment(
         &self,
         ctx: &MutationContext,
         parent: AttachParent,
         attachment: Attachment,
+    ) -> MutationOutcome;
+    /// Save an attachment to a file: from the cache, else downloaded.
+    async fn handle_save_attachment(
+        &self,
+        ctx: &MutationContext,
+        request: crate::app::attachments::save::SaveRequest,
     ) -> MutationOutcome;
     /// Upload a file to a task / project: online-only, no undo entry.
     async fn handle_upload_attachment(

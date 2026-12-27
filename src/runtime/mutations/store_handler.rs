@@ -54,7 +54,7 @@ mod entity_tests;
 #[cfg(test)]
 mod follow_up_tests;
 #[cfg(test)]
-mod handler_tests;
+pub(super) mod handler_tests;
 #[cfg(test)]
 mod hierarchy_tests;
 #[cfg(test)]
@@ -76,7 +76,7 @@ pub(crate) struct StoreHandler {
     pub(crate) store: Arc<Mutex<Store>>,
     pub(crate) sync_cmd_tx: mpsc::Sender<sync::SyncCommand>,
     /// Remote client for operations that cannot be satisfied from local JSON.
-    pub(crate) client: Option<Client>,
+    pub(crate) client: Option<Arc<Client>>,
 }
 
 impl StoreHandler {
@@ -506,8 +506,16 @@ impl MutationHandler for StoreHandler {
         }
     }
 
-    fn image_client(&self) -> Option<&Client> {
+    fn image_client(&self) -> Option<&Arc<Client>> {
         self.client.as_ref()
+    }
+
+    async fn handle_reconcile_missing_attachment(
+        &self,
+        _ctx: &MutationContext,
+        missing: crate::core::attachments::MissingFile,
+    ) -> MutationOutcome {
+        self.reconcile_missing_attachment(missing).await
     }
 
     async fn handle_missing_attachment(
@@ -519,8 +527,23 @@ impl MutationHandler for StoreHandler {
         let Some(client) = &self.client else {
             return MutationOutcome::default();
         };
-        self.reconcile_missing_attachment_with(client, parent, attachment)
+        self.reconcile_missing_attachment_with(client.as_ref(), parent, attachment)
             .await
+    }
+
+    async fn handle_save_attachment(
+        &self,
+        ctx: &MutationContext,
+        request: crate::app::attachments::save::SaveRequest,
+    ) -> MutationOutcome {
+        let (parent, attachment) = (request.parent.clone(), request.attachment.clone());
+        match super::save_attachment::save(self.client.as_deref(), request).await {
+            Some(outcome) => outcome,
+            None => {
+                self.handle_missing_attachment(ctx, parent, attachment)
+                    .await
+            }
+        }
     }
 
     async fn handle_upload_attachment(
@@ -529,7 +552,7 @@ impl MutationHandler for StoreHandler {
         parent: AttachParent,
         path: std::path::PathBuf,
     ) -> MutationOutcome {
-        let api = self.client.as_ref().map(|c| c as &dyn AttachmentApi);
+        let api = self.client.as_deref().map(|c| c as &dyn AttachmentApi);
         self.upload_attachment_with(api, parent, path).await
     }
 
@@ -539,7 +562,7 @@ impl MutationHandler for StoreHandler {
         parent: AttachParent,
         attachment_id: String,
     ) -> MutationOutcome {
-        let api = self.client.as_ref().map(|c| c as &dyn AttachmentApi);
+        let api = self.client.as_deref().map(|c| c as &dyn AttachmentApi);
         self.delete_attachment_with(ctx, api, parent, attachment_id)
             .await
     }
@@ -549,7 +572,7 @@ impl MutationHandler for StoreHandler {
         _ctx: &MutationContext,
         write: RecurrenceWrite,
     ) -> MutationOutcome {
-        let api = self.client.as_ref().map(|c| c as &dyn RecurrenceApi);
+        let api = self.client.as_deref().map(|c| c as &dyn RecurrenceApi);
         self.set_recurrence_with(api, write).await
     }
 
@@ -558,7 +581,7 @@ impl MutationHandler for StoreHandler {
         _ctx: &MutationContext,
         template_id: String,
     ) -> MutationOutcome {
-        let api = self.client.as_ref().map(|c| c as &dyn RecurrenceApi);
+        let api = self.client.as_deref().map(|c| c as &dyn RecurrenceApi);
         self.stop_recurrence_with(api, template_id).await
     }
 
@@ -567,7 +590,7 @@ impl MutationHandler for StoreHandler {
         ctx: &MutationContext,
         instance_id: String,
     ) -> MutationOutcome {
-        let api = self.client.as_ref().map(|c| c as &dyn RecurrenceApi);
+        let api = self.client.as_deref().map(|c| c as &dyn RecurrenceApi);
         self.fetch_template_with(ctx, api, instance_id).await
     }
 

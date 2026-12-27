@@ -38,6 +38,16 @@ pub(crate) enum AttachParent {
     Project(String),
 }
 
+/// An attachment whose file the server doesn't have, and what it says about
+/// the parent.
+#[derive(Clone, Debug)]
+pub(crate) struct MissingFile {
+    pub parent: AttachParent,
+    pub attachment: Attachment,
+    /// The parent's attachments now; `None` when the server didn't say.
+    pub listed: Option<Vec<Attachment>>,
+}
+
 impl AttachParent {
     /// The multipart text-part name and value naming the parent.
     pub(crate) fn form_field(&self) -> (&'static str, &str) {

@@ -4,9 +4,10 @@
 //! the selection and cycle it, `Enter` attaches the file the path names (or
 //! the selected one; a folder opens), `Esc` cancels. Mouse: a click selects
 //! an entry, a double click acts on it like `Enter` (a folder opens, a file
-//! attaches), the wheel moves the selection.
+//! attaches), the wheel moves the selection. Saving an attachment
+//! ([`super::save`]) uses the same keys; only `Enter` differs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -31,9 +32,13 @@ impl PathPromptState {
 
     /// The listing entries shown, as indices into `listing.entries`.
     pub(crate) fn matches(&self) -> Vec<usize> {
+        let segment = self.segment();
+        if self.save.is_some() {
+            return self.save_matches(&segment).unwrap_or_default();
+        }
         self.listing
             .as_ref()
-            .map(|l| filter(&l.entries, &self.segment()))
+            .map(|l| filter(&l.entries, &segment))
             .unwrap_or_default()
     }
 
@@ -63,18 +68,36 @@ impl PathPromptState {
         self.cycle = None;
         self.pristine = false;
         self.selected = 0;
+        self.set_browsing(false);
         self.refresh(home);
     }
 
     fn descend(&mut self, name: &str, home: Option<&Path>) {
         let dir_part = split_input(&self.input).0;
-        self.set_input(format!("{dir_part}{name}/"), home);
+        self.open_dir(format!("{dir_part}{name}/"), home);
+    }
+
+    /// Show the folder `dir_part` names; a save keeps its file name.
+    fn open_dir(&mut self, dir_part: String, home: Option<&Path>) {
+        let input = self.save_input_in(&dir_part, home).unwrap_or(dir_part);
+        self.set_input(input, home);
+    }
+
+    /// While saving: whether the user is choosing from the folder list.
+    fn set_browsing(&mut self, browsing: bool) {
+        if let Some(save) = self.save.as_mut() {
+            save.browsing = browsing;
+        }
     }
 
     /// One folder up, with the folder just left selected.
     fn go_up(&mut self, home: Option<&Path>) {
         let (up, left) = parent_input(&split_input(&self.input).0, home);
-        self.set_input(up, home);
+        self.open_dir(up, home);
+        self.select_folder(left);
+    }
+
+    fn select_folder(&mut self, left: Option<String>) {
         if let Some(left) = left
             && let Some(listing) = &self.listing
         {
@@ -95,7 +118,12 @@ impl PathPromptState {
         if count == 0 {
             return;
         }
-        self.selected = if down {
+        // While saving, the first press only shows where the selection is.
+        let shown = self.highlights();
+        self.set_browsing(true);
+        self.selected = if !shown {
+            self.selected.min(count - 1)
+        } else if down {
             next_row(self.selected, count)
         } else {
             self.selected.saturating_sub(1)
@@ -110,6 +138,7 @@ impl PathPromptState {
     /// input following while cycling, as `↑`/`↓` do.
     fn select_row(&mut self, index: usize) {
         self.selected = index;
+        self.set_browsing(true);
         self.error = None;
         if self.cycle.is_some() {
             self.complete_to_selection();
@@ -164,7 +193,10 @@ impl PathPromptState {
             && !matches!(dir_part.as_str(), "" | "/" | "~/")
             && parent_input(&dir_part, home).1.is_some();
         if climbs {
-            self.go_up(home);
+            // Deleting never brings a save's file name back.
+            let (up, left) = parent_input(&dir_part, home);
+            self.set_input(up, home);
+            self.select_folder(left);
         } else {
             let mut input = std::mem::take(&mut self.input);
             input.pop();
@@ -205,13 +237,23 @@ impl PathPromptState {
 }
 
 /// What `Enter` does with the picker as it stands.
-enum EnterAction {
-    Upload(std::path::PathBuf),
+pub(super) enum EnterAction {
+    Upload(PathBuf),
+    /// Open the listed folder of this name.
     Open(String),
     Refuse(&'static str),
+    /// Saving: open the folder this directory part names.
+    OpenPath(String),
+    /// Saving: write the file here.
+    Save(PathBuf),
+    /// Saving: the name is taken; this input has a free one.
+    Taken(String),
 }
 
 fn enter_action(prompt: &PathPromptState, home: Option<&Path>) -> EnterAction {
+    if prompt.save.is_some() {
+        return prompt.save_action(home);
+    }
     // A path naming a file wins: typed, pasted or dropped.
     let typed = resolve_path(&prompt.input, home);
     let first_refusal = match &typed {
@@ -248,8 +290,7 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Esc => {
-                self.attach.prompt = None;
-                self.input_mode = InputMode::Normal;
+                self.close_path_prompt();
             }
             KeyCode::Enter => {
                 let action = enter_action(prompt, home);
@@ -262,7 +303,7 @@ impl App {
             KeyCode::Right => {
                 if let Some(name) = prompt
                     .selected_entry()
-                    .filter(|e| e.is_dir)
+                    .filter(|e| e.is_dir && prompt.highlights())
                     .map(|e| e.name.clone())
                 {
                     prompt.descend(&name, home);
@@ -329,6 +370,12 @@ impl App {
                 // The rows now list another folder: no double click spans it.
                 self.click = Default::default();
             }
+            EnterAction::OpenPath(dir_part) => {
+                prompt.open_dir(dir_part, home);
+                self.click = Default::default();
+            }
+            EnterAction::Taken(input) => prompt.offer_instead(input),
+            EnterAction::Save(target) => self.queue_save(target),
             EnterAction::Refuse(message) => prompt.error = Some(message.to_string()),
         }
     }
