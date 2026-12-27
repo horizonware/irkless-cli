@@ -166,3 +166,94 @@ async fn a_stalled_request_ends_the_pass_with_every_row_kept() {
     let store = service.store.lock().await;
     assert_eq!(store.get_needing_sync::<Task>().unwrap().len(), 2);
 }
+
+/// Whoever waits asks during every request. Each pass sends one row, says
+/// nothing about the rest, and starts elsewhere next time, so that even an
+/// area written again before every pass holds nothing up for good.
+#[tokio::test]
+async fn a_pass_stops_when_asked_and_asking_never_starves_a_row() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let id = |n: usize| format!("cccccccc-0000-4000-8000-00000000000{n}");
+    let gate = {
+        let store = service.store.lock().await;
+        for n in 1..=4 {
+            store.add_entity(task(&id(n), "T")).unwrap();
+        }
+        store.push_gate().clone()
+    };
+    // The first task is refused each time: it must not keep its place.
+    remote.upsert_rejects.lock().unwrap().push(id(1));
+    let asking = gate.clone();
+    *remote.during_upsert.lock().unwrap() = Some(Box::new(move || asking.ask()));
+    let (tx, mut rx) = mpsc::channel(64);
+
+    for pass in 1..=10 {
+        {
+            let store = service.store.lock().await;
+            let area = crate::models::Area {
+                id: OTHER_ID.to_string(),
+                name: format!("A{pass}"),
+                ..Default::default()
+            };
+            if !store.add_entity(area.clone()).unwrap() {
+                store
+                    .update_entity::<crate::models::Area>(OTHER_ID, |a| *a = area)
+                    .unwrap();
+            }
+        }
+        gate.thank();
+        let before = remote.attempts.lock().unwrap().len();
+        let tally = service.push_changes(&tx).await.unwrap();
+        // The refused one answers before anyone asks.
+        assert!(remote.attempts.lock().unwrap().len() - before <= 2);
+        if pass == 1 {
+            assert_eq!(tally.put_off, 4);
+            assert!(pushes(&mut rx).is_empty(), "the next pass reports");
+        }
+        assert_eq!(tally.failed, 0, "put off, not failed");
+    }
+
+    assert!(!gate.is_up());
+    let store = service.store.lock().await;
+    let unsent: Vec<String> = store
+        .get_needing_sync::<Task>()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.entity.id)
+        .collect();
+    assert_eq!(unsent, [id(1)], "only the refused one is left");
+}
+
+/// The next pass lets the undo go first, but not for ever.
+#[tokio::test]
+async fn a_pass_lets_a_waiting_undo_go_first() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let gate = {
+        let store = service.store.lock().await;
+        store.add_entity(task(TASK_ID, "T")).unwrap();
+        store.push_gate().clone()
+    };
+    let (tx, _rx) = mpsc::channel(8);
+    gate.ask();
+    let push = service.push_changes(&tx);
+    tokio::pin!(push);
+    let early = std::time::Duration::from_millis(60);
+    assert!(tokio::time::timeout(early, &mut push).await.is_err());
+    assert!(!gate.is_up());
+    assert_eq!(remote.attempts.lock().unwrap().len(), 0);
+
+    // Asked again and again: the pass goes ahead anyway.
+    let asking = async {
+        loop {
+            gate.ask();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        tally = &mut push => assert_eq!(tally.unwrap().synced, 1),
+        () = asking => unreachable!("asks for ever"),
+        () = tokio::time::sleep(std::time::Duration::from_secs(20)) => panic!("starved"),
+    }
+}

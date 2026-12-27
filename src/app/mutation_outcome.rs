@@ -219,6 +219,10 @@ impl App {
     /// the queue behind a short cooldown.
     fn defer(&mut self, Deferred { retry_after, dir }: Deferred) {
         self.undo.cooldown_until = Some(Instant::now() + retry_after);
+        self.undo.feedback = Some(match dir {
+            Direction::Undo => "Undoing once a change has been sent…".to_string(),
+            Direction::Redo => "Redoing once a change has been sent…".to_string(),
+        });
         self.requeue_mutation_front(match dir {
             Direction::Undo => PendingMutation::Undo,
             Direction::Redo => PendingMutation::Redo,

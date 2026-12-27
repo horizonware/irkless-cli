@@ -20,7 +20,7 @@
 use anyhow::Result;
 use log::{debug, error, info, warn};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
@@ -241,6 +241,8 @@ pub(crate) struct SyncService {
     pass_timeout: std::time::Duration,
     /// Resyncs put off in a row because rows did not get through.
     resyncs_deferred: u32,
+    /// The app has quit: only what is left to push still matters.
+    quitting: Arc<AtomicBool>,
     /// [`QUIT_TIMEOUT`], shorter in tests.
     quit_timeout: std::time::Duration,
 }
@@ -269,6 +271,7 @@ impl SyncService {
             request_timeout: push::REQUEST_TIMEOUT,
             pass_timeout: push::PASS_TIMEOUT,
             resyncs_deferred: 0,
+            quitting: Arc::default(),
             quit_timeout: QUIT_TIMEOUT,
         }
     }
@@ -410,6 +413,10 @@ impl SyncService {
         let tally = self.push_changes(event_tx).await?;
         self.adopt_account_refusal(event_tx).await;
         let held = !self.account.allows_writes();
+        if tally.put_off > 0 || self.quitting.load(Ordering::Relaxed) {
+            debug!("[sync] Resync put off: an undo waits, or the app has quit");
+            return Ok(false);
+        }
         if tally.failed > 0 && (held || self.resyncs_deferred < MAX_RESYNCS_DEFERRED) {
             self.resyncs_deferred += 1;
             warn!(
@@ -645,8 +652,9 @@ impl SyncService {
         }
     }
 
-    /// Run a sync cycle while listening for commands. Quitting gives it until
-    /// the deadline, then drops it: like a crash, that loses nothing.
+    /// Run a sync cycle while listening for commands. Quitting lets a push
+    /// that is running go on until the deadline, and drops the rest: like a
+    /// crash, that loses nothing, and no pull renews the sign-in for nothing.
     async fn cycle_until_quit(
         &mut self,
         cmd_rx: &mut mpsc::Receiver<SyncCommand>,
@@ -654,6 +662,8 @@ impl SyncService {
     ) -> CycleEnd {
         let quit_timeout = self.quit_timeout;
         let remote = self.remote.clone();
+        let quitting = self.quitting.clone();
+        let gate = self.store.lock().await.push_gate().clone();
         let mut changed = false;
         let cycle = self.sync_cycle(event_tx);
         tokio::pin!(cycle);
@@ -665,8 +675,11 @@ impl SyncService {
                         changed = true;
                         continue;
                     }
-                    let deadline = tokio::time::Instant::now() + quit_timeout;
-                    if until(deadline, remote.as_ref(), cycle).await.is_none() {
+                    quitting.store(true, Ordering::Relaxed);
+                    let now = tokio::time::Instant::now();
+                    let deadline = now + quit_timeout;
+                    let ends = if gate.is_up() { deadline } else { now };
+                    if until(ends, remote.as_ref(), cycle).await.is_none() {
                         warn!("[sync] Quit while a sync was running; it was cut off");
                     }
                     return CycleEnd::Quit { deadline };
@@ -681,6 +694,8 @@ impl SyncService {
         if tokio::time::Instant::now() >= deadline {
             return;
         }
+        // The app is gone: nothing waits for this push.
+        self.store.lock().await.push_gate().thank();
         match until(deadline, self.remote.as_ref(), self.push_changes(event_tx)).await {
             Some(Ok(_)) => {}
             Some(Err(e)) => warn!("Final push failed: {e}"),
@@ -703,7 +718,15 @@ impl SyncService {
             debug!("[sync] Account locked: sync paused");
             return;
         }
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
         let pushed = self.push_changes(event_tx).await;
+        // What is left of the time belongs to the final push; the next start
+        // pulls anyway.
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
         self.adopt_account_refusal(event_tx).await;
         match pushed {
             Ok(tally) if tally.rejected > 0 => self.recover_refused(event_tx, tally).await,

@@ -76,6 +76,9 @@ pub(super) struct PushTally {
     /// Rows that need another row on the server first: their turn comes in a
     /// later pass.
     pub(super) waiting: usize,
+    /// Rows left for the next pass, which comes at once, because the pass was
+    /// asked to stop.
+    pub(super) put_off: usize,
     /// The refused and invalid rows, for the user: name and reason.
     pub(super) stuck: Vec<String>,
     /// Requests that met an outage.
@@ -93,12 +96,19 @@ struct PassRun<'a> {
     deadline: tokio::time::Instant,
     /// New rows that can't land as they are: nothing waits for them.
     stuck: HashSet<String>,
+    /// The last row a request was made for: kind, id and write.
+    last: Option<(EntityKind, String, u64)>,
+    /// It was asked to stop, and did.
+    stopped: bool,
     tally: &'a mut PushTally,
 }
 
 /// How long a pass may go on starting requests: what is left goes in the
 /// next one, after a pull.
 pub(super) const PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Longest a pass lets a waiting undo go first.
+const MAX_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long one request of a push pass may take.
 pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -128,7 +138,7 @@ impl PushTally {
 
     /// Rows this pass left unsynced, whatever the reason.
     pub(super) const fn unsynced(&self) -> usize {
-        self.failed + self.refused + self.invalid + self.waiting
+        self.failed + self.refused + self.invalid + self.waiting + self.put_off
     }
 
     /// The server won't take this row as it is.
@@ -153,13 +163,28 @@ impl SyncService {
     ) -> Result<PushTally> {
         // Undo / redo wait for this pass, whatever started it. Raised before
         // the first row is read, lowered however the pass ends.
-        let pass = self.store.lock().await.push_gate().begin();
+        let pass = self.begin_pass().await;
         let tally = self.run_pass(&pass, event_tx).await;
         drop(pass);
         // First: a push that failed because of it needs no words of its own.
         self.report_session(event_tx);
         self.report_push(event_tx, &tally);
         Ok(tally)
+    }
+
+    /// Raise the gate, once whoever waits for it has had their turn.
+    async fn begin_pass(&self) -> PushPass {
+        let latest = tokio::time::Instant::now() + MAX_HOLD;
+        loop {
+            {
+                let store = self.store.lock().await;
+                let gate = store.push_gate();
+                if !gate.is_asked() || tokio::time::Instant::now() >= latest {
+                    return gate.begin();
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     async fn run_pass(&self, pass: &PushPass, event_tx: &mpsc::Sender<SyncEvent>) -> PushTally {
@@ -181,6 +206,8 @@ impl SyncService {
             gate: pass,
             deadline: tokio::time::Instant::now() + self.pass_timeout,
             stuck: HashSet::new(),
+            last: None,
+            stopped: false,
             tally: &mut tally,
         };
         let kinds = self.late_rows().begin_pass();
@@ -231,6 +258,11 @@ impl SyncService {
     /// is still unsynced, or that is no longer so. Never waits for room in
     /// the channel; what couldn't be told is told after the next pass.
     fn report_push(&self, event_tx: &mpsc::Sender<SyncEvent>, tally: &PushTally) {
+        if tally.put_off > 0 {
+            debug!("[sync] Push stopped on request, {} to go", tally.put_off);
+            self.push_trouble.store(true, Ordering::Relaxed);
+            return;
+        }
         let (synced, unsynced) = (tally.synced, tally.unsynced());
         if unsynced > 0 {
             warn!("Push complete: {synced} synced, {unsynced} not");
@@ -308,6 +340,18 @@ impl SyncService {
         tally.failed += queue.sitting_out;
         for Queued { row: entry, needs } in &queue.send {
             tally.ended |= tokio::time::Instant::now() >= run.deadline;
+            if !tally.ended
+                && run.gate.is_asked()
+                && let Some(last) = run.last.take()
+            {
+                self.late_rows().note_turn(last);
+                run.stopped = true;
+                tally.ended = true;
+            }
+            if run.stopped {
+                tally.put_off += 1;
+                continue;
+            }
             // Keep the rest dirty and stop calling the server.
             if tally.ended || tally.kind_over || self.push_refused_by_account() {
                 tally.failed += 1;
@@ -318,8 +362,15 @@ impl SyncService {
                 continue;
             }
             let (done, given_up) = (tally.synced, tally.refused + tally.invalid + tally.rejected);
+            let this = || {
+                let id = entry.entity.id().to_string();
+                Some((T::KIND, id, entry.sync.write_seq))
+            };
             match &entry.sync.sync_state {
-                SyncState::Deleted => self.push_delete(tally, entry).await,
+                SyncState::Deleted => {
+                    run.last = this();
+                    self.push_delete(tally, entry).await;
+                }
                 SyncState::New | SyncState::Updated if entry.sync.deleted_on_server => {
                     debug!(
                         "[sync] {} {} was deleted on the server; not sent",
@@ -342,6 +393,7 @@ impl SyncService {
                     } else if !entry.sync.is_local_only()
                         || self.record_first_push(tally, &entry.entity).await
                     {
+                        run.last = this();
                         self.push_upsert(tally, entry, to_api_json(&entry.entity))
                             .await;
                     }

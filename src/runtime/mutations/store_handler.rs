@@ -321,7 +321,8 @@ impl StoreHandler {
 
     /// Replay an undo/redo entry under the sync-race guard: while a push
     /// that may include one of its rows runs, defer (the entry stays put) and
-    /// retry after a cooldown. Otherwise replay and reload. Check and replay
+    /// retry after a cooldown; the push is asked to stop after its current
+    /// row. Otherwise replay and reload. Check and replay
     /// share one store lock, so no pass can read the rows in between.
     async fn run_history(&self, request: HistoryRequest) -> MutationOutcome {
         let HistoryRequest { dir, view, entry } = request;
@@ -330,6 +331,7 @@ impl StoreHandler {
             .iter()
             .any(|(kind, id)| Self::push_may_include(&store, *kind, id))
         {
+            store.push_gate().ask();
             return MutationOutcome {
                 deferred: Some(Deferred {
                     retry_after: Duration::from_millis(300),
@@ -339,6 +341,7 @@ impl StoreHandler {
             };
         }
 
+        store.push_gate().thank();
         let replay = Self::replay(&store, &entry, dir);
         // A partial replay changed the store too: show what landed.
         let workspace = store.load_workspace().unwrap_or_default();

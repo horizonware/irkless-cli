@@ -456,6 +456,7 @@ impl Case {
             // Deferred by a running push: drop the request, keep the entry.
             self.trace.push("  deferred".to_string());
             while self.app.take_next_mutation().is_some() {}
+            self.service.store.lock().await.push_gate().thank();
         } else {
             self.trace.push(format!("  replayed {ops:?}"));
             if !ops.is_empty() {

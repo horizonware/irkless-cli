@@ -121,9 +121,12 @@ pub(crate) async fn run_event_loop(
             app.observe_inbox_departures();
         }
 
-        if app.loop_flags.should_quit && !app.has_pending_mutations() {
-            leave_exit_note(app);
-            break;
+        if app.loop_flags.should_quit {
+            if !app.has_pending_mutations() {
+                leave_exit_note(app);
+                break;
+            }
+            hurry_quit(app, store.as_ref()).await;
         }
     }
     Ok(())
@@ -137,6 +140,15 @@ fn prepare_quit(app: &mut App) {
     if app.loop_flags.should_quit {
         app.drop_queued_reads();
     }
+}
+
+/// Quit waits for what is still queued, and that may wait for a push: ask it
+/// to stop after its current row, and say what is going on.
+async fn hurry_quit(app: &mut App, store: Option<&Arc<Mutex<Store>>>) {
+    if let Some(store) = store {
+        store.lock().await.push_gate().ask();
+    }
+    app.undo.feedback = Some("Finishing your last changes, then quitting…".to_string());
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -771,5 +783,17 @@ mod tests {
         assert_eq!(app.data.tasks[0].title, "From store");
         assert_eq!(app.reorder.reload_failures, 0);
         assert!(app.reorder.reload_retry_at.is_none() && !app.reorder.server_reload_pending);
+    }
+
+    #[tokio::test]
+    async fn a_quit_that_has_to_wait_asks_the_push_to_stop_and_says_so() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(Mutex::new(Store::new_at(tmp.path().to_path_buf()).unwrap()));
+        let mut app = App::new(vec![], vec![], vec![], vec![], None);
+
+        hurry_quit(&mut app, Some(&store)).await;
+
+        assert!(store.lock().await.push_gate().is_asked());
+        assert!(app.undo.feedback.unwrap().starts_with("Finishing"));
     }
 }

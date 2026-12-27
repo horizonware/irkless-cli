@@ -209,3 +209,124 @@ async fn quitting_waits_for_a_sign_in_being_renewed_and_no_longer() {
     assert!(ended.is_none());
     assert!(!remote.refreshing.load(Ordering::Relaxed), "it finished");
 }
+
+/// Quit with an undo queued while a long pass runs: the pass stops for it,
+/// the queue empties, and the final push sends all of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_with_an_undo_waiting_does_not_wait_for_the_whole_pass() {
+    const ROWS: usize = 200;
+    let remote = Arc::new(MockRemote::default());
+    let (mut service, _tmp) = harness(remote.clone());
+    service.quit_timeout = Duration::from_secs(120);
+    *remote.full_offline.lock().unwrap() = true;
+    let store = service.store.clone();
+    {
+        let store = store.lock().await;
+        for n in 0..ROWS {
+            let id = format!("cccccccc-0000-4000-8000-000000000{n:03}");
+            store.add_entity(task(&id, "T")).unwrap();
+        }
+    }
+    let slow = || std::thread::sleep(Duration::from_millis(20));
+    *remote.during_upsert.lock().unwrap() = Some(Box::new(slow));
+    let (cmd_tx, cmd_rx) = mpsc::channel(32);
+    let (tx, _rx) = mpsc::channel(32);
+    let handler = StoreHandler {
+        store: store.clone(),
+        sync_cmd_tx: cmd_tx.clone(),
+        client: None,
+    };
+    let id = "cccccccc-0000-4000-8000-000000000199".to_string();
+    let mut app = App::new(vec![], vec![], vec![], vec![], None);
+    let workspace = store.lock().await.load_workspace().unwrap();
+    app.apply_workspace(workspace);
+    app.enqueue_mutation(PendingMutation::ToggleFlag(id.clone()));
+    process_next_mutation_in(&mut app, &handler, &mut Quitter(true)).await;
+    let running = tokio::spawn(service.run(cmd_rx, tx));
+    while remote.attempts.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    app.enqueue_mutation(PendingMutation::Undo);
+    app.enqueue_mutation(PendingMutation::UpdateNotes(id, "Last words".to_string()));
+    app.loop_flags.should_quit = true;
+    let mut said = Vec::new();
+    while app.has_pending_mutations() {
+        process_next_mutation_in(&mut app, &handler, &mut Quitter(true)).await;
+        said.extend(app.undo.feedback.clone());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    assert!(remote.attempts.lock().unwrap().len() < ROWS / 2, "stopped");
+    assert!(
+        said.iter().any(|w| w.starts_with("Undoing once")),
+        "{said:?}"
+    );
+    cmd_tx.send(SyncCommand::Shutdown).await.unwrap();
+    running.await.unwrap();
+    let store = store.lock().await;
+    assert_eq!(store.count_needing_sync(), 0);
+    let tasks = store.load_workspace().unwrap().tasks;
+    let last = tasks.iter().find(|t| t.id.ends_with("199")).unwrap();
+    assert_eq!(last.notes.as_deref(), Some("Last words"));
+    assert!(!last.is_flagged, "undone");
+}
+
+/// Answers nothing but writes.
+struct PullsHang(MockRemote);
+
+#[async_trait::async_trait]
+impl RemoteSyncApi for PullsHang {
+    async fn check_sync_status(&self) -> Result<SyncStatusProbe> {
+        *self.0.status_probes.lock().unwrap() += 1;
+        std::future::pending().await
+    }
+    async fn fetch_changes_since(&self, _: &str) -> Result<SyncData> {
+        std::future::pending().await
+    }
+    async fn fetch_full_snapshot(&self) -> Result<SyncData> {
+        std::future::pending().await
+    }
+    async fn fetch_account_standing(&self) -> Result<Option<AccountStanding>> {
+        Ok(None)
+    }
+    async fn delete_entity(&self, kind: EntityKind, id: &str) -> Result<()> {
+        self.0.delete_entity(kind, id).await
+    }
+    async fn upsert_entity(
+        &self,
+        kind: EntityKind,
+        id: &str,
+        data: UpsertPayload,
+    ) -> Result<Option<serde_json::Value>> {
+        self.0.upsert_entity(kind, id, data).await
+    }
+}
+
+/// A pull is of no use any more: the whole time goes to the final push, and
+/// no other request is made that could renew the sign-in.
+#[tokio::test]
+async fn quitting_drops_a_pull_and_sends_what_is_left() {
+    let remote = Arc::new(PullsHang(MockRemote::default()));
+    let (service, _tmp) = harness(remote.clone());
+    let store = service.store.clone();
+    let (cmd_tx, cmd_rx) = mpsc::channel(8);
+    let (tx, _rx) = mpsc::channel(8);
+    let running = tokio::spawn(service.run(cmd_rx, tx));
+    cmd_tx.send(SyncCommand::EntityChanged).await.unwrap();
+    while *remote.0.status_probes.lock().unwrap() == 0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let late = task(TASK_ID, "Typed during the pull");
+    store.lock().await.add_entity(late).unwrap();
+
+    cmd_tx.send(SyncCommand::Shutdown).await.unwrap();
+    // The limit is ten seconds.
+    tokio::time::timeout(Duration::from_secs(8), running)
+        .await
+        .expect("does not wait for the pull")
+        .unwrap();
+
+    assert_eq!(store.lock().await.count_needing_sync(), 0);
+    assert_eq!(*remote.0.status_probes.lock().unwrap(), 1);
+}
