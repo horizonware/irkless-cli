@@ -147,6 +147,7 @@ impl App {
             | InputMode::CompleteParent
             | InputMode::CompleteProject
             | InputMode::PlanPicker
+            | InputMode::TagJump
             | InputMode::AttachmentViewer => {}
         }
     }

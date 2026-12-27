@@ -52,11 +52,13 @@ impl App {
             KeyCode::Char('m') => {
                 // Mark prefix: wait for second key (md, ms, mt, mw, mi)
                 if self.selected_column == 1 && self.task_list.state.selected().is_some() {
+                    self.chord.clear();
                     self.chord.m = true;
                 }
             }
             KeyCode::Char('z') => {
                 // Fold prefix: wait for second key (za)
+                self.chord.clear();
                 self.chord.z = true;
             }
             KeyCode::Char('*') => {

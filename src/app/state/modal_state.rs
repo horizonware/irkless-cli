@@ -39,6 +39,8 @@ pub(crate) enum InputMode {
     PlanPicker,
     /// The create-plan popover (`cli-plans` D7).
     PlanCreate,
+    /// The `g t` picker of the focused task's tags (`nav::tag_jump`).
+    TagJump,
     /// Project edit form (`modals.project_form`, `add-cli-project-area-edit`).
     ProjectForm,
     /// Tag create / edit form (`modals.tag_form`, `add-cli-tag-management`).

@@ -16,6 +16,10 @@ use super::super::{
 
 impl App {
     pub(crate) fn handle_mouse_event(&mut self, mouse: MouseEvent) {
+        // A click or scroll cancels any pending key chord; a bare move doesn't.
+        if !matches!(mouse.kind, MouseEventKind::Moved) {
+            self.chord.clear();
+        }
         if self.theme_picker.visible {
             self.handle_theme_picker_mouse(mouse);
             return;

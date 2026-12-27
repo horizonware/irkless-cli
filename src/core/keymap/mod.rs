@@ -61,6 +61,8 @@ pub(crate) enum Mode {
     PlanPicker,
     /// The create-plan popover.
     PlanCreate,
+    /// The `g t` picker of the focused task's tags.
+    TagJump,
     /// The calendar sub-picker inside the create/edit-task form.
     DatePicker,
     /// The Follow-up editor sub-modal inside the create/edit-task form.

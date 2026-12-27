@@ -118,21 +118,7 @@ impl App {
                 }
             }
             SearchResult::Tag(tag) => {
-                if self.sidebar.view != SidebarView::Tags {
-                    self.sidebar.view = SidebarView::Tags;
-                    self.rebuild_sidebar();
-                }
-                if let Some(idx) = self
-                    .sidebar
-                    .items
-                    .iter()
-                    .position(|item| matches!(item, SidebarItem::Tag(id) if *id == tag.id))
-                {
-                    self.sidebar.index = idx;
-                    self.selected_column = 1;
-                    self.task_list.state.select(Some(0));
-                    self.update_info_items();
-                }
+                self.open_tag_view(&tag.id);
             }
             SearchResult::TrashedTask(task) => {
                 self.focus_trash_row(

@@ -71,6 +71,7 @@ impl App {
                         self.update_info_items();
                     }
                 } else {
+                    self.chord.clear();
                     self.chord.g = true;
                 }
             }

@@ -218,16 +218,16 @@ impl RepeatFormState {
                 self.set_text(text, today);
             }
             RepeatField::Every if c.is_ascii_digit() => {
-                push_digit(&mut self.every_buf, c);
+                push_digit(&mut self.every_buf, c, NUMBER_DIGITS);
                 self.apply_every();
             }
             RepeatField::Early if c.is_ascii_digit() => {
-                push_digit(&mut self.early_buf, c);
+                push_digit(&mut self.early_buf, c, EARLY_DIGITS);
                 self.cfg.offset_days = self.early_buf.parse().unwrap_or(0);
                 self.touch();
             }
             RepeatField::Ends if self.end_kind == EndKind::Count && c.is_ascii_digit() => {
-                push_digit(&mut self.end_buf, c);
+                push_digit(&mut self.end_buf, c, NUMBER_DIGITS);
                 self.apply_end(today);
             }
             RepeatField::Ends if self.end_kind == EndKind::Date => {
@@ -255,7 +255,9 @@ impl RepeatFormState {
             return;
         }
         let digits: Vec<char> = text.chars().filter(char::is_ascii_digit).collect();
-        let push_digits = |buf: &mut String| digits.iter().for_each(|&c| push_digit(buf, c));
+        let push_digits = |buf: &mut String, max_len: usize| {
+            digits.iter().for_each(|&c| push_digit(buf, c, max_len));
+        };
         match self.field {
             RepeatField::Text => {
                 let mut buf = std::mem::take(&mut self.text);
@@ -263,16 +265,16 @@ impl RepeatFormState {
                 self.set_text(buf, today);
             }
             RepeatField::Every if !digits.is_empty() => {
-                push_digits(&mut self.every_buf);
+                push_digits(&mut self.every_buf, NUMBER_DIGITS);
                 self.apply_every();
             }
             RepeatField::Early if !digits.is_empty() => {
-                push_digits(&mut self.early_buf);
+                push_digits(&mut self.early_buf, EARLY_DIGITS);
                 self.cfg.offset_days = self.early_buf.parse().unwrap_or(0);
                 self.touch();
             }
             RepeatField::Ends if self.end_kind == EndKind::Count && !digits.is_empty() => {
-                push_digits(&mut self.end_buf);
+                push_digits(&mut self.end_buf, NUMBER_DIGITS);
                 self.apply_end(today);
             }
             RepeatField::Ends if self.end_kind == EndKind::Date => {
@@ -547,8 +549,14 @@ impl RepeatFormState {
     }
 }
 
-fn push_digit(buf: &mut String, c: char) {
-    if buf.len() < 4 {
+/// Digits the interval / day-gap and repeat-count fields take: the server
+/// caps them at 999.
+const NUMBER_DIGITS: usize = 3;
+/// Digits the "show early" field takes.
+const EARLY_DIGITS: usize = 4;
+
+fn push_digit(buf: &mut String, c: char, max_len: usize) {
+    if buf.len() < max_len {
         if buf == "0" {
             buf.clear();
         }

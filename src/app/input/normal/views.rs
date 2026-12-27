@@ -1,5 +1,5 @@
-//! GTD-list shortcuts (`t` `i` `u` `s` `w` `d`) and the numbered
-//! sidebar-view switches (`1`-`7`).
+//! GTD-list shortcuts (`t` `i` `u` `s` `w` `d`), the numbered
+//! sidebar-view switches (`1`-`7`) and `g t` (go to the task's tag).
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
@@ -16,7 +16,12 @@ impl App {
             KeyCode::Char(']') => self.step_view_history(false),
             // GTD navigation shortcuts (or mark prefix second-key)
             KeyCode::Char('t') => {
-                if self.chord.m {
+                if self.chord.g {
+                    // `g t`: jump to the focused task's tag (`nav::tag_jump`).
+                    self.chord.g = false;
+                    self.chord.m = false;
+                    self.start_tag_jump();
+                } else if self.chord.m {
                     self.chord.m = false;
                     self.dispatch_mark(GtdFlag::Today);
                 } else {

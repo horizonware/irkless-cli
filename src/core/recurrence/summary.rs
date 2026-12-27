@@ -1,9 +1,9 @@
 //! One-line summary and "Next: …" preview for a [`RepeatConfig`].
 
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{NaiveDate, Weekday};
 
+use super::engine::{ByDay, Freq, Rule, Window, occurrences};
 use super::{Anchor, End, Frequency, Mode, MonthlyPattern, RepeatConfig};
-use crate::core::nl_date::{add_months, days_in_month};
 
 const DAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -101,8 +101,9 @@ pub(crate) enum Preview {
 }
 
 /// The next `n` occurrences on or after `from` (the series start, normally
-/// the task's date or today). Pure date math; an `AfterCount` end caps the
-/// list, `OnDate` stops it.
+/// the task's date or today), as the shared engine expands them: a month day
+/// past the month's end clamps to its last day, like the server. An
+/// `AfterCount` end caps the list, `OnDate` stops it.
 pub(crate) fn preview(cfg: &RepeatConfig, from: NaiveDate, n: usize) -> Preview {
     if let Mode::AfterCompletion { interval_days } = cfg.mode {
         return Preview::AfterEachCompletion(format!(
@@ -110,88 +111,81 @@ pub(crate) fn preview(cfg: &RepeatConfig, from: NaiveDate, n: usize) -> Preview 
             plural(interval_days, "day")
         ));
     }
+    Preview::Dates(schedule_dates(cfg, from, n))
+}
+
+/// Engine dates for a schedule config. A config the engine refuses (or a
+/// weekly one with no weekday picked, which the engine would default to
+/// `from`'s weekday) previews nothing: the editor is mid-edit and
+/// [`super::validate`] reports the problem on save.
+fn schedule_dates(cfg: &RepeatConfig, from: NaiveDate, n: usize) -> Vec<NaiveDate> {
+    if cfg.frequency == Frequency::Weekly && cfg.weekdays.is_empty() {
+        return Vec::new();
+    }
+    // COUNT counts from `from` like the preview's limit, so the limit carries
+    // it ([`super::validate`] keeps it within the engine's 999).
     let limit = match cfg.end {
         End::AfterCount(c) => n.min(c as usize),
         _ => n,
     };
-    let mut out = Vec::new();
-    for date in occurrences(cfg, from) {
-        if out.len() >= limit || matches!(cfg.end, End::OnDate(end) if date > end) {
-            break;
-        }
-        out.push(date);
-    }
-    Preview::Dates(out)
+    let window = Window {
+        limit: Some(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ..Window::default()
+    };
+    engine_rule(cfg)
+        .and_then(|rule| occurrences(&rule, from, &window).ok())
+        .unwrap_or_default()
 }
 
-/// Lazy occurrences ≥ `from`, in order, bounded so a degenerate config
-/// (monthly on the 31st never matching, say) can't spin forever.
-fn occurrences(cfg: &RepeatConfig, from: NaiveDate) -> Box<dyn Iterator<Item = NaiveDate> + '_> {
-    const PERIODS: u32 = 2000;
-    let step = i64::from(cfg.interval.max(1));
-    match cfg.frequency {
-        Frequency::Daily => {
-            Box::new((0..PERIODS).map(move |k| from + Duration::days(step * i64::from(k))))
+/// The engine rule of a schedule config (`None` for an unknown weekday).
+/// Parts the config leaves out (yearly month and day) default from the
+/// series start, as on the server. An interval of 0 is read as 1, as the
+/// preview always has.
+fn engine_rule(cfg: &RepeatConfig) -> Option<Rule> {
+    let mut rule = Rule::new(match cfg.frequency {
+        Frequency::Daily => Freq::Daily,
+        Frequency::Weekly => Freq::Weekly,
+        Frequency::Monthly => Freq::Monthly,
+        Frequency::Yearly => Freq::Yearly,
+    });
+    rule.interval = i64::from(cfg.interval.max(1));
+    match (cfg.frequency, cfg.monthly) {
+        (Frequency::Weekly, _) => {
+            rule.by_day = cfg
+                .weekdays
+                .iter()
+                .map(|d| sunday_first_weekday(*d).map(|day| ByDay { n: None, day }))
+                .collect::<Option<_>>()?;
         }
-        Frequency::Weekly => {
-            let week_start =
-                from - Duration::days(i64::from(from.weekday().num_days_from_monday()));
-            let mut days = cfg.weekdays.clone();
-            days.sort_unstable_by_key(|d| (*d + 6) % 7);
-            days.dedup();
-            Box::new(
-                (0..PERIODS)
-                    .flat_map(move |k| {
-                        let base = week_start + Duration::weeks(step * i64::from(k));
-                        days.clone()
-                            .into_iter()
-                            .map(move |d| base + Duration::days(i64::from((d + 6) % 7)))
-                    })
-                    .filter(move |d| *d >= from),
-            )
+        (Frequency::Monthly, MonthlyPattern::DayOfMonth(day)) => {
+            rule.by_month_day = Some(i64::from(day));
         }
-        Frequency::Monthly => {
-            let first = from.with_day(1).unwrap_or(from);
-            let monthly = cfg.monthly;
-            Box::new(
-                (0..PERIODS)
-                    .filter_map(move |k| add_months(first, step * i64::from(k)))
-                    .filter_map(move |m| month_date(m.year(), m.month(), monthly))
-                    .filter(move |d| *d >= from),
-            )
+        (Frequency::Monthly, MonthlyPattern::NthWeekday { week, weekday }) => {
+            rule.by_day = vec![ByDay {
+                n: Some(i64::from(week)),
+                day: sunday_first_weekday(weekday)?,
+            }];
         }
-        Frequency::Yearly => Box::new(
-            (0..PERIODS)
-                .filter_map(move |k| {
-                    let year = from
-                        .year()
-                        .checked_add(i32::try_from(step * i64::from(k)).ok()?)?;
-                    NaiveDate::from_ymd_opt(year, from.month(), from.day())
-                })
-                .filter(move |d| *d >= from),
-        ),
+        (Frequency::Daily | Frequency::Yearly, _) => {}
     }
+    if let End::OnDate(until) = cfg.end {
+        rule.until = Some(until);
+    }
+    Some(rule)
 }
 
-/// The occurrence inside one month, or `None` when it doesn't exist
-/// (RFC 5545 skips, e.g. the 31st in April).
-fn month_date(year: i32, month: u32, pattern: MonthlyPattern) -> Option<NaiveDate> {
-    match pattern {
-        MonthlyPattern::DayOfMonth(day) => NaiveDate::from_ymd_opt(year, month, day),
-        MonthlyPattern::NthWeekday { week, weekday } => {
-            let target = u32::from(weekday % 7);
-            if week == -1 {
-                let last = NaiveDate::from_ymd_opt(year, month, days_in_month(year, month)?)?;
-                let back = (last.weekday().num_days_from_sunday() + 7 - target) % 7;
-                Some(last - Duration::days(i64::from(back)))
-            } else {
-                let first = NaiveDate::from_ymd_opt(year, month, 1)?;
-                let ahead = (target + 7 - first.weekday().num_days_from_sunday()) % 7;
-                let day = 1 + ahead + 7 * u32::try_from(week - 1).ok()?;
-                NaiveDate::from_ymd_opt(year, month, day)
-            }
-        }
-    }
+/// The CLI's weekday number (0 = Sunday .. 6 = Saturday) as a [`Weekday`].
+fn sunday_first_weekday(d: u8) -> Option<Weekday> {
+    const DAYS: [Weekday; 7] = [
+        Weekday::Sun,
+        Weekday::Mon,
+        Weekday::Tue,
+        Weekday::Wed,
+        Weekday::Thu,
+        Weekday::Fri,
+        Weekday::Sat,
+    ];
+    DAYS.get(usize::from(d)).copied()
 }
 
 #[cfg(test)]
@@ -367,10 +361,15 @@ mod tests {
     }
 
     #[test]
-    fn monthly_day_skips_short_months() {
+    fn monthly_day_clamps_short_months_to_their_last_day() {
+        // Shared contract: clamp, never skip (the server creates 30 Nov).
         assert_eq!(
             dates(&monthly(MonthlyPattern::DayOfMonth(31)), d(2026, 10, 13), 3),
-            vec![d(2026, 10, 31), d(2026, 12, 31), d(2027, 1, 31)]
+            vec![d(2026, 10, 31), d(2026, 11, 30), d(2026, 12, 31)]
+        );
+        assert_eq!(
+            dates(&monthly(MonthlyPattern::DayOfMonth(30)), d(2027, 1, 30), 2),
+            vec![d(2027, 1, 30), d(2027, 2, 28)]
         );
     }
 
@@ -401,14 +400,33 @@ mod tests {
     }
 
     #[test]
-    fn yearly_skips_missing_leap_day() {
+    fn yearly_leap_day_clamps_to_28_feb() {
         let cfg = RepeatConfig {
             frequency: Frequency::Yearly,
             ..RepeatConfig::default()
         };
         assert_eq!(
             dates(&cfg, d(2028, 2, 29), 2),
-            vec![d(2028, 2, 29), d(2032, 2, 29)]
+            vec![d(2028, 2, 29), d(2029, 2, 28)]
+        );
+    }
+
+    #[test]
+    fn weekly_without_weekdays_and_refused_configs_preview_nothing() {
+        assert!(dates(&weekly(&[], 1), d(2026, 10, 13), 3).is_empty());
+        assert!(dates(&weekly(&[7], 1), d(2026, 10, 13), 3).is_empty());
+        assert!(dates(&monthly(MonthlyPattern::DayOfMonth(32)), d(2026, 10, 13), 3).is_empty());
+    }
+
+    #[test]
+    fn a_count_above_the_server_cap_is_refused_not_previewed() {
+        let cfg = RepeatConfig {
+            end: End::AfterCount(5000),
+            ..RepeatConfig::default()
+        };
+        assert_eq!(
+            super::super::validate(&cfg, d(2026, 10, 13)),
+            Err(super::super::Invalid::Count)
         );
     }
 
