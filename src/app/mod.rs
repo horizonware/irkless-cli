@@ -316,6 +316,13 @@ impl App {
         self.loop_flags.dispatcher_wakeup = !self.pending_mutations.is_empty();
     }
 
+    /// Drop queued uploads (quitting without waiting for them).
+    pub(crate) fn drop_queued_uploads(&mut self) -> Vec<std::path::PathBuf> {
+        let files = self.pending_mutations.drop_uploads();
+        self.loop_flags.dispatcher_wakeup = !self.pending_mutations.is_empty();
+        files
+    }
+
     pub(crate) fn has_pending_mutations(&self) -> bool {
         !self.pending_mutations.is_empty()
     }

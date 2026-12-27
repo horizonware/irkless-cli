@@ -1,14 +1,18 @@
 //! The account subcommands (`login`, `logout`, `status`) and the online
 //! client bootstrap the TUI shares with them: cached-token or credential
-//! login, and sign-out that always clears local state.
+//! login. Signing out is in `sign_out`.
 
 use anyhow::Result;
-use log::info;
-use std::io::{self, Read, Write};
+use log::{info, warn};
+use std::io::{self, IsTerminal, Read, Write};
 
 use crate::api::Client;
+use crate::api::session::SessionEnded;
 use crate::environment::Environment;
 use crate::profile::{self, ResolvedProfile};
+
+mod sign_out;
+pub(crate) use sign_out::handle_logout;
 
 pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bool) -> Result<()> {
     let env = &profile.environment;
@@ -75,106 +79,6 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
     }
 }
 
-/// Sign out of the active profile + environment.
-///
-/// Local state is cleared unconditionally: the user asked to be signed out of
-/// this machine, and that part is entirely within our gift. It must not be held
-/// hostage to a network. But "revoked" and "cleared locally, credential still
-/// live" are different facts about the world, and the second is the one that
-/// matters when the reason for signing out is a lost laptop — so the command
-/// succeeds either way and says which happened.
-pub(crate) async fn handle_logout(profile: &ResolvedProfile, everywhere: bool) -> Result<()> {
-    let env = &profile.environment;
-    let store = crate::api::token_store::TokenStore::at(profile.root_dir.clone());
-
-    let Some(session) = store.load_auth_session(env)? else {
-        println!(
-            "Not signed in to {env} (profile: {}). Nothing to do.",
-            profile.display_name()
-        );
-        return Ok(());
-    };
-
-    let client = Client::new(env.base_url())
-        .with_environment(*env)
-        .with_token_dir(profile.root_dir.clone());
-    crate::api::token_store::load_client_auth(&client, env)?;
-
-    perform_logout(&client, &store, env, &session, everywhere).await?;
-    println!("Signed out of {env} (profile: {}).", profile.display_name());
-    Ok(())
-}
-
-/// The part of signing out that does not need a profile: talk to the server,
-/// then forget the session regardless of how that went.
-///
-/// Split out so the failure paths — an unreachable server, a refused
-/// sign-out-everywhere — are testable without pointing a test at a real
-/// environment's base URL.
-async fn perform_logout(
-    client: &Client,
-    store: &crate::api::token_store::TokenStore,
-    env: &Environment,
-    session: &crate::api::token_store::AuthSession,
-    everywhere: bool,
-) -> Result<()> {
-    let mut everywhere_done = false;
-    if everywhere {
-        // This route is authenticated, so unlike plain logout it does need a
-        // live token — refresh first, and fall through to the single-device
-        // path if the server will not have it.
-        match client.sign_out_everywhere().await {
-            // Only a completed Cognito global sign-out ends THIS device's
-            // credential. The route answers 200 even when Cognito refuses it
-            // (SessionController.php:320 logs and carries on), so treating any
-            // 200 as success reports "signed out everywhere" while leaving the
-            // caller's own refresh token minting — the exact failure this
-            // command exists to prevent. Measured: 0 sessions revoked,
-            // cognito_signed_out false, token still valid afterwards.
-            Ok(result) if result.cognito_signed_out => {
-                println!(
-                    "✓ Signed out everywhere — {} session(s) revoked, Cognito global sign-out done.",
-                    result.sessions_revoked
-                );
-                everywhere_done = true;
-            }
-            Ok(result) => {
-                eprintln!(
-                    "! Ended {} server session(s), but the Cognito global sign-out did not happen.",
-                    result.sessions_revoked
-                );
-                eprintln!("  Other devices may still be signed in.");
-                eprintln!("  Revoking this device's own credential instead.");
-            }
-            Err(e) => {
-                eprintln!("! Sign out everywhere failed: {e}");
-                eprintln!("  Falling back to signing out this device only.");
-                eprintln!("  Other devices may still be signed in.");
-            }
-        }
-    }
-
-    if !everywhere_done {
-        match client.logout(session.refresh_token.as_deref()).await {
-            Ok(true) => println!("✓ Credential revoked."),
-            Ok(false) => println!(
-                "✓ Signed out locally. No refresh token was stored, so there was nothing to revoke."
-            ),
-            Err(e) => {
-                eprintln!("! Could not revoke the credential: {e}");
-                eprintln!(
-                    "  Signing out locally anyway. The stored token stays valid until it expires."
-                );
-            }
-        }
-    }
-
-    // Unconditional: the user asked to be signed out of this machine, and that
-    // part is entirely within our gift.
-    store.delete_auth_session(env)?;
-    Ok(())
-}
-
 pub(crate) async fn handle_status(profile: &ResolvedProfile) -> Result<()> {
     let env = &profile.environment;
     println!("Irkless CLI Status");
@@ -205,10 +109,8 @@ pub(crate) async fn handle_status(profile: &ResolvedProfile) -> Result<()> {
         .with_token_dir(profile.root_dir.clone());
     match crate::api::token_store::load_client_auth(&client, env) {
         Ok(true) => {
-            match crate::api::token_store::auth_session_path(&profile.root_dir, env) {
-                Ok(path) => println!("Auth:        {}", path.display()),
-                Err(e) => println!("Auth:        cached (path unavailable: {e})"),
-            }
+            let path = crate::api::token_store::auth_session_path(&profile.root_dir, env);
+            println!("Auth:        {}", path.display());
             // Verify token by making a request
             match client.get_current_user().await {
                 Ok(user) => {
@@ -225,7 +127,8 @@ pub(crate) async fn handle_status(profile: &ResolvedProfile) -> Result<()> {
 }
 
 /// Online mode: load a cached token, or log in from stdin / an interactive
-/// prompt using the profile's saved username.
+/// prompt using the profile's saved username. Only starting the TUI comes
+/// here; other commands report a missing or refused session and never ask.
 pub(crate) async fn authenticate_client(
     profile: &ResolvedProfile,
     credential_stdin: bool,
@@ -234,28 +137,84 @@ pub(crate) async fn authenticate_client(
     let mut client = Client::new(env.base_url())
         .with_environment(*env)
         .with_token_dir(profile.root_dir.clone());
-    if crate::api::token_store::load_client_auth(&client, env)? {
-    } else if credential_stdin {
-        let username = profile_username(profile)?;
-        info!("No token found, logging in with credential from stdin...");
-        let credential = read_credential_stdin()?;
-        client.login(username, &credential, env).await?;
-    } else if let Some(saved_username) = &profile.config.username {
-        println!("No token found for profile '{}'.", profile.display_name());
-        println!("Email: {saved_username}");
-        print!("Password: ");
-        io::stdout().flush()?;
-        let prompted_password = rpassword::read_password()?;
-        client
-            .login(saved_username, &prompted_password, env)
-            .await?;
-    } else {
-        eprintln!(
-            "No authentication token found. Please run 'irkless login' first, or use --credential-stdin with a profile that has a saved username."
-        );
-        return Err(missing_online_auth_error(profile, env));
-    }
+    let mut ask = |reason: &str, email: &str| ask_password(reason, email, credential_stdin);
+    authenticate(&mut client, profile, credential_stdin, &mut ask).await?;
     Ok(client)
+}
+
+/// Gets the password for an account, given why it is needed and the email.
+/// `None`: there is nobody to ask.
+type AskPassword<'a> = dyn FnMut(&str, &str) -> Result<Option<String>> + 'a;
+
+async fn authenticate(
+    client: &mut Client,
+    profile: &ResolvedProfile,
+    credential_stdin: bool,
+    ask: &mut AskPassword<'_>,
+) -> Result<()> {
+    let env = &profile.environment;
+    let name = profile.display_name();
+    if crate::api::token_store::load_client_auth(client, env)? {
+        return match client.refresh_token_if_due().await {
+            Err(e) if e.downcast_ref() == Some(&SessionEnded::Refused) => {
+                sign_in_again(client, name, ask).await
+            }
+            // Anything else shows again, with its context, in the first fetch.
+            Err(e) => {
+                warn!("Could not renew the stored session: {e:#}");
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        };
+    }
+    let saved = if credential_stdin {
+        Some(profile_username(profile)?)
+    } else {
+        profile.config.username.as_deref()
+    };
+    let reason = format!("No token found for profile '{name}'.");
+    if let Some(email) = saved
+        && let Some(password) = ask(&reason, email)?
+    {
+        return client.login(email, &password, env).await;
+    }
+    eprintln!(
+        "No authentication token found. Please run 'irkless login' first, or use --credential-stdin with a profile that has a saved username."
+    );
+    Err(missing_online_auth_error(profile, env))
+}
+
+/// The server refused the stored session: ask for the password once.
+async fn sign_in_again(client: &Client, profile: &str, ask: &mut AskPassword<'_>) -> Result<()> {
+    let refused = || anyhow::Error::from(SessionEnded::Refused);
+    let email = client.refused_account().ok_or_else(refused)?;
+    let reason = format!("The server has ended the session of profile '{profile}'.");
+    let signed_in = match ask(&reason, &email) {
+        Ok(Some(password)) => client.login_again(&password).await,
+        Ok(None) => return Err(refused()),
+        Err(e) => Err(e),
+    };
+    signed_in.map_err(|e| {
+        if e.downcast_ref::<SessionEnded>().is_some() {
+            return e;
+        }
+        anyhow::anyhow!("Could not sign in again (`irkless login` lets you try once more): {e}")
+    })
+}
+
+fn ask_password(reason: &str, email: &str, credential_stdin: bool) -> Result<Option<String>> {
+    if credential_stdin {
+        info!("{reason} Logging in with the credential from stdin...");
+        return read_credential_stdin().map(Some);
+    }
+    if !io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    println!("{reason}");
+    println!("Email: {email}");
+    print!("Password: ");
+    io::stdout().flush()?;
+    Ok(Some(rpassword::read_password()?))
 }
 
 fn missing_online_auth_error(profile: &ResolvedProfile, env: &Environment) -> anyhow::Error {
@@ -297,174 +256,10 @@ fn read_credential_stdin() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::test_server::serve_seq;
+    use crate::api::test_server::{client_for, serve_replies};
+    use crate::api::token_store::{AuthSession, TokenStore};
     use crate::profile::{self, ProfileMode};
     use std::path::PathBuf;
-
-    fn logout_test_session() -> crate::api::token_store::AuthSession {
-        crate::api::token_store::AuthSession {
-            email: "me@example.com".to_string(),
-            access_token: "acc".to_string(),
-            id_token: Some("idtok".to_string()),
-            refresh_token: Some("stored-refresh".to_string()),
-            expires_at: chrono::Utc::now().timestamp() + 3600,
-        }
-    }
-
-    /// 127.0.0.1:1 refuses instantly — a stand-in for "the server is not there".
-    fn unreachable_client(token_dir: &std::path::Path) -> Client {
-        Client::new("http://127.0.0.1:1".to_string())
-            .with_environment(Environment::Qa)
-            .with_token_dir(token_dir.to_path_buf())
-    }
-
-    #[tokio::test]
-    async fn logout_clears_local_state_when_the_server_is_unreachable() {
-        // The whole point: a sign-out that an outage can block is worse than
-        // one that leaves a token to expire on its own.
-        let dir = tempfile::TempDir::new().unwrap();
-        let store = crate::api::token_store::TokenStore::at(dir.path().to_path_buf());
-        let session = logout_test_session();
-        store.save_auth_session(&Environment::Qa, &session).unwrap();
-
-        perform_logout(
-            &unreachable_client(dir.path()),
-            &store,
-            &Environment::Qa,
-            &session,
-            false,
-        )
-        .await
-        .expect("an unreachable server must not fail the sign-out");
-
-        assert!(
-            store.load_auth_session(&Environment::Qa).unwrap().is_none(),
-            "local state must be gone even though revocation failed"
-        );
-    }
-
-    #[tokio::test]
-    async fn sign_out_everywhere_failure_falls_back_and_still_clears() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let store = crate::api::token_store::TokenStore::at(dir.path().to_path_buf());
-        let session = logout_test_session();
-        store.save_auth_session(&Environment::Qa, &session).unwrap();
-
-        perform_logout(
-            &unreachable_client(dir.path()),
-            &store,
-            &Environment::Qa,
-            &session,
-            true,
-        )
-        .await
-        .expect("a refused sign-out-everywhere must still sign this device out");
-
-        assert!(
-            store.load_auth_session(&Environment::Qa).unwrap().is_none(),
-            "the fallback path must still clear local state"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_refused_cognito_sign_out_still_revokes_this_device() {
-        // The route answers 200 even when Cognito refuses the global sign-out.
-        // Treating that as success reported "signed out everywhere" while this
-        // device's refresh token went on minting — verified live before the
-        // fix. A 200 with cognito_signed_out:false must fall through to
-        // revoking our own credential.
-        let dir = tempfile::TempDir::new().unwrap();
-        let store = crate::api::token_store::TokenStore::at(dir.path().to_path_buf());
-        let session = logout_test_session();
-        store.save_auth_session(&Environment::Qa, &session).unwrap();
-
-        let (base_url, server) = serve_seq(vec![
-            r#"{"sessions_revoked":0,"cognito_signed_out":false}"#,
-            r#"{"message":"Logged out successfully"}"#,
-        ])
-        .await;
-        let client = Client::new(base_url)
-            .with_environment(Environment::Qa)
-            .with_token_dir(dir.path().to_path_buf());
-        crate::api::token_store::load_client_auth(&client, &Environment::Qa).unwrap();
-
-        perform_logout(&client, &store, &Environment::Qa, &session, true)
-            .await
-            .unwrap();
-
-        let seen = server.await.unwrap();
-        assert_eq!(
-            seen.len(),
-            2,
-            "sign-out-everywhere, then the fallback revocation: {seen:?}"
-        );
-        assert!(
-            seen[1].starts_with("POST /auth/logout"),
-            "the fallback must revoke this device's token: {}",
-            seen[1]
-        );
-        assert!(
-            seen[1].contains("stored-refresh"),
-            "and must present the refresh token: {}",
-            seen[1]
-        );
-        assert!(store.load_auth_session(&Environment::Qa).unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn a_completed_cognito_sign_out_needs_no_fallback() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let store = crate::api::token_store::TokenStore::at(dir.path().to_path_buf());
-        let session = logout_test_session();
-        store.save_auth_session(&Environment::Qa, &session).unwrap();
-
-        let (base_url, server) =
-            serve_seq(vec![r#"{"sessions_revoked":3,"cognito_signed_out":true}"#]).await;
-        let client = Client::new(base_url)
-            .with_environment(Environment::Qa)
-            .with_token_dir(dir.path().to_path_buf());
-        crate::api::token_store::load_client_auth(&client, &Environment::Qa).unwrap();
-
-        perform_logout(&client, &store, &Environment::Qa, &session, true)
-            .await
-            .unwrap();
-
-        let seen = server.await.unwrap();
-        assert_eq!(
-            seen.len(),
-            1,
-            "globalSignOut already revoked this device's token: {seen:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn logout_leaves_other_environments_signed_in() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let store = crate::api::token_store::TokenStore::at(dir.path().to_path_buf());
-        let session = logout_test_session();
-        store.save_auth_session(&Environment::Qa, &session).unwrap();
-        store
-            .save_auth_session(&Environment::Prod, &session)
-            .unwrap();
-
-        perform_logout(
-            &unreachable_client(dir.path()),
-            &store,
-            &Environment::Qa,
-            &session,
-            false,
-        )
-        .await
-        .unwrap();
-
-        assert!(
-            store
-                .load_auth_session(&Environment::Prod)
-                .unwrap()
-                .is_some(),
-            "signing out of one environment must not touch another"
-        );
-    }
 
     fn resolved_profile(root_dir: &str) -> ResolvedProfile {
         ResolvedProfile {
@@ -489,5 +284,112 @@ mod tests {
         assert!(message.contains("Default"));
         assert!(message.contains("/tmp/irkless-profile"));
         assert!(message.contains("qa environment"));
+    }
+
+    const REFUSED: (&str, &str) = ("401 Unauthorized", r#"{"error":"invalid_credentials"}"#);
+    const SIGNED_IN: (&str, &str) = (
+        "200 OK",
+        r#"{"access_token":"a2","id_token":"i2","refresh_token":"r2","expires_in":3600}"#,
+    );
+
+    fn stored_session(email: &str, access: &str) -> AuthSession {
+        AuthSession {
+            email: email.to_string(),
+            access_token: access.to_string(),
+            id_token: None,
+            refresh_token: Some("revoked".to_string()),
+            expires_at: 0,
+        }
+    }
+
+    /// Start up with an expired stored session. `ask` stands in for the
+    /// prompt or stdin and gets the store, to act as another process.
+    async fn start(
+        replies: Vec<(&'static str, &'static str)>,
+        ask: impl Fn(&TokenStore, &str) -> Option<String>,
+    ) -> (Result<()>, Option<AuthSession>, Vec<String>, usize) {
+        let (base, server) = serve_replies(replies).await;
+        let (mut client, dir) = client_for(base);
+        let store = TokenStore::at(dir.path().to_path_buf());
+        let old = stored_session("me@example.com", "a1");
+        store.save_auth_session(&Environment::Qa, &old).unwrap();
+        let mut asked = 0;
+        let profile = resolved_profile("/tmp/irkless-profile");
+        let result = authenticate(&mut client, &profile, false, &mut |_, email| {
+            asked += 1;
+            Ok(ask(&store, email))
+        })
+        .await;
+        let stored = store.load_auth_session(&Environment::Qa).unwrap();
+        (result, stored, server.await.unwrap(), asked)
+    }
+
+    #[tokio::test]
+    async fn a_refused_session_is_replaced_by_signing_in_again() {
+        let (result, stored, sent, asked) = start(vec![REFUSED, SIGNED_IN], |_, email| {
+            assert_eq!(email, "me@example.com");
+            Some("secret".to_string())
+        })
+        .await;
+
+        result.unwrap();
+        assert_eq!(asked, 1);
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("/auth/cognito/login"), "{}", sent[1]);
+        let stored = stored.unwrap();
+        assert_eq!(stored.access_token, "a2");
+        assert_eq!(stored.refresh_token.as_deref(), Some("r2"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_password_is_asked_for_once_and_explained() {
+        let wrong = ("401 Unauthorized", r#"{"message":"Wrong password."}"#);
+        let (result, stored, sent, asked) =
+            start(vec![REFUSED, wrong], |_, _| Some("bad".to_string())).await;
+
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("Wrong password."), "{err}");
+        assert!(err.contains("irkless login"), "{err}");
+        assert_eq!((asked, sent.len()), (1, 2));
+        assert_eq!(stored.unwrap().access_token, "a1");
+    }
+
+    #[tokio::test]
+    async fn with_nobody_to_ask_a_refused_session_is_an_error() {
+        let (result, _, sent, _) = start(vec![REFUSED], |_, _| None).await;
+
+        let err = result.unwrap_err();
+        assert_eq!(err.downcast_ref(), Some(&SessionEnded::Refused));
+        assert!(err.to_string().contains("irkless login"), "{err}");
+        assert_eq!(sent.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_never_replaces_a_change_made_meanwhile() {
+        let newer = AuthSession {
+            expires_at: i64::MAX,
+            ..stored_session("me@example.com", "newer")
+        };
+        let other = stored_session("you@example.com", "yours");
+        for (on_disk, expected) in [(newer, None), (other, Some(SessionEnded::OtherAccount))] {
+            let (result, stored, ..) = start(vec![REFUSED, SIGNED_IN], |store, _| {
+                store.save_auth_session(&Environment::Qa, &on_disk).unwrap();
+                Some("secret".to_string())
+            })
+            .await;
+
+            let ended = result.err().map(|e| *e.downcast_ref().unwrap());
+            assert_eq!(ended, expected);
+            assert_eq!(stored, Some(on_disk));
+        }
+    }
+
+    /// An outage is not a reason to ask for a password.
+    #[tokio::test]
+    async fn only_a_refusal_asks_for_the_password() {
+        let down = ("503 Service Unavailable", "{}");
+        let (result, _, _, asked) = start(vec![down], |_, _| None).await;
+        result.unwrap();
+        assert_eq!(asked, 0);
     }
 }
