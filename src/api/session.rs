@@ -1,8 +1,8 @@
 //! The signed-in session in memory and on disk: applying it, refreshing it,
 //! and noticing that another process signed out or signed in meanwhile.
 //!
-//! The file decides. A client that is about to refresh, or to store or
-//! discard what a refresh returned, first checks that the file still holds
+//! The file decides. A client checks before every request, and again before
+//! storing or discarding what a refresh returned, that the file still holds
 //! the session it started from. If the file is gone, or belongs to another
 //! account, this client is finished: it neither refreshes nor writes nor
 //! deletes. Its stale session stays in memory on purpose, so every later
@@ -21,15 +21,39 @@ const REFRESH_MARGIN_SECS: i64 = 120;
 /// How often one request follows a session another process keeps replacing.
 const MAX_ADOPTIONS: usize = 3;
 
-const REVOKED: &str = "Your session has been signed out: the server no longer accepts it. \
-     This happens after a password reset, or after signing out everywhere from another device. \
-     Run `irkless login` to sign in again.";
+/// Why this client's sign-in is over. Callers tell the cases apart with
+/// `err.downcast_ref::<SessionEnded>()`; the text is for the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionEnded {
+    /// The profile's sign-in was removed from this device.
+    SignedOut,
+    /// The profile now holds another account's sign-in.
+    OtherAccount,
+    /// The server no longer accepts the session.
+    Refused,
+}
 
-const SIGNED_OUT: &str = "You are signed out: this profile's sign-in was removed, for example by \
-     `irkless logout` in another window. Run `irkless login` to sign in again.";
+impl std::fmt::Display for SessionEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SignedOut => {
+                "You are signed out: this profile's sign-in was removed, for example by \
+                 `irkless logout` in another window. Run `irkless login` to sign in again."
+            }
+            Self::OtherAccount => {
+                "This profile was signed in to a different account in another window, so this \
+                 session has stopped. Restart irkless to use that account, or run `irkless login`."
+            }
+            Self::Refused => {
+                "Your session has been signed out: the server no longer accepts it. This happens \
+                 after a password reset, or after signing out everywhere from another device. \
+                 Run `irkless login` to sign in again."
+            }
+        })
+    }
+}
 
-const OTHER_ACCOUNT: &str = "This profile was signed in to a different account in another window, \
-     so this session has stopped. Restart irkless to use that account, or run `irkless login`.";
+impl std::error::Error for SessionEnded {}
 
 impl Client {
     /// Bearer token the Irkless API expects for a Cognito session.
@@ -97,11 +121,19 @@ impl Client {
             }
         };
         for _ in 0..MAX_ADOPTIONS {
-            if session.is_live_at(chrono::Utc::now().timestamp() + REFRESH_MARGIN_SECS) {
-                return Ok(());
-            }
-            let replaced = match still_ours(self.token_store.compare(&env, &session)?)? {
+            let live = session.is_live_at(chrono::Utc::now().timestamp() + REFRESH_MARGIN_SECS);
+            // One small file read per request, so a sign-out or a change of
+            // account elsewhere ends this client at its next request.
+            let found = match self.token_store.compare(&env, &session) {
+                Err(e) if live => {
+                    warn!("Could not check the stored session: {e:#}");
+                    return Ok(());
+                }
+                found => still_ours(found?)?,
+            };
+            let replaced = match found {
                 Some(newer) => Some(newer),
+                None if live => return Ok(()),
                 None => match session.refresh_token.clone() {
                     Some(token) => self.refresh_access_token(&env, &session, &token).await?,
                     None => {
@@ -190,7 +222,7 @@ impl Client {
             // Failing to tidy up must not mask the more useful error.
             Err(e) => warn!("Could not remove the refused session: {e:#}"),
         }
-        Err(anyhow::anyhow!(REVOKED))
+        Err(SessionEnded::Refused.into())
     }
 }
 
@@ -200,8 +232,8 @@ fn still_ours(stored: Stored) -> Result<Option<AuthSession>> {
     match stored {
         Stored::Same => Ok(None),
         Stored::Newer(session) => Ok(Some(session)),
-        Stored::Gone => Err(anyhow::anyhow!(SIGNED_OUT)),
-        Stored::OtherAccount => Err(anyhow::anyhow!(OTHER_ACCOUNT)),
+        Stored::Gone => Err(SessionEnded::SignedOut.into()),
+        Stored::OtherAccount => Err(SessionEnded::OtherAccount.into()),
     }
 }
 

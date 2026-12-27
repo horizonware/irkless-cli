@@ -10,7 +10,7 @@ pub(crate) use export::ExportBody;
 mod http;
 mod recurrence;
 mod refusal;
-mod session;
+pub(crate) mod session;
 #[cfg(test)]
 pub(crate) mod test_server;
 pub(crate) mod token_store;

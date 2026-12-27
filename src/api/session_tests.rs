@@ -66,6 +66,49 @@ async fn another_accounts_sign_in_is_never_adopted_or_replaced() {
 }
 
 #[tokio::test]
+async fn a_live_token_stops_working_here_once_the_profile_changed() {
+    async fn request(client: &Client) -> Result<()> {
+        client
+            .authed_request_builder(reqwest::Method::GET, "http://127.0.0.1:1/x")
+            .await
+            .map(|_| ())
+    }
+    let ended = |err: anyhow::Error| *err.downcast_ref::<SessionEnded>().unwrap();
+    let env = Environment::Qa;
+    let (client, _dir) = client_for("http://127.0.0.1:1".to_string());
+    client
+        .save_auth_session(&env, &session("me@example.com", "old", 3600))
+        .unwrap();
+    request(&client).await.unwrap();
+
+    // Renewed by another process: followed.
+    let newer = session("me@example.com", "newer", 3600);
+    client.token_store.save_auth_session(&env, &newer).unwrap();
+    request(&client).await.unwrap();
+    assert_eq!(client.loaded_token().as_deref(), Some("newer-id"));
+
+    let other = session("you@example.com", "yours", 3600);
+    client.token_store.save_auth_session(&env, &other).unwrap();
+    let err = request(&client).await.unwrap_err();
+    assert_eq!(ended(err), SessionEnded::OtherAccount);
+
+    client.token_store.take(&env).unwrap();
+    let err = request(&client).await.unwrap_err();
+    assert_eq!(ended(err), SessionEnded::SignedOut);
+}
+
+#[tokio::test]
+async fn an_unreadable_session_file_does_not_stop_a_live_token() {
+    let (client, dir) = client_for("http://127.0.0.1:1".to_string());
+    client
+        .save_auth_session(&Environment::Qa, &session("me@example.com", "old", 3600))
+        .unwrap();
+    std::fs::write(dir.path().join("auth.qa.json"), "{").unwrap();
+
+    client.refresh_token_if_due().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_newer_session_on_disk_is_used_instead_of_refreshing() {
     let (base, server) = serve_seq(vec![REFRESHED]).await;
     let (client, _dir) = expired_client(base);
