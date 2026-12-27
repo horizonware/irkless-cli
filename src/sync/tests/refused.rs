@@ -376,3 +376,98 @@ async fn a_signal_the_channel_had_no_room_for_is_sent_again() {
     service.signal_set_aside(&tx).await;
     assert_eq!(notices(&service, &mut rx).await.len(), 1);
 }
+
+/// A task carrying a tag the server refused, and never had, would be refused
+/// too, for ever: it is pushed without it, with a copy of the link kept.
+#[tokio::test]
+async fn a_task_loses_a_tag_the_server_refused_and_is_pushed() {
+    // `maybe_sent`: an earlier push of the tag went unanswered, so only the
+    // re-pull can tell, which here only works the second time.
+    for maybe_sent in [false, true] {
+        let remote = Arc::new(MockRemote::default());
+        let (mut service, _tmp) = harness(remote.clone());
+        {
+            let store = service.store.lock().await;
+            store.add_entity(tag("Dup")).unwrap();
+            let mut tagged = task(TASK_ID, "Tagged");
+            tagged.tags = vec![tag("Dup")];
+            store.add_entity(tagged).unwrap();
+            if maybe_sent {
+                store.mark_sent::<Tag>(TAG_ID).unwrap();
+            }
+        }
+        refuse(&remote, TAG_ID, StatusCode::BAD_REQUEST);
+        *remote.full_offline.lock().unwrap() = true;
+        let (tx, _rx) = mpsc::channel(64);
+
+        service.sync_cycle(&tx).await;
+        *remote.full_offline.lock().unwrap() = false;
+        remote.full_snapshot.lock().unwrap().tasks = vec![task(TASK_ID, "Tagged")];
+        service.sync_cycle(&tx).await;
+        if !maybe_sent {
+            let upserts = remote.upserts.lock().unwrap();
+            let body = serde_json::to_value(&upserts[0].2).unwrap();
+            assert_eq!(body["tagIds"], serde_json::json!([]), "the first push");
+        }
+
+        let tasks = service.store.lock().await.load_workspace().unwrap().tasks;
+        assert!(tasks[0].tags.is_empty(), "maybe sent: {maybe_sent}");
+        let records = set_aside(&service).await;
+        assert_eq!(records[0]["row"]["name"], "Dup");
+        if !maybe_sent {
+            assert_eq!(records[1]["row"]["title"], "Tagged");
+            assert_eq!(records[1]["row"]["tags"][0]["id"], TAG_ID);
+        }
+    }
+}
+
+/// Another device deleted a tag that an edited task here still carries.
+#[tokio::test]
+async fn an_edited_task_loses_a_tag_the_server_no_longer_has() {
+    let remote = Arc::new(MockRemote::default());
+    let (mut service, _tmp) = harness(remote.clone());
+    service.store_shape = 0;
+    let mut tagged = task(TASK_ID, "Tagged");
+    tagged.tags = vec![tag("Gone")];
+    {
+        let store = service.store.lock().await;
+        store.merge_snapshot(vec![tag("Gone")]).unwrap();
+        store.merge_snapshot(vec![tagged]).unwrap();
+        store
+            .update_entity::<Task>(TASK_ID, |t| t.title = "Edited".to_string())
+            .unwrap();
+    }
+    refuse(&remote, TASK_ID, StatusCode::BAD_REQUEST);
+    remote.full_snapshot.lock().unwrap().tasks = vec![task(TASK_ID, "Tagged")];
+    let (tx, _rx) = mpsc::channel(64);
+
+    service.sync_cycle(&tx).await;
+
+    let store = service.store.lock().await;
+    let dirty = store.get_needing_sync::<Task>().unwrap();
+    assert_eq!(dirty[0].entity.title, "Edited");
+    assert!(dirty[0].entity.tags.is_empty());
+}
+
+/// A tag deleted here doesn't come back on the tasks a pull brings before the
+/// delete was sent.
+#[tokio::test]
+async fn a_pull_does_not_put_a_deleted_tag_back_on_a_task() {
+    let (service, _tmp) = harness(Arc::new(MockRemote::default()));
+    let mut tagged = task(TASK_ID, "Tagged");
+    tagged.tags = vec![tag("Errands")];
+    let store = service.store.lock().await;
+    store.merge_snapshot(vec![tag("Errands")]).unwrap();
+    store.mark_deleted::<Tag>(TAG_ID).unwrap();
+
+    store
+        .merge_workspace_from_server(WorkspaceData {
+            tasks: vec![tagged],
+            tags: vec![tag("Errands")],
+            ..WorkspaceData::default()
+        })
+        .unwrap();
+
+    assert!(store.load_workspace().unwrap().tasks[0].tags.is_empty());
+    assert!(!store.set_aside_path().exists());
+}

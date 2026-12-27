@@ -26,6 +26,7 @@ mod batch;
 mod batch_tests;
 mod push_gate;
 mod set_aside;
+mod tag_copies;
 mod trash_sweep;
 
 // ---------------------------------------------------------------------------
@@ -181,7 +182,7 @@ impl Store {
         self.merge_snapshot(workspace.projects)?;
         self.merge_snapshot(workspace.tags)?;
         self.merge_snapshot(workspace.tasks)?;
-        Ok(())
+        self.strip_gone_tags()
     }
 
     // -- Collections ---------------------------------------------------------
@@ -576,45 +577,6 @@ impl Store {
         updater(&mut entry.entity);
         self.save(&entities)?;
         Ok(true)
-    }
-
-    /// Replace the tag copies embedded in tasks with the given authoritative
-    /// tags (matched by id), without touching any sync metadata. Run after
-    /// the server's tags were restored over a refused local edit.
-    pub(crate) fn refresh_embedded_tags(&self, tags: &[Tag]) -> Result<()> {
-        let mut tasks: Vec<WithSync<Task>> = self.load()?;
-        let mut changed = false;
-        for entry in &mut tasks {
-            for slot in &mut entry.entity.tags {
-                if let Some(server) = tags.iter().find(|t| t.id == slot.id)
-                    && serde_json::to_value(&*slot)? != serde_json::to_value(server)?
-                {
-                    slot.clone_from(server);
-                    changed = true;
-                }
-            }
-        }
-        if changed {
-            self.save(&tasks)?;
-        }
-        Ok(())
-    }
-
-    /// Remove a tag from every task's embedded copies, without touching any
-    /// sync metadata: the server drops the links itself when the tag is
-    /// deleted, so no task push is wanted (task PUTs are whole-row writes).
-    pub(crate) fn strip_embedded_tag(&self, tag_id: &str) -> Result<()> {
-        let mut tasks: Vec<WithSync<Task>> = self.load()?;
-        let mut changed = false;
-        for entry in &mut tasks {
-            let before = entry.entity.tags.len();
-            entry.entity.tags.retain(|t| t.id != tag_id);
-            changed |= entry.entity.tags.len() != before;
-        }
-        if changed {
-            self.save(&tasks)?;
-        }
-        Ok(())
     }
 
     /// Mark an entity as deleted (soft delete).

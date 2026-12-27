@@ -528,6 +528,7 @@ impl SyncService {
             }
             if !sync_data.tasks.is_empty() {
                 store.merge_delta(sync_data.tasks)?;
+                store.strip_deleted_tags()?;
             }
             if !sync_data.collections.is_empty() {
                 store.merge_delta(sync_data.collections)?;

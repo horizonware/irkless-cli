@@ -81,6 +81,7 @@ impl SyncService {
             let store = self.store.lock().await;
             store.merge_snapshot(tags.clone())?;
             store.refresh_embedded_tags(&tags)?;
+            store.strip_gone_tags()?;
         }
         notify_reload(event_tx).await;
         Ok(())

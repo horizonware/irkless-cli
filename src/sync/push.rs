@@ -366,7 +366,7 @@ impl SyncService {
                     && is_rejected_request(&e) =>
             {
                 warn!("Server refused {name} {id}: {e}");
-                match self.set_aside_refused(entity, &e).await {
+                match self.set_aside_refused(row, &e).await {
                     Ok(RefusedOutcome::SetAside) => {
                         tally.rejected += 1;
                         if kind == EntityKind::Tags {
@@ -442,15 +442,22 @@ impl SyncService {
     /// refusal is shown with the server's message, anything else is counted.
     async fn set_aside_refused<T: StoredEntity>(
         &self,
-        pushed: &T,
+        row: &WithSync<T>,
         err: &anyhow::Error,
     ) -> Result<RefusedOutcome> {
         let message = refusal_message(err);
         let store = self.store.lock().await;
-        let outcome = store.set_aside_refused(pushed, &message)?;
+        let outcome = store.set_aside_refused(&row.entity, &message)?;
         if outcome == RefusedOutcome::SetAside {
             if T::KIND == EntityKind::Tags {
                 store.note_refused_tag(message);
+                // Before this pass gets to the tasks. A tag the server has,
+                // or may have, comes back with the re-pull instead.
+                if row.sync.is_local_only()
+                    && let Err(e) = store.strip_refused_tag(row.entity.id())
+                {
+                    warn!("Failed to take the refused tag off its tasks: {e:#}");
+                }
             } else {
                 store.note_set_aside(1);
             }
