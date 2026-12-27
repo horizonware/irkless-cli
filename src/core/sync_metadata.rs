@@ -170,9 +170,13 @@ pub(crate) struct PersistentSyncState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// The email that account signed in with: to name it, and for data that
-    /// has no `owner` yet. Empty: it isn't known.
+    /// has no `owner` yet. Empty: it wasn't known, and a sign-in since then
+    /// proves nothing about this data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_email: Option<String>,
+    /// If that is empty: the profile's username then, a weak sign.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_username: Option<String>,
 }
 
 /// The shape of the rows this build keeps. A sync state with rows pulled in

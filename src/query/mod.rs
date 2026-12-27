@@ -370,13 +370,17 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
         anyhow::bail!("--sync requires authentication. Run 'irkless login' first.");
     }
 
+    crate::auth_commands::note_signs(profile)?;
     let settled = crate::auth_commands::settle_account(profile, &client).await?;
     if let Some(notice) = settled.notice {
         eprintln!("{notice}");
     }
     let store = Store::new_at(profile.data_dir.clone())?;
     store.require_owner(&settled.account_id)?;
-    let sync_data = crate::sync::RemoteSyncApi::fetch_full_snapshot(&client).await?;
+    let sync_data = match settled.snapshot {
+        Some(snapshot) => snapshot,
+        None => crate::sync::RemoteSyncApi::fetch_full_snapshot(&client).await?,
+    };
     let merged = merge_pulled(&store, sync_data);
     if merged.is_ok() {
         eprintln!("✓ Synced from server");

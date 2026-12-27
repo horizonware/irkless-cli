@@ -2,24 +2,48 @@
 //! whose it should.
 
 use anyhow::{Context, Result};
+use log::warn;
+use std::collections::HashSet;
 use std::path::Path;
 
-use crate::api::Client;
 use crate::api::token_store::load_auth_session_at;
+use crate::api::wire::SyncData;
+use crate::api::{Client, account_refusal};
 use crate::core::sanitize::sanitize_line;
 use crate::profile::ResolvedProfile;
-use crate::store::accounts::{Account, AccountData, PutAway, Settled};
+use crate::store::accounts::{Account, AccountData, PutAway, Question, Settled, Shown};
+use crate::sync::RemoteSyncApi;
 
 /// The signed-in account, once the profile holds its data.
 pub(crate) struct Settlement {
     pub account_id: String,
     /// What the user has to know about it.
     pub notice: Option<String>,
+    /// The account's full snapshot, if telling whose the data is took one.
+    pub snapshot: Option<SyncData>,
+}
+
+/// Write down what tells whose the data is, before a sign-in replaces it.
+pub(crate) fn note_signs(profile: &ResolvedProfile) -> Result<()> {
+    AccountData::of(profile).note_signs(session_email(profile))
+}
+
+/// The email this environment is signed in with. A damaged session names
+/// nobody.
+fn session_email(profile: &ResolvedProfile) -> Option<String> {
+    let session = load_auth_session_at(&profile.root_dir, &profile.environment);
+    Some(session.ok()??.email)
+}
+
+/// Whose the data is for all that is known offline, for a window that opens
+/// it before an owner is recorded.
+pub(crate) fn expected_email(profile: &ResolvedProfile) -> Option<String> {
+    session_email(profile).or_else(|| profile.config.username.clone())
 }
 
 /// Ask the server which account `client` is signed in to, and make the
 /// profile hold that account's data. On an error nothing may be pushed or
-/// merged: the data can be another account's.
+/// merged: the data can be another account's. [`note_signs`] comes first.
 pub(crate) async fn settle_account(
     profile: &ResolvedProfile,
     client: &Client,
@@ -35,33 +59,64 @@ pub(crate) async fn settle_account(
         email,
         also: &user.email,
     };
-    let settled = AccountData::of(profile).settle(&account)?;
+    let data = AccountData::of(profile);
+    let snapshot = match data.question(&account)? {
+        Question::None => None,
+        question => match RemoteSyncApi::fetch_full_snapshot(client).await {
+            Ok(snapshot) => Some(snapshot),
+            // A locked account's snapshot can't be had however long we wait.
+            Err(e) if question == Question::Shelf || account_refusal(&e, true).is_some() => {
+                warn!("Whose the older data is was judged without the snapshot: {e:#}");
+                None
+            }
+            Err(e) => {
+                return Err(e.context(
+                    "Couldn't check whether the data on this computer is this account's, so \
+                     nothing was synced or changed",
+                ));
+            }
+        },
+    };
+    let settled = data.settle(&account, snapshot.as_ref().map(row_ids).as_ref())?;
     Ok(Settlement {
         notice: notice(&settled, email),
         account_id: user.id,
+        snapshot,
     })
 }
 
+fn row_ids(snapshot: &SyncData) -> HashSet<String> {
+    let tasks = snapshot.tasks.iter().map(|row| &row.id);
+    let plans = snapshot.plans.iter().flatten().map(|row| &row.id);
+    tasks
+        .chain(snapshot.projects.iter().map(|row| &row.id))
+        .chain(snapshot.areas.iter().map(|row| &row.id))
+        .chain(snapshot.tags.iter().map(|row| &row.id))
+        .chain(snapshot.collections.iter().map(|row| &row.id))
+        .chain(plans)
+        .cloned()
+        .collect()
+}
+
 /// Fails if the profile is signed in to one account while its data is still
-/// another's. That is so after a sign-in that couldn't reach the server
-/// again, until the first sync that can.
+/// another's, or may be. That is so after a sign-in that couldn't reach the
+/// server again, until the first sync that can.
 pub(crate) fn check_shown_data(profile: &ResolvedProfile) -> Result<()> {
     if profile.is_offline() {
         return Ok(());
     }
-    let session = load_auth_session_at(&profile.root_dir, &profile.environment);
-    // A damaged sign-in says nothing about the data.
-    let Ok(Some(session)) = session else {
+    let Some(email) = session_email(profile) else {
         return Ok(());
     };
-    let Some(owner) = AccountData::of(profile).someone_elses(&session.email)? else {
-        return Ok(());
+    let whose = match AccountData::of(profile).may_show(&email)? {
+        Shown::Yes => return Ok(()),
+        Shown::BelongsTo(owner) => format!("belongs to {}", sanitize_line(&owner)),
+        Shown::Unclear => "may be another account's".to_string(),
     };
     anyhow::bail!(
-        "The data on this computer belongs to {}, but the profile is signed in as {}. \
-         Run `irkless` once with a connection: it sets that data aside and fetches yours",
-        sanitize_line(&owner),
-        sanitize_line(&session.email)
+        "The data on this computer {whose}, but the profile is signed in as {}. Run `irkless` \
+         once with a connection: it sorts out whose it is, and sets it aside if it isn't yours",
+        sanitize_line(&email)
     )
 }
 
@@ -94,7 +149,7 @@ fn put_away_words(away: &PutAway) -> String {
         ),
         None => format!(
             "This profile held data that couldn't be matched to your account{unsynced}. It was \
-             set aside unchanged in {path}."
+             set aside unchanged in {path}. The README says how to get it back."
         ),
     }
 }

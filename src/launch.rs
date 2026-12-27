@@ -9,7 +9,9 @@ use tokio::sync::{Mutex, mpsc};
 use crate::api::wire::SyncData;
 use crate::api::{Client, MockData};
 use crate::app::{AccountMode, App, ProfileUiState, SyncStatus};
-use crate::auth_commands::{authenticate_client, check_shown_data, settle_account};
+use crate::auth_commands::{
+    authenticate_client, check_shown_data, expected_email, note_signs, settle_account,
+};
 use crate::core::account::AccountStanding;
 use crate::core::workspace::WorkspaceData;
 use crate::environment::Environment;
@@ -30,11 +32,15 @@ pub(crate) async fn run_tui(
     if offline_override || profile.is_offline() {
         check_shown_data(profile)?;
         let store = open_store(profile)?;
+        if let Some(email) = expected_email(profile) {
+            store.lock().await.expect_owner(email);
+        }
         return run_tui_offline(profile, &store, offline_override, simulate_first_run).await;
     }
+    note_signs(profile)?;
     let client = Arc::new(authenticate_client(profile, credential_stdin).await?);
     // Before the store is opened: this may put other data in its place.
-    let settled = settle_account(profile, &client).await?;
+    let mut settled = settle_account(profile, &client).await?;
     if let Some(notice) = &settled.notice {
         // Stays readable in the shell after the app has closed.
         eprintln!("{notice}");
@@ -46,7 +52,8 @@ pub(crate) async fn run_tui(
         // Before the full fetch, which merges into these files.
         load_cache(&store)?;
     }
-    let account = match fetch_and_cache_workspace(profile, &store, &client).await? {
+    let snapshot = settled.snapshot.take();
+    let account = match fetch_and_cache_workspace(profile, &store, &client, snapshot).await? {
         // The 402 gate refused the startup fetch: boot from the cache.
         Some(refused) => refused,
         None => initial_account_standing(&client).await,
@@ -197,10 +204,15 @@ async fn fetch_and_cache_workspace(
     profile: &ResolvedProfile,
     store: &Arc<Mutex<Store>>,
     client: &Client,
+    fetched: Option<SyncData>,
 ) -> Result<Option<AccountStanding>> {
     let env = &profile.environment;
     info!("Fetching data from API...");
-    let sync_data = match sync::RemoteSyncApi::fetch_full_snapshot(client).await {
+    let answer = match fetched {
+        Some(sync_data) => Ok(sync_data),
+        None => sync::RemoteSyncApi::fetch_full_snapshot(client).await,
+    };
+    let sync_data = match answer {
         Ok(sync_data) => sync_data,
         Err(e) => {
             if let Some(standing) = crate::api::account_refusal(&e, true) {

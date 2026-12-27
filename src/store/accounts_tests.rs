@@ -1,5 +1,6 @@
 use super::*;
 use crate::models::Task;
+use serde_json::json;
 use std::cell::RefCell;
 
 const ANN: Account<'static> = Account {
@@ -37,7 +38,7 @@ impl Profile {
     }
 
     fn settle(&self, account: &Account<'_>) -> Settled {
-        self.data().settle(account).unwrap()
+        self.data().settle(account, None).unwrap()
     }
 
     fn store(&self) -> Store {
@@ -64,6 +65,12 @@ impl Profile {
         let mut state = read_state(&live).unwrap().unwrap_or_default();
         (state.owner, state.owner_email) = (None, None);
         write_state(&live, &state).unwrap();
+    }
+
+    /// Replace the sync state by one with just these fields.
+    fn save_state(&self, fields: &serde_json::Value) {
+        let state = serde_json::from_value(fields.clone()).unwrap();
+        write_state(&self.data().live, &state).unwrap();
     }
 
     fn shelf(&self) -> Vec<String> {
@@ -106,7 +113,7 @@ fn a_crash_between_the_steps_loses_nothing() {
             p.settle(&ANN);
             p.add("anns");
             // Ann's data has been moved away; Bob's isn't back yet.
-            p.data().put_away().unwrap();
+            p.data().put_away(None).unwrap();
             if recreated {
                 fs::create_dir(p.data().live).unwrap();
             }
@@ -129,7 +136,7 @@ fn data_that_cannot_be_moved_stays() {
     p.add("anns");
     fs::write(p.dir.path().join("other-accounts"), "in the way").unwrap();
 
-    assert!(p.data().settle(&BOB).is_err());
+    assert!(p.data().settle(&BOB, None).is_err());
 
     assert_eq!(p.ids(), ["anns"]);
     p.store().require_owner("ann-id").unwrap();
@@ -169,23 +176,214 @@ fn changes_that_were_set_aside_count_as_data() {
     assert_eq!(p.shelf(), ["unknown"]);
 }
 
-/// The username is replaced by a sign-in that couldn't settle: whose the old
-/// data is must still be known at the next start.
+/// The signs are written down before a sign-in replaces them, and one that
+/// couldn't settle doesn't become evidence itself.
 #[test]
-fn an_old_cache_remembers_the_username_it_had() {
-    for username in [Some("ann@example.com"), None] {
+fn an_old_cache_remembers_who_was_signed_in() {
+    for (session, username, shown) in [
+        (
+            Some("ann@example.com"),
+            Some("bob@example.com"),
+            "ann@example.com",
+        ),
+        (None, Some("ann@example.com"), "ann@example.com"),
+        (None, None, ""),
+    ] {
         let p = Profile::new();
         p.add("old");
+        p.save_state(&json!({"lastSyncTime": "2026-12-01T00:00:00Z"}));
         *p.username.borrow_mut() = username.map(str::to_string);
-        p.data().note_username().unwrap();
+        p.data().note_signs(session.map(str::to_string)).unwrap();
         *p.username.borrow_mut() = Some("bob@example.com".to_string());
-        p.data().note_username().unwrap();
+        p.data()
+            .note_signs(Some("bob@example.com".to_string()))
+            .unwrap();
 
-        let owner = p.data().someone_elses("bob@example.com").unwrap();
-        assert_eq!(owner.as_deref(), username);
-        assert_eq!(p.settle(&BOB).put_away.unwrap().email.as_deref(), username);
-        assert_eq!(p.settle(&ANN).returned, username.map(|_| 1));
+        assert_ne!(p.data().may_show("bob@example.com").unwrap(), Shown::Yes);
+        let away = p.settle(&BOB).put_away.unwrap();
+        assert_eq!(away.email.as_deref().unwrap_or_default(), shown);
+        assert_eq!(p.settle(&ANN).returned, (!shown.is_empty()).then_some(1));
     }
+}
+
+/// Data filed under the wrong name comes back by its row ids, next to newer
+/// data of the same account too.
+#[test]
+fn wrongly_filed_data_comes_back_by_its_ids() {
+    for name in ["bob@example.com", ""] {
+        let p = Profile::new();
+        p.add("synced");
+        p.store().mark_synced::<Task>("synced").unwrap();
+        p.add("unsynced");
+        p.save_state(&json!({"ownerEmail": name}));
+        p.data().put_away(None).unwrap();
+        fs::create_dir(p.data().live).unwrap();
+        let ids = HashSet::from(["synced".to_string()]);
+
+        // Without the ids it isn't touched.
+        assert_eq!(p.settle(&ANN), Settled::default());
+        assert_eq!(p.data().question(&ANN).unwrap(), Question::Shelf);
+        assert_eq!(p.data().question(&BOB).unwrap(), Question::Shelf);
+
+        let settled = p.data().settle(&ANN, Some(&ids)).unwrap();
+        assert_eq!(settled.returned, Some(1));
+        assert_eq!(p.ids(), ["synced", "unsynced"]);
+        assert_eq!(p.data().question(&ANN).unwrap(), Question::None);
+    }
+}
+
+/// The ids say it isn't hers, whatever the sign-in says: nothing promises it
+/// to her, and a locked account, whose ids can't be had, doesn't get it back.
+#[test]
+fn a_sign_that_proved_wrong_is_dropped() {
+    for session in [Some(ANN.email.to_string()), None] {
+        let p = Profile::new();
+        *p.username.borrow_mut() = Some(ANN.email.to_string());
+        p.add("not-anns");
+        p.store().mark_synced::<Task>("not-anns").unwrap();
+        p.data().note_signs(session).unwrap();
+
+        let settled = p.data().settle(&ANN, Some(&HashSet::new())).unwrap();
+
+        assert_eq!(settled.put_away.unwrap().email, None);
+        assert_eq!(p.shelf(), ["unknown"]);
+        assert_eq!(p.settle(&ANN), Settled::default());
+        let ids = HashSet::from(["not-anns".to_string()]);
+        let back = p.data().settle(&BOB, Some(&ids)).unwrap();
+        assert_eq!(back.returned, Some(0));
+    }
+}
+
+/// Once the owner is recorded only the id counts: not the email, not the
+/// folder's name, not the row ids.
+#[test]
+fn a_recorded_owner_is_final() {
+    let p = Profile::new();
+    p.settle(&ANN);
+    p.add("anns");
+    p.store().mark_synced::<Task>("anns").unwrap();
+    p.add("unsynced");
+    let ids = HashSet::from(["anns".to_string()]);
+    p.data().settle(&BOB, Some(&ids)).unwrap();
+    assert!(p.ids().is_empty());
+    let shelf = p.data().shelf;
+    fs::rename(shelf.join(ANN.email), shelf.join(BOB.email)).unwrap();
+    let renamed = Account {
+        email: "new@example.com",
+        also: "new@example.com",
+        ..ANN
+    };
+
+    assert_eq!(p.settle(&BOB), Settled::default());
+    assert_eq!(p.settle(&renamed).returned, Some(1));
+}
+
+/// A copy with changes the server refused isn't passed over for an emptier,
+/// newer one.
+#[test]
+fn refused_changes_come_back_first() {
+    let p = Profile::new();
+    p.settle(&ANN);
+    fs::write(p.data().live.join("set_aside.jsonl"), "{}\n").unwrap();
+    p.data().put_away(None).unwrap();
+    p.settle(&BOB);
+    p.save_state(&json!({"owner": "ann-id"}));
+    p.settle(&BOB);
+
+    p.settle(&ANN);
+
+    assert!(p.data().live.join("set_aside.jsonl").exists());
+}
+
+/// A link's target can't be moved safely, and a moved relative link points
+/// nowhere. Data that stays is fine through one.
+#[cfg(unix)]
+#[test]
+fn a_linked_data_folder_is_used_but_not_moved() {
+    for relative in [true, false] {
+        let p = Profile::new();
+        let live = p.data().live;
+        let real = live.with_file_name("real");
+        fs::rename(&live, &real).unwrap();
+        let target = if relative { Path::new("real") } else { &real };
+        std::os::unix::fs::symlink(target, &live).unwrap();
+        p.settle(&ANN);
+        p.add("anns");
+        let before = fs::read_to_string(live.join("sync_state.json")).unwrap();
+
+        let refused = p.data().settle(&BOB, None).unwrap_err().to_string();
+
+        assert!(refused.contains("is a link"), "{refused}");
+        assert_eq!(
+            fs::read_to_string(live.join("sync_state.json")).unwrap(),
+            before
+        );
+        assert_eq!(p.settle(&ANN), Settled::default());
+        assert_eq!(p.ids(), ["anns"]);
+        assert!(p.shelf().is_empty());
+    }
+}
+
+/// What the message about an unreadable sync state tells the user to do.
+#[test]
+fn moving_an_unreadable_state_away_keeps_the_unsynced_rows() {
+    let p = Profile::new();
+    p.settle(&ANN);
+    p.add("anns");
+    let state = p.data().live.join("sync_state.json");
+    fs::write(&state, "{").unwrap();
+    let message = p.data().settle(&ANN, None).unwrap_err().to_string();
+    assert!(message.contains("move that one file"), "{message}");
+
+    fs::rename(&state, p.dir.path().join("elsewhere")).unwrap();
+    p.data().note_signs(Some(ANN.email.to_string())).unwrap();
+
+    assert_eq!(p.settle(&ANN), Settled::default());
+    assert_eq!(p.ids(), ["anns"]);
+    assert_eq!(p.store().count_needing_sync(), 1);
+}
+
+/// An offline window on data without an owner, when a sync in another window
+/// records one.
+#[test]
+fn an_offline_window_goes_on_when_its_own_account_is_recorded() {
+    for (expected, ours) in [("ANN@example.com", true), ("bob@example.com", false)] {
+        let p = Profile::new();
+        p.add("old");
+        let window = p.store();
+        window.expect_owner(expected.to_string());
+        p.settle(&ANN);
+
+        let task = Task {
+            id: "later".to_string(),
+            ..Task::default()
+        };
+        assert_eq!(window.add_entity(task).is_ok(), ours, "{expected}");
+        if ours {
+            window
+                .save_sync_state(&PersistentSyncState::default())
+                .unwrap();
+            p.store().require_owner("ann-id").unwrap();
+            p.settle(&BOB);
+            assert!(window.load_workspace().is_err());
+        }
+    }
+}
+
+/// The same account, but its data was replaced: what the window shows isn't
+/// what is there now.
+#[test]
+fn an_offline_window_ends_when_its_data_is_replaced() {
+    let p = Profile::new();
+    p.add("not-anns");
+    p.store().mark_synced::<Task>("not-anns").unwrap();
+    let window = p.store();
+    window.expect_owner(ANN.email.to_string());
+
+    p.data().settle(&ANN, Some(&HashSet::new())).unwrap();
+
+    p.store().require_owner("ann-id").unwrap();
+    assert!(window.load_workspace().is_err());
 }
 
 /// An older version signed Ann in over Bob's data while hers was set aside.
@@ -227,7 +425,7 @@ fn folder_names_never_lead_out_of_the_shelf() {
 fn an_account_without_an_id_settles_nothing() {
     let p = Profile::new();
     p.add("old");
-    assert!(p.data().settle(&Account { id: " ", ..ANN }).is_err());
+    assert!(p.data().settle(&Account { id: " ", ..ANN }, None).is_err());
     assert_eq!(p.ids(), ["old"]);
 }
 

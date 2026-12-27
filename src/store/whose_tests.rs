@@ -1,0 +1,172 @@
+//! Every combination of evidence, against the table in the module docs.
+
+use super::*;
+use serde_json::json;
+
+const ANN: Account<'static> = Account {
+    id: "ann-id",
+    email: "Ann@example.com",
+    also: "ann@work.example",
+};
+
+/// What a line of the table finds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sign {
+    Hers,
+    Others,
+    Missing,
+}
+use Sign::{Hers, Missing, Others};
+const SIGNS: [Sign; 3] = [Hers, Others, Missing];
+
+impl Sign {
+    fn pick(self, hers: &str, others: &str) -> Option<String> {
+        match self {
+            Hers => Some(hers.to_string()),
+            Others => Some(others.to_string()),
+            Missing => None,
+        }
+    }
+
+    /// The first line with something to say decides.
+    fn or(self, next: Self) -> Self {
+        if self == Missing { next } else { self }
+    }
+}
+
+fn row(id: &str, state: &str) -> serde_json::Value {
+    json!({"id": id, "_sync": {"syncState": state}})
+}
+
+struct Case {
+    owner: Sign,
+    synced: Sign,
+    email: Sign,
+    username: Sign,
+    unsynced: bool,
+    synced_before: bool,
+}
+
+fn all_cases() -> Vec<Case> {
+    let mut cases = vec![];
+    for owner in SIGNS {
+        for synced in SIGNS {
+            for email in SIGNS {
+                for username in SIGNS {
+                    for flags in 0..4 {
+                        cases.push(Case {
+                            owner,
+                            synced,
+                            email,
+                            username,
+                            unsynced: flags & 1 == 1,
+                            synced_before: flags & 2 == 2,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    cases
+}
+
+impl Case {
+    fn state(&self) -> PersistentSyncState {
+        PersistentSyncState {
+            owner: self.owner.pick("ann-id", "bob-id"),
+            owner_email: self.email.pick("ANN@example.com", "bob@example.com"),
+            last_username: self.username.pick("ann@work.example", "bob@example.com"),
+            last_sync_time: self.synced_before.then(|| "2026-12-01".to_string()),
+            ..PersistentSyncState::default()
+        }
+    }
+
+    fn rows(&self) -> Rows {
+        let mut rows = Rows::default();
+        if let Some(id) = self.synced.pick("anns", "bobs") {
+            rows.add(&row(&id, "synced"));
+            // One of many in common is enough.
+            rows.add(&row("gone", "synced"));
+        }
+        if self.unsynced {
+            rows.add(&row("made-here", "new"));
+        }
+        rows
+    }
+}
+
+#[test]
+fn the_first_line_that_applies_decides() {
+    let server = HashSet::from(["anns".to_string(), "made-here".to_string()]);
+    for case in all_cases() {
+        // A synced row means it was synced, whatever the state says.
+        let ever = case.synced != Missing || case.synced_before;
+        let last = if ever { Others } else { Hers };
+        let decided = case
+            .owner
+            .or(case.synced)
+            .or(case.email)
+            .or(case.username)
+            .or(last);
+        let expected = if decided == Hers {
+            Verdict::Theirs
+        } else {
+            Verdict::Others
+        };
+
+        let (state, rows) = (case.state(), case.rows());
+        let verdict = judge(&state, &rows, &ANN, Some(&server));
+
+        assert_eq!(verdict, expected, "{state:?} {rows:?}");
+
+        // Without the snapshot only line 2 is missing, and no username
+        // stands in for it.
+        let without = judge(&state, &rows, &ANN, None);
+        if case.owner == Missing && case.synced != Missing {
+            let by_email = (case.email != Missing).then_some(case.email == Hers);
+            assert_eq!(without, Verdict::Ask(by_email));
+        } else {
+            assert_eq!(without, expected);
+        }
+    }
+}
+
+/// Only rows without unsynced changes are compared: an edit or a deletion
+/// that never arrived proves nothing.
+#[test]
+fn rows_with_unsynced_changes_are_not_compared() {
+    let server = HashSet::from(["x".to_string()]);
+    for state in ["new", "updated", "deleted"] {
+        let mut rows = Rows::default();
+        rows.add(&row("x", state));
+        let signs = PersistentSyncState {
+            owner_email: Some("bob@example.com".to_string()),
+            ..PersistentSyncState::default()
+        };
+        assert_eq!(judge(&signs, &rows, &ANN, Some(&server)), Verdict::Others);
+    }
+}
+
+#[test]
+fn only_rows_made_here_and_never_sent_count_as_never_synced() {
+    let none = PersistentSyncState::default();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let tasks = tmp.path().join("tasks.json");
+    let judged = |text: &str| {
+        std::fs::write(&tasks, text).unwrap();
+        judge(&none, &Rows::of(tmp.path()), &ANN, None)
+    };
+    let new = json!([row("a", "new")]).to_string();
+    let edited = json!([row("a", "new"), row("b", "updated")]).to_string();
+    let restored = json!([{"id": "a", "_sync": {"syncState": "new", "serverMayHave": true}}]);
+    assert_eq!(judged(&new), Verdict::Theirs);
+    assert_eq!(judged(&edited), Verdict::Others);
+    assert_eq!(judged(&restored.to_string()), Verdict::Others);
+    assert_eq!(judged("{damaged"), Verdict::Others);
+    judged(&new);
+    std::fs::write(tmp.path().join("set_aside.jsonl"), "{}").unwrap();
+    assert_eq!(
+        judge(&none, &Rows::of(tmp.path()), &ANN, None),
+        Verdict::Others
+    );
+}

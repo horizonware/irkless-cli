@@ -14,9 +14,11 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
+use super::whose::same_email;
 use crate::core::sync_metadata::PersistentSyncState;
 
 const STATE_FILE: &str = "sync_state.json";
@@ -36,6 +38,10 @@ impl std::fmt::Display for OtherOwner {
 
 impl std::error::Error for OtherOwner {}
 
+fn created(dir: &Path) -> Option<SystemTime> {
+    fs::metadata(dir).and_then(|meta| meta.created()).ok()
+}
+
 pub(super) fn state_path(data_dir: &Path) -> PathBuf {
     data_dir.join(STATE_FILE)
 }
@@ -52,7 +58,8 @@ pub(super) fn read_state(data_dir: &Path) -> Result<Option<PersistentSyncState>>
     read.map(Some).with_context(|| {
         format!(
             "{} can't be read, so it isn't clear whose data this is. Nothing was changed. \
-             Repair the file, or move it elsewhere",
+             To go on, move that one file out of the folder and start again. Your tasks and \
+             unsynced changes are in the other files there: leave those where they are",
             path.display()
         )
     })
@@ -63,11 +70,19 @@ pub(super) fn read_state(data_dir: &Path) -> Result<Option<PersistentSyncState>>
 pub(crate) struct OwnerGuard(Arc<Opened>);
 
 #[derive(Debug)]
+struct Owner {
+    id: String,
+    email: Option<String>,
+}
+
+#[derive(Debug)]
 struct Opened {
     data_dir: PathBuf,
-    /// As found when the store was opened.
-    owner: Option<String>,
-    owner_email: Option<String>,
+    owner: OnceLock<Owner>,
+    /// See [`OwnerGuard::expect`].
+    expected: OnceLock<String>,
+    /// Tells this directory from another one put in its place.
+    created: Option<SystemTime>,
     lost: AtomicBool,
 }
 
@@ -77,14 +92,54 @@ impl OwnerGuard {
         let state = read_state(data_dir).ok().flatten().unwrap_or_default();
         Self(Arc::new(Opened {
             data_dir: data_dir.to_path_buf(),
-            owner: state.owner,
-            owner_email: state.owner_email,
+            owner: state
+                .owner
+                .map(|id| Owner {
+                    id,
+                    email: state.owner_email,
+                })
+                .map_or_else(OnceLock::new, OnceLock::from),
+            expected: OnceLock::new(),
+            created: created(data_dir),
             lost: AtomicBool::new(false),
         }))
     }
 
     pub(super) fn owner(&self) -> Option<&str> {
-        self.0.owner.as_deref()
+        self.0.owner.get().map(|owner| &*owner.id)
+    }
+
+    /// For data without an owner: whose it should be. When another window
+    /// records that account as the owner of this very data, this one goes on.
+    pub(super) fn expect(&self, email: String) {
+        // Asked once, right after opening.
+        let _ = self.0.expected.set(email);
+    }
+
+    /// The data had no owner when it was opened, and has one now.
+    fn adopt(&self, state: PersistentSyncState) -> bool {
+        let PersistentSyncState {
+            owner: Some(id),
+            owner_email: email,
+            ..
+        } = state
+        else {
+            return true;
+        };
+        let expected = self.0.expected.get();
+        let same_data = self.0.created.is_some() && self.0.created == created(&self.0.data_dir);
+        let ours = same_data
+            && expected.is_some_and(|ours| email.as_ref().is_some_and(|e| same_email(ours, e)));
+        // Of two checks at once the first one's answer stays.
+        ours && self
+            .0
+            .owner
+            .get_or_init(|| Owner {
+                id: id.clone(),
+                email,
+            })
+            .id
+            == id
     }
 
     /// Whether the data is still the account's it was opened for.
@@ -93,13 +148,13 @@ impl OwnerGuard {
             return Err(OtherOwner.into());
         }
         let found = read_state(&self.0.data_dir)?;
-        let ours = match (&self.0.owner, found) {
+        let ours = match (self.owner(), found) {
             // Moved away.
             (Some(_), None) => false,
             // Versions that don't know the field drop it when they save the
             // state; they never move the data.
-            (Some(ours), Some(state)) => state.owner.is_none_or(|owner| owner == *ours),
-            (None, state) => state.and_then(|s| s.owner).is_none(),
+            (Some(ours), Some(state)) => state.owner.is_none_or(|owner| owner == ours),
+            (None, state) => state.is_none_or(|state| self.adopt(state)),
         };
         if ours {
             return Ok(());
@@ -113,12 +168,22 @@ impl OwnerGuard {
             .is_err_and(|e| e.downcast_ref::<OtherOwner>().is_some())
     }
 
-    /// `state`, naming the owner whatever the caller knew about it.
-    pub(super) fn stamped(&self, state: &PersistentSyncState) -> PersistentSyncState {
-        PersistentSyncState {
-            owner: self.0.owner.clone(),
-            owner_email: self.0.owner_email.clone(),
+    /// `state`, saying what is known of the owner, whatever the caller knew.
+    pub(super) fn stamped(&self, state: &PersistentSyncState) -> Result<PersistentSyncState> {
+        let known = if let Some(owner) = self.0.owner.get() {
+            PersistentSyncState {
+                owner: Some(owner.id.clone()),
+                owner_email: owner.email.clone(),
+                ..PersistentSyncState::default()
+            }
+        } else {
+            read_state(&self.0.data_dir)?.unwrap_or_default()
+        };
+        Ok(PersistentSyncState {
+            owner: known.owner,
+            owner_email: known.owner_email,
+            last_username: known.last_username,
             ..state.clone()
-        }
+        })
     }
 }

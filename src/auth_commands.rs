@@ -11,11 +11,10 @@ use crate::api::session::SessionEnded;
 use crate::core::sanitize::sanitize_line;
 use crate::environment::Environment;
 use crate::profile::{self, ResolvedProfile};
-use crate::store::accounts::AccountData;
 
 mod own_data;
 mod sign_out;
-pub(crate) use own_data::{check_shown_data, settle_account};
+pub(crate) use own_data::{check_shown_data, expected_email, note_signs, settle_account};
 pub(crate) use sign_out::handle_logout;
 
 pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bool) -> Result<()> {
@@ -69,14 +68,13 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
         .with_environment(*env)
         .with_token_dir(profile.root_dir.clone());
 
+    if let Err(e) = note_signs(profile) {
+        // Settling meets the same error, and tells.
+        warn!("Whose the local data is wasn't noted: {e:#}");
+    }
     match client.login(&email, &password, env).await {
         Ok(()) => {
-            // Before the username is replaced: it can be all that says whose
-            // data the profile holds.
             let settled = settle_account(profile, &client).await;
-            if settled.is_err() {
-                AccountData::of(profile).note_username()?;
-            }
             if profile.config.username.as_deref() != Some(email.as_str()) {
                 let mut config = profile.config.clone();
                 config.username = Some(email.clone());

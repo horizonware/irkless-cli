@@ -222,14 +222,6 @@ impl Computer {
         }));
         std::fs::write(&path, rows.to_string()).unwrap();
     }
-
-    /// Make the cache one that an older version wrote.
-    fn forget_owner(&self) {
-        Self::edit(&self.data().join("sync_state.json"), |s| {
-            let state = s.as_object_mut().unwrap();
-            state.retain(|key, _| !key.starts_with("owner"));
-        });
-    }
 }
 
 fn all_text(dir: &Path) -> String {
@@ -309,53 +301,158 @@ fn signing_in_to_the_same_account_again_changes_nothing() {
     assert_eq!(pc.titles(&[]), ["ann on the server", "ann-new unsynced"]);
 }
 
-/// A cache from an older version doesn't say whose it is; the saved username
-/// is the only evidence.
+/// The rows of an old cache that were synced: the account's, someone else's,
+/// or there are none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Synced {
+    Anns,
+    Others,
+    Nothing,
+}
+
+impl Computer {
+    /// A cache from an older version, which doesn't say whose it is.
+    fn old_cache(&self, synced: Synced, unsynced: bool) {
+        let id = match synced {
+            Synced::Anns => Some("ann-server"),
+            Synced::Others => Some("bob-server"),
+            Synced::Nothing => None,
+        };
+        let row = |id: &str| {
+            json!({"id": id, "title": "cached",
+                   "_sync": {"syncState": "synced", "lastSyncedAt": "2026-12-01T00:00:00Z",
+                             "locallyModifiedAt": "2026-12-01T00:00:00Z"}})
+        };
+        let rows: Vec<Value> = id.into_iter().map(row).collect();
+        std::fs::write(self.data().join("tasks.json"), json!(rows).to_string()).unwrap();
+        std::fs::write(
+            self.data().join("sync_state.json"),
+            r#"{"lastSyncTime":"2026-12-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        if unsynced {
+            self.add_unsynced("old");
+        }
+    }
+
+    /// Ann's data is in use, and the old cache with it or set aside whole.
+    fn assert_matched(&self, ours: bool, unsynced: bool, case: &str) {
+        let shelf = self.profile().join("other-accounts");
+        assert_eq!(!shelf.exists(), ours, "{case}");
+        let titles = self.titles(&["--sync"]);
+        assert!(titles.contains(&"ann on the server".to_string()), "{case}");
+        let shown = titles.contains(&"old unsynced".to_string());
+        assert_eq!(shown, ours && unsynced, "{case}");
+        if !ours {
+            let kept = all_text(&shelf);
+            assert_eq!(kept.contains("old unsynced"), unsynced, "{case}");
+        }
+        assert_eq!(*self.server.writes.lock().unwrap(), [""; 0], "{case}");
+    }
+}
+
+/// The table in `store::whose`, for a start that finds a stored sign-in: that
+/// is the email, and the username never matters.
 #[test]
-fn an_old_cache_goes_to_the_account_whose_username_was_saved() {
-    for (username, adopted) in [
-        (Some("ANN@example.com"), true),
-        (Some("bob@example.com"), false),
-        (None, false),
-    ] {
-        let pc = Computer::new();
-        pc.add_unsynced("old");
-        pc.signed_in_before("ann", username);
+fn a_sync_matches_an_old_cache_to_the_account() {
+    for synced in [Synced::Anns, Synced::Others, Synced::Nothing] {
+        for username in [Some("ann@example.com"), Some("dev@example.com"), None] {
+            for unsynced in [true, false] {
+                if synced == Synced::Nothing && !unsynced {
+                    continue;
+                }
+                let case = format!("{synced:?} {username:?} {unsynced}");
+                let pc = Computer::new();
+                pc.old_cache(synced, unsynced);
+                pc.signed_in_before("ann", username);
 
-        let titles = pc.titles(&["--sync"]);
+                let shown = pc.run(&["tasks"]);
+                assert!(shown.ok, "{case}: {}", shown.said);
+                let ran = pc.run(&["tasks", "--sync"]);
 
-        let mine = titles.contains(&"old unsynced".to_string());
-        assert_eq!(mine, adopted, "{username:?}: {titles:?}");
-        assert!(titles.contains(&"ann on the server".to_string()));
-        assert!(all_text(&pc.profile()).contains("old unsynced"));
-        if username == Some("bob@example.com") {
-            pc.login("bob");
-            assert_eq!(pc.titles(&[]), ["old unsynced"], "back to its owner");
+                assert!(ran.ok, "{case}: {}", ran.said);
+                let ours = synced != Synced::Others;
+                assert_eq!(ran.said.contains("set aside"), !ours, "{case}");
+                pc.assert_matched(ours, unsynced, &case);
+            }
         }
     }
 }
 
-/// Until the server has said which account this is, nothing is merged, and
-/// the other account's data isn't shown either.
+/// The same for `irkless login`: the email is that of the sign-in before.
+#[test]
+fn a_login_matches_an_old_cache_to_the_account() {
+    for synced in [Synced::Anns, Synced::Others, Synced::Nothing] {
+        for before in [Some("ann"), Some("bob"), None] {
+            for unsynced in [true, false] {
+                if synced == Synced::Nothing && !unsynced {
+                    continue;
+                }
+                let case = format!("{synced:?} {before:?} {unsynced}");
+                let pc = Computer::new();
+                pc.old_cache(synced, unsynced);
+                if let Some(name) = before {
+                    pc.signed_in_before(name, None);
+                }
+
+                let login = pc.login("ann");
+
+                assert!(login.ok, "{case}: {}", login.said);
+                let ours = match synced {
+                    Synced::Anns => true,
+                    Synced::Others => false,
+                    // Nobody was signed in: the username is all there is.
+                    Synced::Nothing => before != Some("bob"),
+                };
+                pc.assert_matched(ours, unsynced, &case);
+            }
+        }
+    }
+}
+
+/// Work from before there was an account belongs to the first one.
+#[test]
+fn rows_that_never_had_an_account_go_to_the_first_one() {
+    let pc = Computer::new();
+    pc.add_unsynced("old");
+    pc.signed_in_before("ann", None);
+    assert_eq!(
+        pc.titles(&["--sync"]),
+        ["ann on the server", "old unsynced"]
+    );
+}
+
+/// Until the server has said which account this is, nothing is moved or
+/// merged, and data that may be another account's isn't shown either.
 #[test]
 fn without_the_accounts_id_nothing_moves_and_nothing_is_merged() {
     let pc = Computer::new();
-    pc.add_unsynced("old");
-    pc.signed_in_before("ann", Some("ann@example.com"));
-    pc.forget_owner();
+    pc.old_cache(Synced::Anns, true);
+    pc.signed_in_before("ann", Some("dev@example.com"));
     pc.server.down.store(true, Ordering::Relaxed);
 
     assert!(!pc.run(&["tasks", "--sync"]).ok);
-    assert_eq!(pc.titles(&[]), ["old unsynced"], "local work goes on");
+    assert_eq!(
+        pc.titles(&[]),
+        ["cached", "old unsynced"],
+        "local work goes on"
+    );
 
-    pc.signed_in_before("bob", Some("ann@example.com"));
+    let login = pc.login("bob");
+    assert!(login.ok, "{}", login.said);
     assert!(!pc.run(&["tasks", "--sync"]).ok);
     let cached = pc.run(&["tasks"]);
     assert!(!cached.ok && !cached.printed.contains("old"));
     assert!(cached.said.contains("ann@example.com"), "{}", cached.said);
+    assert!(!pc.profile().join("other-accounts").exists());
 
     pc.server.down.store(false, Ordering::Relaxed);
     assert_eq!(pc.titles(&["--sync"]), ["bob on the server"]);
+    pc.login("ann");
+    assert_eq!(
+        pc.titles(&["--sync"]),
+        ["ann on the server", "old unsynced"]
+    );
 }
 
 /// A state file that can't be read is not "no owner".

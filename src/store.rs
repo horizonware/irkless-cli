@@ -31,6 +31,7 @@ mod push_gate;
 mod set_aside;
 mod tag_copies;
 mod trash_sweep;
+mod whose;
 
 // ---------------------------------------------------------------------------
 // Store — manages the on-disk JSON files
@@ -103,6 +104,11 @@ impl Store {
     /// Tells whether the data here still belongs to the same account.
     pub(crate) const fn guard(&self) -> &OwnerGuard {
         &self.guard
+    }
+
+    /// See [`OwnerGuard::expect`].
+    pub(crate) fn expect_owner(&self, email: String) {
+        self.guard.expect(email);
     }
 
     /// An error unless the data here is this account's.
@@ -302,7 +308,7 @@ impl Store {
     pub(crate) fn save_sync_state(&self, state: &PersistentSyncState) -> Result<()> {
         self.guard.check()?;
         let path = owner::state_path(&self.data_dir);
-        atomic_write_raw(&path, &self.guard.stamped(state))
+        write_durably(&path, &self.guard.stamped(state)?)
     }
 
     // -- Entity operations --------------------------------------------------
@@ -751,9 +757,11 @@ fn atomic_write<T: Serialize>(path: &Path, data: &[T]) -> Result<()> {
     atomic_write_str(path, &json)
 }
 
-fn atomic_write_raw<T: Serialize>(path: &Path, data: &T) -> Result<()> {
+/// For the sync state: a damaged one stops the app, so it has to be on disk
+/// before it replaces the old one.
+fn write_durably<T: Serialize>(path: &Path, data: &T) -> Result<()> {
     let json = serde_json::to_string_pretty(data).context("Failed to serialize to JSON")?;
-    atomic_write_str(path, &json)
+    crate::fs_security::replace_private_file(path, json)
 }
 
 fn atomic_write_str(path: &Path, content: &str) -> Result<()> {
