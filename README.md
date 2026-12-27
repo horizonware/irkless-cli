@@ -266,6 +266,29 @@ The price you join at stays yours for as long as you're subscribed.
   <a href="https://www.irkless.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=cli"><b>Start a free trial at irkless.com</b></a>
 </p>
 
+### More than one account
+
+Each account's data stays its own. When you sign in to a different account on the same
+profile, irkless moves the data that's there, unsynced changes included, to
+`~/.irkless/profiles/<profile>/other-accounts/prod/`, in a folder named after its email.
+Sign in to that account again and it comes back.
+
+If irkless couldn't tell whose data it was, the folder is called `unknown` and stays
+there. To look at it, quit irkless and swap the folders yourself:
+
+```bash
+cd ~/.irkless/profiles/default
+mv data/prod data/prod-before               # keep what you have now
+mv other-accounts/prod/unknown data/prod
+rm -f data/prod/sync_state.json             # forget that it couldn't be matched
+irkless --offline                           # shows it, without syncing
+```
+
+If it's only tasks that never synced, the next plain `irkless` adds them to the account
+you're signed in to. If it was synced to some other account, irkless sets it aside again,
+so copy what you need while you're offline. To go back, move `data/prod-before` to
+`data/prod`.
+
 ## Using it from scripts
 
 Every list can be read without opening the app:
