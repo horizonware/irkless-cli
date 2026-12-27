@@ -64,33 +64,58 @@ pub(crate) async fn serve_once(
         let Some(mut socket) = accept(&listener).await else {
             return String::new();
         };
-        let mut raw: Vec<u8> = Vec::new();
-        let mut buf = vec![0u8; 8192];
-        loop {
-            let n = socket.read(&mut buf).await.unwrap_or(0);
-            if n == 0 {
-                break;
-            }
-            raw.extend_from_slice(&buf[..n]);
-            let text = String::from_utf8_lossy(&raw).to_string();
-            if let Some(split) = text.find("\r\n\r\n") {
-                let declared = text[..split]
-                    .lines()
-                    .find_map(|l| {
-                        l.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .and_then(|v| v.trim().parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                if raw.len() >= split + 4 + declared {
-                    break;
-                }
-            }
-        }
+        let raw = read_request(&mut socket).await;
         respond(&mut socket, status_line, body).await;
-        String::from_utf8_lossy(&raw).to_string()
+        raw
     });
     (format!("http://{addr}"), handle)
+}
+
+/// One-shot server answering `response` byte for byte — status line,
+/// headers and body as given — for what `respond` can't make: custom headers
+/// (`Content-Disposition`), binary bodies, a body cut short of its declared
+/// `Content-Length`. Returns the raw request.
+pub(crate) async fn serve_raw(response: Vec<u8>) -> (String, JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let Some(mut socket) = accept(&listener).await else {
+            return String::new();
+        };
+        let raw = read_request(&mut socket).await;
+        let _ = socket.write_all(&response).await;
+        let _ = socket.flush().await;
+        raw
+    });
+    (format!("http://{addr}"), handle)
+}
+
+/// Reads one whole request: headers plus `Content-Length` bytes of body.
+async fn read_request(socket: &mut TcpStream) -> String {
+    let mut raw: Vec<u8> = Vec::new();
+    let mut buf = vec![0u8; 8192];
+    loop {
+        let n = socket.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&raw).to_string();
+        if let Some(split) = text.find("\r\n\r\n") {
+            let declared = text[..split]
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            if raw.len() >= split + 4 + declared {
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&raw).to_string()
 }
 
 async fn accept(listener: &TcpListener) -> Option<TcpStream> {

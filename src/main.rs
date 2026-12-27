@@ -19,6 +19,7 @@
 //! - `sync`    — background synchronisation using `Store` and the API client
 //! - `models`  — data types (Task, Project, Area, Tag, etc.)
 //! - `environment` — prod / qa / dev and their API base URLs
+//! - `export`  — `irkless export`: download a copy of the account's data
 
 // Clippy pedantic allows — deliberate design choices
 #![allow(
@@ -39,6 +40,7 @@ mod config;
 mod core;
 mod emoji;
 mod environment;
+mod export;
 mod fs_security;
 mod healthcheck;
 mod launch;
@@ -80,6 +82,7 @@ QUICK START
   Headless queries:
     irkless tasks --filter \"buy milk\" --format json
     irkless today --count
+    irkless export --zip          Download all your data, attachments included.
 
   Verify your environment:
     irkless healthcheck           Glyph rendering, terminal caps, auth, API reachability.
@@ -206,6 +209,22 @@ developing without an Irkless account or backend.")]
         file: Option<String>,
     },
 
+    /// Download a copy of your data from your Irkless account
+    #[command(long_about = "\
+Download a copy of your account's data from the server. Read-only: nothing on
+the server or in the local cache changes. Needs a signed-in, online profile; an
+expired (read-only) account can still export.
+
+The file goes in the current directory under the server's file name unless -o
+names a file or a directory; -o - writes to standard output. An existing file
+is never replaced without --force, and the file only appears once complete (an
+interrupted run may leave a hidden .<name>.part-<pid> file to delete).
+
+  irkless export                       Everything, as JSON
+  irkless export --format csv          Tasks as a spreadsheet
+  irkless export --format backup --zip The full backup with attachment files")]
+    Export(export::ExportArgs),
+
     /// Query entities (tasks/projects/areas/tags) or GTD views, non-interactive
     #[command(flatten)]
     Query(query::QueryCommand),
@@ -247,6 +266,9 @@ async fn main() -> Result<()> {
         }
         Some(Commands::Mock { file }) => {
             launch::run_tui_with_mock(file).await?;
+        }
+        Some(Commands::Export(args)) => {
+            export::run(args, &profile, cli.offline).await?;
         }
         Some(Commands::Query(cmd)) => {
             query::execute(cmd, &profile).await?;
@@ -299,5 +321,54 @@ mod hidden_flag_tests {
         assert!(!help.contains("--dev"), "--dev leaked into --help");
         assert!(Cli::try_parse_from(["irkless", "--qa", "status"]).is_ok());
         assert!(Cli::try_parse_from(["irkless", "--dev", "status"]).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod export_cli_tests {
+    use super::{Cli, Commands};
+    use crate::export::ExportFormat;
+    use clap::Parser;
+
+    fn parse(args: &[&str]) -> crate::export::ExportArgs {
+        match Cli::try_parse_from(args).expect("parses").command {
+            Some(Commands::Export(a)) => a,
+            _ => panic!("not the export subcommand"),
+        }
+    }
+
+    #[test]
+    fn export_defaults() {
+        let a = parse(&["irkless", "export"]);
+        assert_eq!(a.format, ExportFormat::Json);
+        assert!(!a.zip && !a.force && a.output.is_none());
+    }
+
+    #[test]
+    fn export_flags_parse() {
+        let a = parse(&[
+            "irkless",
+            "export",
+            "--format",
+            "json-brief",
+            "--zip",
+            "-o",
+            "out.zip",
+            "--force",
+        ]);
+        assert_eq!(a.format, ExportFormat::JsonBrief);
+        assert!(a.zip && a.force);
+        assert_eq!(a.output.as_deref(), Some(std::path::Path::new("out.zip")));
+        let a = parse(&["irkless", "--profile", "work", "export", "--output", "-"]);
+        assert_eq!(a.output.as_deref(), Some(std::path::Path::new("-")));
+        assert_eq!(
+            parse(&["irkless", "export", "--format", "backup"]).format,
+            ExportFormat::Backup
+        );
+    }
+
+    #[test]
+    fn export_rejects_unknown_formats() {
+        assert!(Cli::try_parse_from(["irkless", "export", "--format", "yaml"]).is_err());
     }
 }
