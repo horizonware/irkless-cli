@@ -447,6 +447,13 @@ async fn an_edited_task_loses_a_tag_the_server_no_longer_has() {
     let dirty = store.get_needing_sync::<Task>().unwrap();
     assert_eq!(dirty[0].entity.title, "Edited");
     assert!(dirty[0].entity.tags.is_empty());
+    let words = store.take_set_aside_notice().expect("told");
+    assert!(words.contains("1 change couldn't be synced"), "{words}");
+    drop(store);
+    assert_eq!(
+        set_aside(&service).await[0]["row"]["tags"][0]["name"],
+        "Gone"
+    );
 }
 
 /// A tag deleted here doesn't come back on the tasks a pull brings before the

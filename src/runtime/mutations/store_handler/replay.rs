@@ -117,8 +117,28 @@ impl StoreHandler {
                 }
                 (UndoOp::Update { before, .. }, Direction::Undo) => ok &= Self::put(store, before),
                 (UndoOp::Update { after, .. }, Direction::Redo) => ok &= Self::put(store, after),
-                (UndoOp::Delete { before }, Direction::Undo) => ok &= Self::put(store, before),
-                (UndoOp::Delete { before }, Direction::Redo) => ok &= Self::remove(store, before),
+                (UndoOp::Delete { before }, Direction::Undo) => {
+                    ok &= Self::put(store, before);
+                    if before.kind() == EntityKind::Tags {
+                        ok &= Self::log_store_result(
+                            "restore tag links pulled since the delete",
+                            store.relink_tag(before.id()),
+                        )
+                        .is_some();
+                    }
+                }
+                (UndoOp::Delete { before }, Direction::Redo) => {
+                    ok &= Self::remove(store, before);
+                    if before.kind() == EntityKind::Tags {
+                        ok &= Self::log_store_result(
+                            "strip tag copies during replay",
+                            store
+                                .strip_deleted_tags()
+                                .and_then(|()| store.strip_embedded_tag(before.id())),
+                        )
+                        .is_some();
+                    }
+                }
                 (UndoOp::Reorder { before, .. }, Direction::Undo) => {
                     for s in before {
                         ok &= Self::put(store, s);
@@ -145,13 +165,8 @@ impl StoreHandler {
                         .is_some();
                     }
                 }
-                (UndoOp::TagLinks { tag, .. }, Direction::Redo) => {
-                    ok &= Self::log_store_result(
-                        "strip tag copies during replay",
-                        store.strip_embedded_tag(&tag.id),
-                    )
-                    .is_some();
-                }
+                // Redoing the delete itself takes the tag off every task.
+                (UndoOp::TagLinks { .. }, Direction::Redo) => {}
             }
         }
         // Tag edits keep the task-embedded copies quietly in line with the

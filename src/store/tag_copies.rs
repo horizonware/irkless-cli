@@ -32,14 +32,14 @@ impl Store {
     /// sync metadata: the server drops the links itself when the tag is
     /// deleted, so no task push is wanted (task PUTs are whole-row writes).
     pub(crate) fn strip_embedded_tag(&self, tag_id: &str) -> Result<()> {
-        self.strip_tags(|id| id == tag_id, false)
+        self.strip_tags(|id| id == tag_id, false).map(|_| ())
     }
 
     /// Take a tag the server refused, and never had, off the tasks that carry
     /// it: they would be refused with it. The links go to the set-aside file
     /// like the tag did.
     pub(crate) fn strip_refused_tag(&self, tag_id: &str) -> Result<()> {
-        self.strip_tags(|id| id == tag_id, true)
+        self.strip_tags(|id| id == tag_id, true).map(|_| ())
     }
 
     /// After the server's full tag list was merged: take the tags that no
@@ -47,34 +47,73 @@ impl Store {
     /// with them, and those with a delete still to be sent off every task.
     pub(crate) fn strip_gone_tags(&self) -> Result<()> {
         self.strip_deleted_tags()?;
-        let known = self.tag_ids(|_| true)?;
-        self.strip_tags(|id| !known.contains(id), true)
+        let tags: Vec<WithSync<Tag>> = self.load()?;
+        let known: HashSet<String> = tags.into_iter().map(|t| t.entity.id).collect();
+        let copied = self.strip_tags(|id| !known.contains(id), true)?;
+        self.note_set_aside(copied);
+        Ok(())
     }
 
     /// A pull brings tasks with tags whose delete is still to be sent: take
-    /// them off again.
+    /// them off again, and remember which, for [`Store::relink_tag`].
     pub(crate) fn strip_deleted_tags(&self) -> Result<()> {
-        let deleted = self.tag_ids(|state| *state == SyncState::Deleted)?;
-        if deleted.is_empty() {
+        let mut tags: Vec<WithSync<Tag>> = self.load()?;
+        if tags.iter().all(|t| t.sync.sync_state != SyncState::Deleted) {
             return Ok(());
         }
+        let tasks: Vec<WithSync<Task>> = self.load()?;
+        let mut deleted = HashSet::new();
+        let mut found = false;
+        for tag in &mut tags {
+            if tag.sync.sync_state != SyncState::Deleted {
+                continue;
+            }
+            for task in &tasks {
+                if task.entity.tags.iter().any(|t| t.id == tag.entity.id) {
+                    tag.sync.unlinked_tasks.push(task.entity.id.clone());
+                    found = true;
+                }
+            }
+            tag.sync.unlinked_tasks.sort();
+            tag.sync.unlinked_tasks.dedup();
+            deleted.insert(tag.entity.id.clone());
+        }
+        if !found {
+            return Ok(());
+        }
+        self.save(&tags)?;
         self.strip_tags(|id| deleted.contains(id), false)
+            .map(|_| ())
     }
 
-    fn tag_ids(&self, wanted: impl Fn(&SyncState) -> bool) -> Result<HashSet<String>> {
-        let tags: Vec<WithSync<Tag>> = self.load()?;
-        Ok(tags
-            .into_iter()
-            .filter(|t| wanted(&t.sync.sync_state))
-            .map(|t| t.entity.id)
-            .collect())
+    /// The delete of a tag was undone: put it back on the tasks
+    /// [`Store::strip_deleted_tags`] took it off. They are pushed again, since
+    /// the delete may have reached the server.
+    pub(crate) fn relink_tag(&self, tag_id: &str) -> Result<()> {
+        let mut tags: Vec<WithSync<Tag>> = self.load()?;
+        let Some(tag) = tags.iter_mut().find(|t| t.entity.id == tag_id) else {
+            return Ok(());
+        };
+        let tasks = std::mem::take(&mut tag.sync.unlinked_tasks);
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        let tag = tag.entity.clone();
+        for id in &tasks {
+            self.update_entity::<Task>(id, |t| {
+                if t.tags.iter().all(|g| g.id != tag.id) {
+                    t.tags.push(tag.clone());
+                }
+            })?;
+        }
+        self.save(&tags)
     }
 
     /// Take the tags `gone` says are gone off the tasks, without touching any
     /// sync metadata. `unpushed_only`: just the tasks still to be pushed (a
     /// synced one is as the server has it), each copied to the set-aside file
-    /// first, and left alone if it can't be.
-    fn strip_tags(&self, gone: impl Fn(&str) -> bool, unpushed_only: bool) -> Result<()> {
+    /// first, and left alone if it can't be. Returns how many were copied.
+    fn strip_tags(&self, gone: impl Fn(&str) -> bool, unpushed_only: bool) -> Result<usize> {
         let mut tasks: Vec<WithSync<Task>> = self.load()?;
         let mut carriers: Vec<&mut WithSync<Task>> = tasks
             .iter_mut()
@@ -82,17 +121,19 @@ impl Store {
             .filter(|t| t.entity.tags.iter().any(|g| gone(&g.id)))
             .collect();
         if carriers.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         if unpushed_only {
             let copies: Vec<WithSync<Task>> = carriers.iter().map(|t| (**t).clone()).collect();
             if !self.set_aside(&copies, "its tag is gone") {
-                return Ok(());
+                return Ok(0);
             }
         }
+        let copied = if unpushed_only { carriers.len() } else { 0 };
         for task in &mut carriers {
             task.entity.tags.retain(|t| !gone(&t.id));
         }
-        self.save(&tasks)
+        self.save(&tasks)?;
+        Ok(copied)
     }
 }

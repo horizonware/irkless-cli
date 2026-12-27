@@ -174,3 +174,80 @@ async fn undoing_a_create_that_was_never_sent_stays_local() {
     assert!(deleted(&remote).is_empty());
     assert!(remote.upserts.lock().unwrap().is_empty());
 }
+
+/// Another device put a tag on a task after it was deleted here, and the
+/// delete is undone before it was sent: the link is kept, through redo too.
+#[tokio::test]
+async fn undoing_a_tag_delete_keeps_a_link_pulled_meanwhile() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let store = service.store.clone();
+    store.lock().await.merge_snapshot(vec![tag("E")]).unwrap();
+    store
+        .lock()
+        .await
+        .merge_snapshot(vec![task(TASK_ID, "T")])
+        .unwrap();
+    let (handler, mut app) = ui(&service, vec![tag("E")]);
+    let tags = |app: &App| app.data.tasks[0].tags.len();
+    act(
+        &mut app,
+        &handler,
+        PendingMutation::DeleteTag(TAG_ID.into()),
+    )
+    .await;
+    {
+        let store = store.lock().await;
+        let theirs = Task {
+            tags: vec![tag("E")],
+            ..task(TASK_ID, "T")
+        };
+        store.merge_delta(vec![theirs]).unwrap();
+        store.strip_deleted_tags().unwrap();
+        let tasks = store.load_workspace().unwrap().tasks;
+        assert!(tasks[0].tags.is_empty(), "deleted here");
+    }
+
+    act(&mut app, &handler, PendingMutation::Undo).await;
+    assert_eq!(tags(&app), 1);
+    act(&mut app, &handler, PendingMutation::Redo).await;
+    assert_eq!(tags(&app), 0);
+    act(&mut app, &handler, PendingMutation::Undo).await;
+    assert_eq!(tags(&app), 1);
+
+    let (tx, _rx) = mpsc::channel(8);
+    service.push_changes(&tx).await.unwrap();
+    let upserts = remote.upserts.lock().unwrap();
+    let sent = upserts.iter().find(|u| u.1 == TASK_ID).unwrap();
+    let body = serde_json::to_value(&sent.2).unwrap();
+    assert_eq!(body["tagIds"], serde_json::json!([TAG_ID]));
+}
+
+/// The trash is emptied while the push of a trashed row is on its way: that
+/// push may have put the row back on the server, so it is deleted there.
+#[tokio::test]
+async fn a_row_emptied_from_the_trash_during_its_push_is_deleted_on_the_server() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, tmp) = harness(remote.clone());
+    {
+        let store = service.store.lock().await;
+        store
+            .merge_snapshot(vec![task(TASK_ID, "Trashed")])
+            .unwrap();
+        store
+            .update_entity::<Task>(TASK_ID, |t| t.is_trashed = true)
+            .unwrap();
+    }
+    let dir = tmp.path().to_path_buf();
+    *remote.during_upsert.lock().unwrap() = Some(Box::new(move || {
+        let store = Store::new_at(dir.clone()).unwrap();
+        store.remove_all_trashed().unwrap();
+    }));
+    let (tx, _rx) = mpsc::channel(8);
+
+    service.push_changes(&tx).await.unwrap();
+    assert!(deleted(&remote).is_empty());
+    service.push_changes(&tx).await.unwrap();
+
+    assert_eq!(deleted(&remote), [TASK_ID]);
+}

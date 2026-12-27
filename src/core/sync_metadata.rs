@@ -39,6 +39,10 @@ pub(crate) struct SyncMetadata {
     /// aside: it is kept, and not pushed, which would bring it back to life.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted_on_server: bool,
+    /// On a tag deleted here: the tasks another device put it on before the
+    /// delete reached the server. Undoing the delete gives them the tag back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlinked_tasks: Vec<String>,
 }
 
 impl SyncMetadata {
@@ -51,6 +55,7 @@ impl SyncMetadata {
             write_seq: 0,
             server_may_have: false,
             deleted_on_server: false,
+            unlinked_tasks: Vec::new(),
         }
     }
 
@@ -62,6 +67,7 @@ impl SyncMetadata {
             write_seq: 0,
             server_may_have: false,
             deleted_on_server: false,
+            unlinked_tasks: Vec::new(),
         }
     }
 
