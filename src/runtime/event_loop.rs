@@ -24,6 +24,7 @@ use tokio::sync::{Mutex, mpsc};
 use super::mutations::{
     MutationHandler, leave_exit_note, process_next_mutation_in, take_exit_note,
 };
+use super::sync_events::apply_sync_event;
 use super::transfer_ui::{TransferUi, TypedAhead, draw, next_event};
 use crate::app::{App, DECODE_THREAD, SyncStatus};
 use crate::core::keymap::Mod as KeyMod;
@@ -39,10 +40,6 @@ pub(crate) async fn run_event_loop(
     mut sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
     store: Option<Arc<Mutex<Store>>>,
 ) -> Result<()> {
-    // Only a live sync service can ever clear `sync.in_flight`; deciding this
-    // here means no boot path can forget to.
-    app.sync.enabled = sync_event_rx.is_some();
-
     const REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
     let mut last_full_redraw = std::time::Instant::now();
     let no_color = crate::theme::no_color::no_color_from_env();
@@ -64,49 +61,12 @@ pub(crate) async fn run_event_loop(
             last_full_redraw = std::time::Instant::now();
         }
 
-        // --- Draw ---
-        if app.loop_flags.needs_clear {
-            terminal.clear()?;
-            app.loop_flags.needs_clear = false;
-        }
-        draw(terminal, app, no_color)?;
-
         // --- Check for sync events (non-blocking) ---
+        // Before the draw: what an event says is on screen before a key can
+        // quit the app.
         if let Some(ref mut rx) = sync_event_rx {
             while let Ok(event) = rx.try_recv() {
-                match event {
-                    sync::SyncEvent::ServerDataUpdated => {
-                        let _ = reconcile_server_data_update(app, store.as_ref()).await;
-                    }
-                    sync::SyncEvent::StoreCurrent => app.note_store_current(),
-                    sync::SyncEvent::TagRejected(message) => {
-                        app.undo.feedback = Some(format!("Server refused the tag: {message}"));
-                    }
-                    sync::SyncEvent::AccountStanding(standing) => {
-                        let was_grace = app.sync.account.in_grace();
-                        app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {
-                            if was_grace {
-                                "Payment received: your subscription is active".to_string()
-                            } else {
-                                "Subscription active: editing and sync are back".to_string()
-                            }
-                        }));
-                        app.sync.account = standing;
-                    }
-                    sync::SyncEvent::PushComplete { synced, failed } => {
-                        if failed > 0 {
-                            warn!("[event-loop] Push complete: {synced} synced, {failed} failed");
-                        } else {
-                            debug!("[event-loop] Push complete: {synced} synced");
-                        }
-                        app.sync.in_flight = false;
-                        app.sync.status = if failed > 0 {
-                            SyncStatus::Failed
-                        } else {
-                            SyncStatus::Synced
-                        };
-                    }
-                }
+                apply_sync_event(app, store.as_ref(), event).await;
             }
         }
 
@@ -118,6 +78,13 @@ pub(crate) async fn run_event_loop(
 
         // After the reload, so the sweep judges the freshly merged rows.
         app.maybe_queue_auto_logbook(std::time::Instant::now(), chrono::Utc::now());
+
+        // --- Draw ---
+        if app.loop_flags.needs_clear {
+            terminal.clear()?;
+            app.loop_flags.needs_clear = false;
+        }
+        draw(terminal, app, no_color)?;
 
         // --- Poll crossterm events (100ms timeout) ---
         if event::poll(std::time::Duration::from_millis(100))? {
@@ -154,9 +121,12 @@ pub(crate) async fn run_event_loop(
             app.observe_inbox_departures();
         }
 
-        if app.loop_flags.should_quit && !app.has_pending_mutations() {
-            leave_exit_note(app);
-            break;
+        if app.loop_flags.should_quit {
+            if !app.has_pending_mutations() {
+                leave_exit_note(app);
+                break;
+            }
+            hurry_quit(app, store.as_ref()).await;
         }
     }
     Ok(())
@@ -172,8 +142,17 @@ fn prepare_quit(app: &mut App) {
     }
 }
 
+/// Quit waits for what is still queued, and that may wait for a push: ask it
+/// to stop after its current row, and say what is going on.
+async fn hurry_quit(app: &mut App, store: Option<&Arc<Mutex<Store>>>) {
+    if let Some(store) = store {
+        store.lock().await.push_gate().ask();
+    }
+    app.undo.feedback = Some("Finishing your last changes, then quitting…".to_string());
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoreReloadOutcome {
+pub(super) enum StoreReloadOutcome {
     Applied,
     Deferred,
     /// An earlier reload failed and its back-off hasn't elapsed.
@@ -191,7 +170,7 @@ fn reload_backoff(failures: u32) -> std::time::Duration {
     std::time::Duration::from_secs((1u64 << failures.min(6)).min(60))
 }
 
-async fn reconcile_server_data_update(
+pub(super) async fn reconcile_server_data_update(
     app: &mut App,
     store: Option<&Arc<Mutex<Store>>>,
 ) -> StoreReloadOutcome {
@@ -259,7 +238,7 @@ async fn reconcile_server_data_update(
         Err(e) => warn!("[event-loop] Failed to reload collections from store: {e}"),
     }
     app.rebuild_sidebar();
-    app.sync.status = SyncStatus::Synced;
+    app.sync.status = app.sync.settled_status();
     app.reorder.server_reload_pending = false;
     app.reorder.reload_failures = 0;
     app.reorder.reload_retry_at = None;
@@ -804,5 +783,17 @@ mod tests {
         assert_eq!(app.data.tasks[0].title, "From store");
         assert_eq!(app.reorder.reload_failures, 0);
         assert!(app.reorder.reload_retry_at.is_none() && !app.reorder.server_reload_pending);
+    }
+
+    #[tokio::test]
+    async fn a_quit_that_has_to_wait_asks_the_push_to_stop_and_says_so() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(Mutex::new(Store::new_at(tmp.path().to_path_buf()).unwrap()));
+        let mut app = App::new(vec![], vec![], vec![], vec![], None);
+
+        hurry_quit(&mut app, Some(&store)).await;
+
+        assert!(store.lock().await.push_gate().is_asked());
+        assert!(app.undo.feedback.unwrap().starts_with("Finishing"));
     }
 }

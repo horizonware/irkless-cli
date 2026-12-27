@@ -26,8 +26,6 @@ pub(crate) struct MutationContext {
     /// The plan whose view is showing (new tasks join it).
     pub(crate) current_plan: Option<Plan>,
     pub(crate) collections: Vec<Collection>,
-    /// A push is running (the undo/redo sync-race guard reads it).
-    pub(crate) sync_in_flight: bool,
 }
 
 /// The result of one mutation.
@@ -141,7 +139,6 @@ impl App {
             focus_area: self.focus_creation_area(),
             current_plan: self.current_plan().cloned(),
             collections: self.data.collections.clone(),
-            sync_in_flight: self.sync.in_flight,
         }
     }
 
@@ -222,6 +219,10 @@ impl App {
     /// the queue behind a short cooldown.
     fn defer(&mut self, Deferred { retry_after, dir }: Deferred) {
         self.undo.cooldown_until = Some(Instant::now() + retry_after);
+        self.undo.feedback = Some(match dir {
+            Direction::Undo => "Undoing once a change has been sent…".to_string(),
+            Direction::Redo => "Redoing once a change has been sent…".to_string(),
+        });
         self.requeue_mutation_front(match dir {
             Direction::Undo => PendingMutation::Undo,
             Direction::Redo => PendingMutation::Redo,

@@ -11,10 +11,9 @@ use crate::store::{Store, StoredEntity};
 use crate::undo::{Direction, EntitySnapshot, UndoOp};
 
 impl StoreHandler {
-    /// Upsert one snapshot into the store. Implemented as remove-then-add so
-    /// the entity always ends up `New` (the sync layer upserts `New` and
-    /// `Updated` identically) — this also resurrects soft-deleted entities.
-    /// Returns `false` when either write failed (already logged).
+    /// Upsert one snapshot into the store, soft-deleted rows included; what
+    /// is known about the server's copy is kept. Returns `false` when the
+    /// write failed (already logged).
     pub(super) fn put(store: &Store, snap: &EntitySnapshot) -> bool {
         match snap {
             EntitySnapshot::Task(t) => Self::put_as(store, "task", &**t),
@@ -26,21 +25,15 @@ impl StoreHandler {
     }
 
     fn put_as<T: StoredEntity>(store: &Store, what: &str, entity: &T) -> bool {
-        let removed = Self::log_store_result(
-            &format!("remove {what} before replay put"),
-            store.remove_entity::<T>(entity.id()),
+        Self::log_store_result(
+            &format!("restore {what} during replay"),
+            store.restore_entity(entity.clone()),
         )
-        .is_some();
-        let added = Self::log_store_result(
-            &format!("add {what} during replay"),
-            store.add_entity(entity.clone()),
-        )
-        .is_some();
-        removed && added
+        .is_some()
     }
 
-    /// Delete one snapshot's entity (soft-delete if synced, hard-remove if it
-    /// was never synced) so the sync layer pushes the delete. Returns `false`
+    /// Delete one snapshot's entity (soft-delete, or hard-remove if it was
+    /// never sent) so the sync layer pushes the delete. Returns `false`
     /// when the write failed (already logged).
     pub(super) fn remove(store: &Store, snap: &EntitySnapshot) -> bool {
         let id = snap.id();
@@ -63,7 +56,14 @@ impl StoreHandler {
         .is_some()
     }
 
-    /// Whether an entity currently needs syncing (a push may be mid-flight).
+    /// Whether a running push pass may include this row: it took the row, or
+    /// the row is still dirty while the pass runs.
+    pub(super) fn push_may_include(store: &Store, kind: EntityKind, id: &str) -> bool {
+        let gate = store.push_gate();
+        gate.has_taken(kind, id) || (gate.is_up() && Self::kind_needs_sync(store, kind, id))
+    }
+
+    /// Whether an entity currently needs syncing.
     pub(super) fn kind_needs_sync(store: &Store, kind: EntityKind, id: &str) -> bool {
         fn dirty<T: StoredEntity>(store: &Store, id: &str) -> bool {
             store
@@ -84,8 +84,8 @@ impl StoreHandler {
     /// cascade restores parents before children); redo keeps original order.
     /// Replay writes snapshots directly and is therefore never re-recorded.
     /// Every op is attempted even after a failed write; the outcome says so.
-    pub(super) async fn replay(&self, entry: &crate::undo::UndoEntry, dir: Direction) -> Replay {
-        let store = self.store.lock().await;
+    /// Takes the locked store: the sync-race guard checked it under this lock.
+    pub(super) fn replay(store: &Store, entry: &crate::undo::UndoEntry, dir: Direction) -> Replay {
         let mut ok = true;
         let live = match store.load_workspace() {
             Ok(w) => w.tasks,
@@ -106,27 +106,47 @@ impl StoreHandler {
                     if let Some(title) = edited_follow_up(&live, after) {
                         kept.push(title);
                     } else {
-                        ok &= Self::remove(&store, after);
+                        ok &= Self::remove(store, after);
                     }
                 }
                 (UndoOp::Create { after }, Direction::Redo) => {
                     // A follow-up still live was kept by the undo: leave it.
                     if !(is_follow_up_snapshot(after) && live.iter().any(|t| t.id == after.id())) {
-                        ok &= Self::put(&store, after);
+                        ok &= Self::put(store, after);
                     }
                 }
-                (UndoOp::Update { before, .. }, Direction::Undo) => ok &= Self::put(&store, before),
-                (UndoOp::Update { after, .. }, Direction::Redo) => ok &= Self::put(&store, after),
-                (UndoOp::Delete { before }, Direction::Undo) => ok &= Self::put(&store, before),
-                (UndoOp::Delete { before }, Direction::Redo) => ok &= Self::remove(&store, before),
+                (UndoOp::Update { before, .. }, Direction::Undo) => ok &= Self::put(store, before),
+                (UndoOp::Update { after, .. }, Direction::Redo) => ok &= Self::put(store, after),
+                (UndoOp::Delete { before }, Direction::Undo) => {
+                    ok &= Self::put(store, before);
+                    if before.kind() == EntityKind::Tags {
+                        ok &= Self::log_store_result(
+                            "restore tag links pulled since the delete",
+                            store.relink_tag(before.id()),
+                        )
+                        .is_some();
+                    }
+                }
+                (UndoOp::Delete { before }, Direction::Redo) => {
+                    ok &= Self::remove(store, before);
+                    if before.kind() == EntityKind::Tags {
+                        ok &= Self::log_store_result(
+                            "strip tag copies during replay",
+                            store
+                                .strip_deleted_tags()
+                                .and_then(|()| store.strip_embedded_tag(before.id())),
+                        )
+                        .is_some();
+                    }
+                }
                 (UndoOp::Reorder { before, .. }, Direction::Undo) => {
                     for s in before {
-                        ok &= Self::put(&store, s);
+                        ok &= Self::put(store, s);
                     }
                 }
                 (UndoOp::Reorder { after, .. }, Direction::Redo) => {
                     for s in after {
-                        ok &= Self::put(&store, s);
+                        ok &= Self::put(store, s);
                     }
                 }
                 (UndoOp::TagLinks { tag, task_ids }, Direction::Undo) => {
@@ -145,13 +165,8 @@ impl StoreHandler {
                         .is_some();
                     }
                 }
-                (UndoOp::TagLinks { tag, .. }, Direction::Redo) => {
-                    ok &= Self::log_store_result(
-                        "strip tag copies during replay",
-                        store.strip_embedded_tag(&tag.id),
-                    )
-                    .is_some();
-                }
+                // Redoing the delete itself takes the tag off every task.
+                (UndoOp::TagLinks { .. }, Direction::Redo) => {}
             }
         }
         // Tag edits keep the task-embedded copies quietly in line with the

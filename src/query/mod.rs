@@ -371,7 +371,20 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
     }
 
     let store = Store::new_at(profile.data_dir.clone())?;
-    let sync_data = client.fetch_sync_data().await?;
+    let sync_data = crate::sync::RemoteSyncApi::fetch_full_snapshot(&client).await?;
+    let merged = merge_pulled(&store, sync_data);
+    if merged.is_ok() {
+        eprintln!("✓ Synced from server");
+    }
+    // Also after a merge that failed part-way: an earlier part may have set
+    // changes aside.
+    if let Some(notice) = store.take_set_aside_notice() {
+        eprintln!("{notice}");
+    }
+    merged
+}
+
+fn merge_pulled(store: &Store, sync_data: crate::api::wire::SyncData) -> Result<()> {
     store.merge_workspace_from_server(WorkspaceData {
         tasks: sync_data.tasks,
         projects: sync_data.projects,
@@ -379,9 +392,7 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
         tags: sync_data.tags,
         plans: Vec::new(),
     })?;
-    store.adopt_plans_snapshot(sync_data.plans)?;
-    eprintln!("✓ Synced from server");
-    Ok(())
+    store.adopt_plans_snapshot(sync_data.plans)
 }
 
 // ---------------------------------------------------------------------------
@@ -631,4 +642,33 @@ fn output_task_view(
     };
     let tasks = filter::sort_tasks(tasks, sort);
     format::output_tasks(&tasks, output, data);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Task;
+
+    #[test]
+    fn a_pull_that_fails_part_way_still_has_its_set_aside_changes_to_tell() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+        let task = Task {
+            id: "t1".to_string(),
+            ..Task::default()
+        };
+        store.merge_snapshot(vec![task]).unwrap();
+        store
+            .update_entity::<Task>("t1", |t| t.title = "Mine".to_string())
+            .unwrap();
+        std::fs::write(tmp.path().join("plans.json"), "not json").unwrap();
+        let pulled = crate::api::wire::SyncData {
+            plans: Some(Vec::new()),
+            ..Default::default()
+        };
+
+        assert!(merge_pulled(&store, pulled).is_err());
+
+        assert!(store.has_set_aside_notice());
+    }
 }
