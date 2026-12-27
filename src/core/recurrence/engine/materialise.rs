@@ -76,6 +76,10 @@ pub(crate) fn slots_to_materialise(input: &MaterialiseInput) -> Result<Materiali
         to: Some(to),
         ..Window::default()
     };
+    // Range-checked like the reference's day-number sets.
+    for slot in input.exdates.iter().chain(&input.existing_slots) {
+        to_days(*slot)?;
+    }
     let mut due = occurrences(&rule, input.dtstart, &window)?;
     due.retain(|slot| !input.exdates.contains(slot) && !input.existing_slots.contains(slot));
     let dropped = due
@@ -173,6 +177,9 @@ pub(crate) fn rebase(
         }
         other => other,
     };
+    for date in exdates {
+        to_days(*date)?;
+    }
     Ok(Some(Rebased {
         rule: Rule { count, ..rule },
         dtstart: next,

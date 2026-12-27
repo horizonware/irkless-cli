@@ -73,3 +73,31 @@ fn window_jump_matches_a_full_scan() {
     .collect();
     assert_eq!(jumped, scanned);
 }
+
+#[test]
+fn materialise_refuses_exdates_and_existing_slots_outside_years_1_to_9999() {
+    let far = NaiveDate::from_ymd_opt(10_000, 1, 1).expect("chrono date");
+    let input = |exdates: Vec<NaiveDate>, existing: Vec<NaiveDate>| MaterialiseInput {
+        rule: parse_rule("FREQ=DAILY").expect("rule"),
+        dtstart: d("2026-10-10"),
+        exdates,
+        materialised_through: None,
+        local_today: d("2026-10-17"),
+        anchor: crate::core::recurrence::Anchor::Due,
+        offset: None,
+        existing_slots: existing,
+        cap: None,
+    };
+    for case in [input(vec![far], vec![]), input(vec![], vec![far])] {
+        let err = slots_to_materialise(&case).expect_err("out of range");
+        assert_eq!(err.code, ErrorCode::InvalidDate);
+    }
+    let err = rebase(
+        &parse_rule("FREQ=DAILY").expect("rule"),
+        d("2026-10-10"),
+        &[far],
+        d("2026-10-12"),
+    )
+    .expect_err("out of range");
+    assert_eq!(err.code, ErrorCode::InvalidDate);
+}

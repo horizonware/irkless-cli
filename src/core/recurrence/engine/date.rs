@@ -137,7 +137,10 @@ pub(crate) fn format_iso(date: NaiveDate) -> String {
 }
 
 pub(crate) fn add_days(date: NaiveDate, n: i64) -> Result<NaiveDate> {
-    from_days(to_days(date)? + n)
+    match to_days(date)?.checked_add(n) {
+        Some(days) => from_days(days),
+        None => bad(ErrorCode::InvalidDate, "date out of range"),
+    }
 }
 
 /// Add calendar months, clamping the day to the target month
@@ -206,5 +209,9 @@ mod tests {
         assert_eq!(add_months(d("2026-03-31"), -1), Ok(d("2026-02-28")));
         let err = add_days(d("9999-12-31"), 1).expect_err("past 9999");
         assert_eq!(err.code, ErrorCode::InvalidDate);
+        for n in [i64::MAX, i64::MIN] {
+            let err = add_days(d("2026-10-17"), n).expect_err("overflow");
+            assert_eq!(err.code, ErrorCode::InvalidDate, "{n}");
+        }
     }
 }
