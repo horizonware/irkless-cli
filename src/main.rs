@@ -43,6 +43,7 @@ mod emoji;
 mod environment;
 mod export;
 mod fs_security;
+#[cfg_attr(not(unix), allow(dead_code))] // Windows has no way to read the reply
 mod graphics;
 mod healthcheck;
 mod launch;
