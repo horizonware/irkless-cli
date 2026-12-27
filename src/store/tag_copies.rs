@@ -1,9 +1,11 @@
 //! The copies of tags that tasks carry, kept in line with the tags themselves.
 
-use super::{Store, SyncState, WithSync, holds_edit};
+use super::{Store, StoredEntity, SyncState, WithSync, holds_edit};
+use crate::core::entity::EntityKind;
 use crate::models::{Tag, Task};
 use anyhow::Result;
-use std::collections::HashSet;
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
 
 impl Store {
     /// Replace the tag copies embedded in tasks with the given authoritative
@@ -84,6 +86,44 @@ impl Store {
         self.save(&tags)?;
         self.strip_tags(|id| deleted.contains(id), false)
             .map(|_| ())
+    }
+
+    /// The server's own copy of a task no longer has a tag whose delete is
+    /// still to be sent: someone took it off, so [`Store::relink_tag`] is not
+    /// to put it back. Looks at what was pulled, never at the copy here, which
+    /// lost the tag to the delete. Once the delete was sent, the server drops
+    /// the links itself and a missing one means nothing: the list that
+    /// [`Store::keep_unlinked`] keeps then stays as it is. (A delete the server
+    /// carried out without an answer can't be told apart, and loses the link.)
+    pub(super) fn forget_unlinked<T: StoredEntity>(&self, pulled: &[T]) -> Result<()> {
+        if T::KIND != EntityKind::Tasks {
+            return Ok(());
+        }
+        let mut tags: Vec<WithSync<Tag>> = self.load()?;
+        if tags.iter().all(|t| t.sync.unlinked_tasks.is_empty()) {
+            return Ok(());
+        }
+        // The last copy of a repeated row counts, as in the merge.
+        let pulled: HashMap<&str, &Task> = pulled
+            .iter()
+            .filter_map(|row| (row as &dyn Any).downcast_ref::<Task>())
+            .map(|task| (task.id.as_str(), task))
+            .collect();
+        let mut changed = false;
+        for tag in &mut tags {
+            let id = &tag.entity.id;
+            tag.sync.unlinked_tasks.retain(|task| {
+                let stays = pulled
+                    .get(task.as_str())
+                    .is_none_or(|task| task.tags.iter().any(|t| t.id == *id));
+                changed |= !stays;
+                stays
+            });
+        }
+        if changed {
+            self.save(&tags)?;
+        }
+        Ok(())
     }
 
     /// A deleted tag's row goes: keep what [`Store::relink_tag`] needs. The

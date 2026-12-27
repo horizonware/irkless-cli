@@ -289,3 +289,62 @@ async fn undoing_a_tag_delete_that_was_sent_restores_a_link_pulled_before() {
     let body = serde_json::to_value(&upserts[1].2).unwrap();
     assert_eq!(body["tagIds"], serde_json::json!([TAG_ID]));
 }
+
+/// Another device put a tag deleted here on two tasks, then took it off one
+/// again: undoing the delete gives it back to the other one only. That the
+/// server drops the links with the tag, once the delete is sent, is no such
+/// removal.
+#[tokio::test]
+async fn undoing_a_tag_delete_leaves_a_link_removed_elsewhere_alone() {
+    const KEPT_ID: &str = "77777777-7777-4777-8777-777777777777";
+    for (snapshot, sent) in [(false, false), (false, true), (true, false), (true, true)] {
+        let remote = Arc::new(MockRemote::default());
+        let (service, _tmp) = harness(remote.clone());
+        let store = service.store.clone();
+        store.lock().await.merge_snapshot(vec![tag("E")]).unwrap();
+        let (handler, mut app) = ui(&service, vec![tag("E")]);
+        act(
+            &mut app,
+            &handler,
+            PendingMutation::DeleteTag(TAG_ID.into()),
+        )
+        .await;
+        let tagged = |id: &str| Task {
+            tags: vec![tag("E")],
+            ..task(id, "T")
+        };
+        let pull = async |tasks: Vec<Task>, tags: Vec<Tag>| {
+            let store = store.lock().await;
+            if snapshot {
+                let pulled = WorkspaceData {
+                    tasks,
+                    tags,
+                    ..Default::default()
+                };
+                store.merge_workspace_from_server(pulled).unwrap();
+            } else {
+                store.merge_delta(tasks).unwrap();
+                store.strip_deleted_tags().unwrap();
+            }
+        };
+        pull(vec![tagged(TASK_ID), tagged(KEPT_ID)], vec![tag("E")]).await;
+        pull(vec![task(TASK_ID, "T"), tagged(KEPT_ID)], vec![tag("E")]).await;
+        if sent {
+            let (tx, _rx) = mpsc::channel(8);
+            service.push_changes(&tx).await.unwrap();
+            assert_eq!(deleted(&remote), [TAG_ID]);
+            pull(vec![task(TASK_ID, "T"), task(KEPT_ID, "T")], vec![]).await;
+        }
+
+        act(&mut app, &handler, PendingMutation::Undo).await;
+
+        let mut linked = app.data.tasks.iter().filter(|t| !t.tags.is_empty());
+        let case = format!("snapshot {snapshot}, sent {sent}");
+        assert_eq!(
+            linked.next().map(|t| t.id.as_str()),
+            Some(KEPT_ID),
+            "{case}"
+        );
+        assert!(linked.next().is_none(), "{case}");
+    }
+}
