@@ -3,6 +3,7 @@
 use anyhow::Result;
 use log::{debug, error, warn};
 use ratatui::crossterm::{
+    cursor::Show,
     event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
@@ -442,7 +443,11 @@ fn restore_terminal() -> Result<()> {
         keep_first(&mut first_error, execute!(stdout, DisableBracketedPaste));
     }
     keep_first(&mut first_error, execute!(stdout, LeaveAlternateScreen));
-    keep_first(&mut first_error, execute!(stdout, DisableMouseCapture));
+    // The wait after quitting can be ended with Ctrl-C, which skips ratatui's own.
+    keep_first(
+        &mut first_error,
+        execute!(stdout, DisableMouseCapture, Show),
+    );
     first_error.map_or(Ok(()), |e| Err(e.into()))
 }
 
