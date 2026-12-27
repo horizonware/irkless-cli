@@ -33,10 +33,7 @@ fn expired_client(base: String) -> (Client, tempfile::TempDir) {
 async fn a_signed_out_profile_is_not_refreshed_or_written() {
     let (base, server) = serve_seq(vec![REFRESHED]).await;
     let (client, dir) = expired_client(base);
-    client
-        .token_store
-        .delete_auth_session(&Environment::Qa)
-        .unwrap();
+    client.token_store.take(&Environment::Qa).unwrap();
 
     let err = client.refresh_token_if_due().await.unwrap_err();
 
@@ -92,7 +89,7 @@ async fn signing_out_while_a_refresh_is_in_flight_wins() {
 
     let (result, ()) = tokio::join!(client.refresh_token_if_due(), async {
         received.await.unwrap();
-        store.delete_auth_session(&Environment::Qa).unwrap();
+        store.take(&Environment::Qa).unwrap();
         answer.send(()).unwrap();
     });
 

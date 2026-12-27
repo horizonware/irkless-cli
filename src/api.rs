@@ -137,6 +137,15 @@ impl Client {
         self
     }
 
+    /// A client for `session` that keeps it in memory only: it can refresh and
+    /// sign out, and can never put a session back on disk.
+    pub(crate) fn detached(base_url: String, env: Environment, session: AuthSession) -> Self {
+        let mut client = Self::new(base_url).with_environment(env);
+        client.token_store = TokenStore::nowhere();
+        client.apply_stored_session(session);
+        client
+    }
+
     fn expires_at_from_now(expires_in: Option<i64>) -> i64 {
         chrono::Utc::now().timestamp() + expires_in.unwrap_or(3600)
     }
@@ -212,8 +221,7 @@ impl Client {
         Ok(())
     }
 
-    /// Revoke this device's credential at the identity provider, then let the
-    /// caller forget it.
+    /// Ask the server to revoke this device's credential.
     ///
     /// Deliberately does NOT go through `authed_request_builder`: that would
     /// refresh the access token first, and this endpoint is `PUBLIC_ACCESS`
@@ -234,8 +242,9 @@ impl Client {
     /// stored session rows for an authenticated caller. Without one the Cognito
     /// token is still revoked, which is the part that matters.
     ///
-    /// Returns whether a refresh token was actually presented for revocation —
-    /// the caller reports "revoked" or "cleared locally" on the strength of it.
+    /// Returns whether a refresh token was actually presented. A success says
+    /// only that the server took the request: it answers 200 even when the
+    /// identity provider refused to revoke the token.
     pub(crate) async fn logout(&self, refresh_token: Option<&str>) -> Result<bool> {
         let url = format!("{}/auth/logout", self.base_url);
         let body = refresh_token.map_or_else(
@@ -250,9 +259,7 @@ impl Client {
 
         let resp = request.send().await?;
         if !resp.status().is_success() {
-            let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!("Logout failed: {status} - {detail}"));
+            return Err(anyhow::anyhow!("the server answered {}", resp.status()));
         }
 
         Ok(refresh_token.is_some())
@@ -287,11 +294,7 @@ impl Client {
             .await?;
 
         if !resp.status().is_success() {
-            let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!(
-                "Sign out everywhere failed: {status} - {detail}"
-            ));
+            return Err(anyhow::anyhow!("the server answered {}", resp.status()));
         }
 
         // Missing fields default (see `SignOutEverywhereResult`), but a body

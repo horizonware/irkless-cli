@@ -47,37 +47,69 @@ pub(crate) enum Stored {
     OtherAccount,
 }
 
+/// What signing out found and did to the auth file.
+#[derive(Debug)]
+pub(crate) struct Taken {
+    /// The session that was stored; an error if the file couldn't be read.
+    pub session: Result<Option<AuthSession>>,
+    /// Whether the file is gone.
+    pub removed: Result<()>,
+}
+
+#[derive(Debug)]
+enum Place {
+    DefaultDir,
+    Dir(PathBuf),
+    /// Nothing is read from or written to disk.
+    Nowhere,
+}
+
 pub(crate) struct TokenStore {
-    /// `None`: the default directory.
-    token_dir: Option<PathBuf>,
+    place: Place,
 }
 
 impl TokenStore {
     pub(crate) const fn default() -> Self {
-        Self { token_dir: None }
+        Self {
+            place: Place::DefaultDir,
+        }
     }
 
     pub(crate) const fn at(token_dir: PathBuf) -> Self {
         Self {
-            token_dir: Some(token_dir),
+            place: Place::Dir(token_dir),
+        }
+    }
+
+    /// For a client whose session lives in memory only: it holds no stored
+    /// session, finds its own always current, and saves nothing.
+    pub(crate) const fn nowhere() -> Self {
+        Self {
+            place: Place::Nowhere,
         }
     }
 
     /// Store a new sign-in over whatever is there.
     pub(crate) fn save_auth_session(&self, env: &Environment, session: &AuthSession) -> Result<()> {
-        let token_dir = self.resolved_token_dir()?;
+        let Some(token_dir) = self.resolved_token_dir()? else {
+            return Ok(());
+        };
         let _lock = lock_auth(&token_dir, env)?;
         save_auth_session_at(&token_dir, env, session)
     }
 
     pub(crate) fn load_auth_session(&self, env: &Environment) -> Result<Option<AuthSession>> {
-        let token_dir = self.resolved_token_dir()?;
+        let Some(token_dir) = self.resolved_token_dir()? else {
+            return Ok(None);
+        };
         load_auth_session_at(&token_dir, env)
     }
 
     /// How the stored session relates to `ours`.
     pub(crate) fn compare(&self, env: &Environment, ours: &AuthSession) -> Result<Stored> {
-        let token_dir = self.resolved_token_dir()?;
+        let Some(token_dir) = self.resolved_token_dir()? else {
+            return Ok(Stored::Same);
+        };
         compare_at(&token_dir, env, ours)
     }
 
@@ -90,7 +122,9 @@ impl TokenStore {
         ours: &AuthSession,
         next: &AuthSession,
     ) -> Result<Stored> {
-        let token_dir = self.resolved_token_dir()?;
+        let Some(token_dir) = self.resolved_token_dir()? else {
+            return Ok(Stored::Same);
+        };
         let _lock = lock_auth(&token_dir, env)?;
         let stored = compare_at(&token_dir, env, ours)?;
         if stored == Stored::Same {
@@ -105,7 +139,9 @@ impl TokenStore {
         env: &Environment,
         ours: &AuthSession,
     ) -> Result<Stored> {
-        let token_dir = self.resolved_token_dir()?;
+        let Some(token_dir) = self.resolved_token_dir()? else {
+            return Ok(Stored::Same);
+        };
         let _lock = lock_auth(&token_dir, env)?;
         let stored = compare_at(&token_dir, env, ours)?;
         if stored == Stored::Same {
@@ -114,21 +150,37 @@ impl TokenStore {
         Ok(stored)
     }
 
-    /// Forget the stored session for `env`. Idempotent — signing out of an
-    /// environment that was never signed in to is not an error.
-    pub(crate) fn delete_auth_session(&self, env: &Environment) -> Result<()> {
-        let token_dir = self.resolved_token_dir()?;
-        let _lock = lock_auth(&token_dir, env)?;
-        delete_auth_session_at(&token_dir, env)
+    /// Sign out on this device: read the stored session, then delete the file
+    /// whether or not it could be read. A refresh in another process waits
+    /// for the lock and then finds the file gone. Holding out for the lock is
+    /// not worth leaving a credential behind, so this goes on without it.
+    pub(crate) fn take(&self, env: &Environment) -> Result<Taken> {
+        let Some(token_dir) = self.resolved_token_dir()? else {
+            return Ok(Taken {
+                session: Ok(None),
+                removed: Ok(()),
+            });
+        };
+        let _lock = lock_auth(&token_dir, env).unwrap_or_else(|e| {
+            warn!("Signing out without the lock: {e:#}");
+            None
+        });
+        Ok(Taken {
+            session: load_auth_session_at(&token_dir, env),
+            removed: delete_auth_session_at(&token_dir, env),
+        })
     }
 
-    fn resolved_token_dir(&self) -> Result<PathBuf> {
-        if let Some(dir) = &self.token_dir {
-            ensure_secret_dir(dir)?;
-            Ok(dir.clone())
-        } else {
-            default_token_dir()
-        }
+    /// `None`: this store keeps nothing on disk.
+    fn resolved_token_dir(&self) -> Result<Option<PathBuf>> {
+        Ok(match &self.place {
+            Place::DefaultDir => Some(default_token_dir()?),
+            Place::Dir(dir) => {
+                ensure_secret_dir(dir)?;
+                Some(dir.clone())
+            }
+            Place::Nowhere => None,
+        })
     }
 }
 

@@ -173,14 +173,17 @@ Print the current environment, API URL, whether profile auth is cached, and — 
 so — whether it works against the API.")]
     Status,
 
-    /// Sign out: revoke this profile's credential, then forget it
+    /// Sign out: forget this profile's credential, then ask the server to end it
     #[command(long_about = "\
-Sign out of the active profile and environment. The stored refresh token is
-presented to the server for revocation, so access ends at Cognito and not only
-on this machine, and the cached session is then deleted.
+Sign out of the active profile and environment. The saved sign-in is deleted
+from this computer first; the server is then asked to end it too, so that a
+copy of it stops working.
 
-Local state is cleared even when the server cannot be reached — but the command
-says which happened, because an unrevoked token stays valid until it expires.
+Signing out here never depends on the server being reachable, but the command
+says if it wasn't: the credential can then stay valid until it expires.
+
+Your cached tasks stay on this computer and can be read without signing in; the
+command prints where they are.
 
 --everywhere additionally ends every session on every device (the lost-laptop
 case). It is opt-in: signing out of a terminal should not sign you out of your
