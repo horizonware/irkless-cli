@@ -285,7 +285,7 @@ impl App {
 
     /// The trashed task under the cursor in the Inbox's Left Inbox Deleted
     /// group (`cli-inbox-departures`), if any.
-    pub(super) fn focused_deleted_departure(&self) -> Option<String> {
+    pub(in crate::app::input) fn focused_deleted_departure(&self) -> Option<String> {
         if self.selected_column != 1 || !self.is_inbox_view() {
             return None;
         }

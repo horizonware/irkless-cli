@@ -8,6 +8,7 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
 };
 
+use crate::app::display::text_cursor::{floor_char_boundary, next_char_boundary};
 use crate::app::nav::list_nav::scroll_offset;
 use crate::app::{App, QuickAddField, QuickAddState, SidebarItem};
 use crate::emoji::normalize_emoji_for_display;
@@ -157,12 +158,13 @@ impl App {
 
             if text_active && line_idx == qa.cursor_line {
                 // Line with cursor: split into before/cursor/after
-                let col = qa.cursor_col.min(line_str.len());
+                // Byte cursor, clamped to a char boundary so a multi-byte
+                // char under it is sliced whole.
+                let col = floor_char_boundary(line_str, qa.cursor_col);
                 let before = &line_str[..col];
                 let (cursor_ch, after) = if col < line_str.len() {
-                    let ch = &line_str[col..=col];
-                    let rest = &line_str[col + 1..];
-                    (ch, rest)
+                    let end = next_char_boundary(line_str, col);
+                    (&line_str[col..end], &line_str[end..])
                 } else {
                     (" ", "")
                 };
