@@ -64,7 +64,7 @@ fn show_image(screen: &mut Screen<'_, Sent>, app: &mut App) {
         if screen.placed.is_some() {
             return;
         }
-        app.poll_image_preview(Instant::now(), None, (10, 20));
+        app.poll_image_preview(Instant::now(), None, || (10, 20));
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("no image");
@@ -107,7 +107,7 @@ fn an_image_goes_when_the_cursor_moves_or_something_covers_it() {
     assert!(sent.take().contains(SHOW), "back when the overlay closes");
 
     app.move_info_selection(1);
-    app.poll_image_preview(Instant::now(), None, (10, 20));
+    app.poll_image_preview(Instant::now(), None, || (10, 20));
     screen.draw(&mut app).unwrap();
     let text = sent.take();
     assert!(text.contains(REMOVE) && !text.contains(SHOW));
@@ -167,7 +167,7 @@ fn a_terminal_without_images_is_sent_none() {
     let later = Instant::now() + Duration::from_secs(60);
     for _ in 0..3 {
         screen.draw(&mut app).unwrap();
-        app.poll_image_preview(later, None, (10, 20));
+        app.poll_image_preview(later, None, || (10, 20));
     }
     let text = sent.take();
     assert!(!text.contains("\x1b_G") && !text.contains("\x1b]1337"));

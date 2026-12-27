@@ -56,7 +56,7 @@ async fn settle(app: &mut App, client: Option<&Arc<Client>>) -> Option<AttachPar
     let mut missing = None;
     while started.elapsed() < Duration::from_secs(20) {
         draw(app);
-        if let Some((parent, _)) = app.poll_image_preview(Instant::now(), client, CELL) {
+        if let Some((parent, _)) = app.poll_image_preview(Instant::now(), client, || CELL) {
             missing = Some(parent);
         }
         if matches!(
@@ -119,7 +119,7 @@ async fn without_image_support_nothing_is_fetched_decoded_or_drawn() {
     let later = Instant::now() + Duration::from_secs(60);
     for _ in 0..3 {
         assert_eq!(draw(&mut app), with);
-        assert!(app.poll_image_preview(later, None, CELL).is_none());
+        assert!(app.poll_image_preview(later, None, || CELL).is_none());
         let progress = &app.image_preview.progress;
         assert!(matches!(progress.stage, Stage::Idle) && progress.target.is_none());
     }
@@ -138,7 +138,7 @@ async fn nothing_is_fetched_while_moving_through_the_list() {
     let start = Instant::now();
     let stage = |app: &mut App, ms: u64| {
         draw(app);
-        app.poll_image_preview(start + Duration::from_millis(ms), Some(&client), CELL);
+        app.poll_image_preview(start + Duration::from_millis(ms), Some(&client), || CELL);
         match app.image_preview.progress.stage {
             Stage::Idle => "idle",
             Stage::Resting(_) => "resting",
@@ -168,7 +168,7 @@ async fn a_missing_file_is_reported_once() {
     let missing = settle(&mut app, Some(&Arc::new(client))).await;
     assert_eq!(missing, Some(AttachParent::Task("t1".to_string())));
     let later = Instant::now() + Duration::from_secs(60);
-    assert!(app.poll_image_preview(later, None, CELL).is_none());
+    assert!(app.poll_image_preview(later, None, || CELL).is_none());
 }
 
 #[tokio::test]

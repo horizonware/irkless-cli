@@ -86,14 +86,14 @@ fn is_previewable_image_attachment(attachment: &Attachment) -> bool {
 }
 
 impl App {
-    /// Move the preview on; never waits. `cell`: a cell's size in pixels.
+    /// Move the preview on; never waits. `cell` gives a cell's size in pixels.
     /// Returns the attachment and its parent when the server has no such file,
     /// for the caller to reconcile.
     pub(crate) fn poll_image_preview(
         &mut self,
         now: Instant,
         client: Option<&Arc<Client>>,
-        cell: (u16, u16),
+        cell: impl FnOnce() -> (u16, u16),
     ) -> Option<(AttachParent, Attachment)> {
         let protocol = self.image_preview.protocol?;
         let selected = self.selected_attachment().filter(|(_, attachment)| {
@@ -102,7 +102,7 @@ impl App {
         let target = selected.as_ref().and_then(|(_, attachment)| {
             Some(Target {
                 id: attachment.id.clone(),
-                fit: Fit::new(self.image_preview.progress.space?, cell, protocol),
+                fit: Fit::new(self.image_preview.progress.space?, cell(), protocol),
             })
         });
         let decoded = self.image_preview.decoder.poll(now);

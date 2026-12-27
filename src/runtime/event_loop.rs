@@ -120,7 +120,7 @@ pub(crate) async fn run_event_loop(
 
         let now = std::time::Instant::now();
         if let Some((parent, attachment)) =
-            app.poll_image_preview(now, handler.image_client(), cell_pixels())
+            app.poll_image_preview(now, handler.image_client(), cell_pixels)
         {
             app.enqueue_mutation(PendingMutation::ReconcileMissingAttachment(
                 parent, attachment,
