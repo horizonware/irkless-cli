@@ -304,11 +304,12 @@ impl SyncService {
     }
 
     /// Await one request of a push pass, but not for ever: undo, later edits
-    /// and quitting wait for the pass.
+    /// and quitting wait for the pass. A sign-in renewal is never cut off.
     pub(super) async fn bounded<R>(&self, request: impl Future<Output = Result<R>>) -> Result<R> {
-        tokio::time::timeout(self.request_timeout, request)
+        let deadline = tokio::time::Instant::now() + self.request_timeout;
+        super::until(deadline, self.remote.as_ref(), request)
             .await
-            .unwrap_or_else(|_| Err(Stalled.into()))
+            .unwrap_or_else(|| Err(Stalled.into()))
     }
 
     /// Push entities of a given type using a curated body builder function.

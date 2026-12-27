@@ -235,3 +235,19 @@ async fn rows_a_gateway_gives_up_on_do_not_hold_the_others_up() {
         assert_eq!(store.count_needing_sync(), 9, "{status}: the last one went");
     }
 }
+
+/// The time limit of a request waits for a sign-in renewal it is part of.
+#[tokio::test]
+async fn a_request_is_not_cut_off_while_it_renews_the_sign_in() {
+    let remote = Arc::new(MockRemote::default());
+    let (mut service, _tmp) = harness(remote.clone());
+    service.request_timeout = std::time::Duration::from_millis(5);
+    remote.refreshing.store(true, Ordering::Relaxed);
+
+    let answer = service.bounded(async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        Ok("renewed")
+    });
+
+    assert_eq!(answer.await.unwrap(), "renewed");
+}

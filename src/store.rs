@@ -516,13 +516,21 @@ impl Store {
     /// Remove an entity from the store entirely. Returns whether the entity existed.
     pub(crate) fn remove_entity<T: StoredEntity>(&self, id: &str) -> Result<bool> {
         let mut entities: Vec<WithSync<T>> = self.load()?;
-        let Some(pos) = entities.iter().position(|e| e.entity.id() == id) else {
-            return Ok(false);
-        };
-        let removed = entities.remove(pos);
-        self.save(&entities)?;
-        self.keep_unlinked(id, removed.sync.unlinked_tasks);
-        Ok(true)
+        let before = entities.len();
+        let mut unlinked = Vec::new();
+        entities.retain_mut(|e| {
+            let stays = e.entity.id() != id;
+            if !stays {
+                unlinked.append(&mut e.sync.unlinked_tasks);
+            }
+            stays
+        });
+        let found = entities.len() != before;
+        if found {
+            self.save(&entities)?;
+            self.keep_unlinked(id, unlinked);
+        }
+        Ok(found)
     }
 
     /// Add a new entity to the store with "new" sync state.
