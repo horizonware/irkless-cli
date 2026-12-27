@@ -133,10 +133,12 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                // Double-return detection: if current line is empty, submit
+                // "blank line = submit" (the modal's hint): Enter on an
+                // empty line past the first submits. Drop *that* line — it
+                // isn't always the last one (Up onto a blank line between
+                // two tasks), and popping the last lost a task.
                 if qa.lines[qa.cursor_line].is_empty() && qa.cursor_line > 0 {
-                    // Remove the trailing empty line
-                    qa.lines.pop();
+                    qa.lines.remove(qa.cursor_line);
                     // Submit
                     if let Some(state) = self.modals.quick_add.take() {
                         self.enqueue_mutation(PendingMutation::QuickAdd(state));
@@ -213,8 +215,9 @@ impl App {
     /// Insert pasted text at the text-area cursor (`app::input::paste`).
     ///
     /// Newlines split lines exactly as `Enter` does mid-line, but never
-    /// submit: a blank pasted line stays in the buffer (`parse_lines` skips
-    /// it). Leading tabs become one indent level each, the same `INDENT` the
+    /// submit. Blank (or whitespace-only) pasted lines are dropped:
+    /// `parse_lines` skips them anyway, and a blank line left in the buffer
+    /// is one Enter from submitting the list. Leading tabs become one indent level each, the same `INDENT` the
     /// `Tab` key writes at column 0; any other tab becomes a space (`Tab`
     /// past column 0 would switch fields, which a paste never does).
     pub(in crate::app::input) fn quick_add_insert_text(&mut self, text: &str) {
@@ -227,7 +230,19 @@ impl App {
         // Tabs at the start of the first segment indent only when nothing but
         // whitespace precedes the cursor, as `Tab` indents only at column 0.
         let at_line_start = line.bytes().all(|b| b == b' ' || b == b'\t');
-        let mut segments = text.split('\n');
+        // The first segment joins the text before the cursor (it never makes
+        // a line of its own, so it stays even when blank — unless that would
+        // leave a blank line at the cursor); later blank segments are dropped.
+        let mut segments: Vec<&str> = text
+            .split('\n')
+            .enumerate()
+            .filter(|(i, segment)| *i == 0 || !segment.trim().is_empty())
+            .map(|(_, segment)| segment)
+            .collect();
+        if segments.len() > 1 && at_line_start && segments[0].trim().is_empty() {
+            segments.remove(0);
+        }
+        let mut segments = segments.into_iter();
         if let Some(first) = segments.next() {
             line.push_str(&expand_tabs(first, at_line_start));
         }

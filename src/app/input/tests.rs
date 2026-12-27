@@ -404,3 +404,29 @@ fn collection_form_name_edits_and_draws_multibyte_text() {
     assert_eq!(form.name, "ü☕");
     assert_eq!(form.name_cursor, "ü".len());
 }
+
+#[test]
+fn enter_on_a_blank_middle_line_submits_without_losing_the_last_line() {
+    // "a", then "b" split down so a blank line sits between them.
+    let mut app = App::new(vec![], vec![], vec![], vec![], None);
+    app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    for code in [
+        KeyCode::Char('a'),
+        KeyCode::Enter,
+        KeyCode::Char('b'),
+        KeyCode::Home,
+        KeyCode::Enter,
+        KeyCode::Up,
+    ] {
+        app.handle_key(key(code));
+    }
+    assert_eq!(app.modals.quick_add.as_ref().unwrap().lines, ["a", "", "b"]);
+    // "blank line = submit" (the modal's hint): Enter on it submits…
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.input_mode, InputMode::Normal));
+    // …dropping that blank line, not the last one.
+    match app.take_next_mutation() {
+        Some(PendingMutation::QuickAdd(state)) => assert_eq!(state.lines, ["a", "b"]),
+        _ => panic!("Quick Add was not submitted"),
+    }
+}

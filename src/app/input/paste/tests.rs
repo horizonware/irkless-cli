@@ -172,13 +172,33 @@ fn a_pasted_list_parses_like_the_same_list_typed() {
 }
 
 #[test]
-fn a_blank_pasted_line_stays_in_quick_add_instead_of_submitting() {
+fn blank_pasted_lines_are_dropped_so_none_can_submit() {
     let mut app = fixture();
     app.handle_key(ctrl('n'));
-    app.handle_paste("one\n\ntwo\n\t\tdeep\tinside");
+    app.handle_paste("one\n\n  \ntwo\n\t\tdeep\tinside");
     assert!(matches!(app.input_mode, InputMode::QuickAdd));
     assert!(!app.has_pending_mutations());
-    assert_eq!(qa_lines(&app), ["one", "", "two", "    deep inside"]);
+    assert_eq!(qa_lines(&app), ["one", "two", "    deep inside"]);
+}
+
+#[test]
+fn a_blank_line_in_the_paste_is_no_submit_trap() {
+    // Up onto where the blank line was, then Enter: nothing submits and no
+    // task is lost.
+    for payload in ["Buy milk\n\nCall Bob", "\n\nBuy milk\nCall Bob"] {
+        let mut app = fixture();
+        app.handle_paste(payload);
+        assert_eq!(qa_lines(&app), ["Buy milk", "Call Bob"], "{payload:?}");
+        app.handle_key(key(KeyCode::Up));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.input_mode, InputMode::QuickAdd), "{payload:?}");
+        assert!(!app.has_pending_mutations(), "{payload:?}");
+        let titles: Vec<String> = submit_quick_add(&mut app)
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect();
+        assert_eq!(titles, ["Buy milk", "Call Bob"], "{payload:?}");
+    }
 }
 
 #[test]
