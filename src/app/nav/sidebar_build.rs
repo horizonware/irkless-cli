@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 
 use crate::app::{App, DisplayItem, LogbookDateFilter, ReviewCategory, SidebarItem, SidebarView};
+use crate::core::tag_tree::TagTree;
 use crate::models::{Area, Collection, Project, Tag, Task};
 
 impl App {
@@ -167,32 +168,10 @@ impl App {
     }
 
     pub(in crate::app) fn build_tags_sidebar(tags: &[Tag]) -> Vec<SidebarItem> {
-        // Build hierarchical tag list: roots first, then children indented
-        let mut result = Vec::new();
-        let mut sorted_tags: Vec<&Tag> = tags.iter().collect();
-        sorted_tags.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-
-        fn add_children(parent_id: &str, tags: &[&Tag], result: &mut Vec<SidebarItem>) {
-            let children: Vec<&&Tag> = tags
-                .iter()
-                .filter(|t| t.parent_id.as_deref() == Some(parent_id))
-                .collect();
-            for child in children {
-                result.push(SidebarItem::Tag(child.id.clone()));
-                add_children(&child.id, tags, result);
-            }
-        }
-
-        let roots: Vec<&&Tag> = sorted_tags
-            .iter()
-            .filter(|t| t.parent_id.is_none())
-            .collect();
-        for root in roots {
-            result.push(SidebarItem::Tag(root.id.clone()));
-            add_children(&root.id, &sorted_tags, &mut result);
-        }
-
-        result
+        TagTree::new(tags)
+            .shown()
+            .map(|t| SidebarItem::Tag(t.id.clone()))
+            .collect()
     }
 
     pub(crate) fn rebuild_sidebar(&mut self) {

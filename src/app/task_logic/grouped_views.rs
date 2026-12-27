@@ -8,6 +8,7 @@
 use super::super::{App, DisplayItem, SidebarItem, TaskFilter};
 use super::subtask_membership::Membership;
 use crate::core::inbox_watch::DepartureGroup;
+use crate::core::tag_tree::TagTree;
 use crate::models::{Area, Project, Task};
 
 /// Completed, unlogged and still an Inbox row: it stays in the Inbox (shown
@@ -423,9 +424,11 @@ impl App {
     }
 
     pub(super) fn grouped_tasks_for_tag(&self, tag_id: &str) -> Vec<DisplayItem> {
-        let mut matching_ids = vec![tag_id.to_string()];
-        matching_ids.extend(self.get_descendant_tag_ids(tag_id));
-        let has_tag = |t: &Task| t.tags.iter().any(|tag| matching_ids.contains(&tag.id));
+        let tree = TagTree::new(&self.data.tags);
+        let subtree = tree.subtree(tag_id);
+        // The tag itself always matches, even when it is no longer stored.
+        let matches = |id: &str| id == tag_id || subtree.contains(id);
+        let has_tag = |t: &Task| t.tags.iter().any(|tag| matches(&tag.id));
 
         let mut view_tasks: Vec<&Task> = self
             .data

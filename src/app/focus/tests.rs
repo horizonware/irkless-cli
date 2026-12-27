@@ -4,6 +4,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tempfile::TempDir;
 
+use crate::app::task_logic::test_support::tag_counts;
 use crate::app::{App, DisplayItem, SidebarItem};
 use crate::models::{Area, Project, Task};
 
@@ -300,11 +301,11 @@ fn tag_view_and_tag_counts_follow_the_focus_area() {
         vec![tag("dev", None), tag("dev-child", Some("dev"))],
         None,
     );
-    assert_eq!(app.tag_task_counts("dev"), (3, Some(4)), "unfocused: all");
+    assert_eq!(tag_counts(&app, "dev"), (3, Some(4)), "unfocused: all");
 
     focus_work(&mut app);
-    assert_eq!(app.tag_task_counts("dev"), (2, Some(2)), "Work only");
-    assert_eq!(app.tag_task_counts("dev-child"), (0, None));
+    assert_eq!(tag_counts(&app, "dev"), (2, Some(2)), "Work only");
+    assert_eq!(tag_counts(&app, "dev-child"), (0, None));
 
     app.sidebar.items.push(SidebarItem::Tag("dev".into()));
     select(&mut app, &SidebarItem::Tag("dev".into()));

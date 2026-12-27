@@ -97,8 +97,8 @@ impl App {
 
     /// Show `tag_id` in the Tags view with the task pane focused. `false`
     /// (and the view left alone) when the tag no longer exists, or has no
-    /// sidebar row (a child whose parent is missing locally, or a parent
-    /// cycle). Shared with search's tag results.
+    /// sidebar row (a child whose parent is missing locally). Shared with
+    /// search's tag results.
     pub(crate) fn open_tag_view(&mut self, tag_id: &str) -> bool {
         if !self.data.tags.iter().any(|t| t.id == tag_id) {
             self.undo.feedback = Some("That tag no longer exists".to_string());
