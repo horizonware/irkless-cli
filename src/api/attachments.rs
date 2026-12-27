@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::Client;
+use super::http::{Lane, upload_timeout};
 use crate::core::attachments::AttachParent;
 use crate::models::Attachment;
 
@@ -54,9 +55,6 @@ pub(crate) struct CappedDownload {
     pub truncated: bool,
 }
 
-/// Uploads get their own timeout: the shared client has none.
-pub(super) const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
-
 /// The text to show for a non-2xx answer: the JSON body's `error` (or
 /// `message`), else a generic line naming the status.
 pub(super) fn server_error_text(action: &str, status: reqwest::StatusCode, body: &str) -> String {
@@ -91,6 +89,7 @@ impl Client {
             .context("File read task failed")?
             .with_context(|| format!("Can't read {}", path.display()))?;
 
+        let timeout = upload_timeout(bytes.len());
         let (field, id) = parent.form_field();
         let form = reqwest::multipart::Form::new()
             .part(
@@ -101,9 +100,9 @@ impl Client {
 
         let url = format!("{}/attachments", self.base_url);
         let resp = self
-            .authed_request_builder(reqwest::Method::POST, &url)
+            .authed_request_on(Lane::Upload, reqwest::Method::POST, &url)
             .await?
-            .timeout(UPLOAD_TIMEOUT)
+            .timeout(timeout)
             .multipart(form)
             .send()
             .await
@@ -415,11 +414,6 @@ mod tests {
             server_error_text("Upload", status, r#"{"message":"too big"}"#),
             "too big"
         );
-    }
-
-    #[test]
-    fn uploads_have_a_two_minute_timeout() {
-        assert_eq!(UPLOAD_TIMEOUT, Duration::from_secs(120));
     }
 
     fn ok_response(body: &[u8]) -> Vec<u8> {

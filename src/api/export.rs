@@ -10,6 +10,7 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+use super::http::Lane;
 use super::{Client, response_error};
 
 /// Every data type the server exports. Sent explicitly: left out, the server
@@ -50,7 +51,7 @@ impl Client {
     pub(crate) async fn export_data(&self, format: &str) -> Result<ExportPayload> {
         let url = format!("{}/export/data", self.base_url);
         let resp = self
-            .authed_request_builder(reqwest::Method::POST, &url)
+            .authed_request_on(Lane::Export, reqwest::Method::POST, &url)
             .await?
             .json(&request_body(format))
             .send()
@@ -71,7 +72,7 @@ impl Client {
     pub(crate) async fn export_zip(&self, format: &str) -> Result<reqwest::Response> {
         let url = format!("{}/export/zip", self.base_url);
         let resp = self
-            .authed_request_builder(reqwest::Method::POST, &url)
+            .authed_request_on(Lane::Export, reqwest::Method::POST, &url)
             .await?
             .json(&request_body(format))
             .send()

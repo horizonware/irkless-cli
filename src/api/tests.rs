@@ -457,7 +457,7 @@ async fn sign_out_everywhere_rejects_an_unreadable_body_but_defaults_missing_fie
 fn test_client(base_url: String, token_dir: std::path::PathBuf) -> Client {
     Client {
         base_url,
-        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        http: Ok(http::Http::for_tests(http::Limits::DEFAULT)),
         environment: Some(Environment::Qa),
         token: std::sync::Mutex::new(None),
         auth_session: std::sync::Mutex::new(None),

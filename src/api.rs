@@ -7,6 +7,7 @@ mod attachments;
 pub(crate) use attachments::{AttachmentMissing, DownloadLimit};
 mod export;
 pub(crate) use export::ExportBody;
+mod http;
 mod recurrence;
 #[cfg(test)]
 pub(crate) mod test_server;
@@ -18,6 +19,7 @@ use crate::core::entity::EntityKind;
 use crate::environment::Environment;
 use crate::models::{Area, Project, Tag, Task, User};
 use anyhow::{Context, Result};
+use http::{AUTH_TIMEOUT, Http, Lane};
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fs;
@@ -103,7 +105,9 @@ pub(crate) struct EmptyTrashResult {
 #[allow(clippy::struct_field_names)]
 pub(crate) struct Client {
     base_url: String,
-    client: reqwest::Client,
+    /// `Err`: the HTTP clients couldn't be set up (no usable TLS); every
+    /// request reports it.
+    http: std::result::Result<Http, String>,
     environment: Option<Environment>,
     token: Mutex<Option<String>>,
     auth_session: Mutex<Option<AuthSession>>,
@@ -114,7 +118,7 @@ impl Client {
     pub(crate) fn new(base_url: String) -> Self {
         Self {
             base_url,
-            client: reqwest::Client::new(),
+            http: Http::new().map_err(|e| e.to_string()),
             environment: None,
             token: Mutex::new(None),
             auth_session: Mutex::new(None),
@@ -201,11 +205,7 @@ impl Client {
         let url = format!("{}/auth/cognito/login", self.base_url);
         info!("Attempting Cognito login for: {email}");
         let body = serde_json::json!({ "email": email, "password": password });
-        let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&body)
-            .send()
-            .await?;
+        let resp = self.auth_request(&url)?.json(&body).send().await?;
 
         if !resp.status().is_success() {
             return Err(response_error("Cognito login POST /auth/cognito/login", resp).await);
@@ -259,11 +259,7 @@ impl Client {
             "email": session.email,
             "refresh_token": refresh_token,
         });
-        let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&body)
-            .send()
-            .await?;
+        let resp = self.auth_request(&url)?.json(&body).send().await?;
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
@@ -337,7 +333,7 @@ impl Client {
             |token| serde_json::json!({ "refresh_token": token }),
         );
 
-        let mut request = self.request(reqwest::Method::POST, &url).json(&body);
+        let mut request = self.auth_request(&url)?.json(&body);
         if let Some(token) = self.unexpired_bearer() {
             request = request.bearer_auth(token);
         }
@@ -375,6 +371,7 @@ impl Client {
             .current_access_token()
             .ok_or_else(|| anyhow::anyhow!("no access token available; run irkless login"))?;
         let resp = request
+            .timeout(AUTH_TIMEOUT)
             .json(&serde_json::json!({ "access_token": access_token }))
             .send()
             .await?;
@@ -491,12 +488,29 @@ impl Client {
     /// Every API request starts here, so each carries the local date header
     /// (read per request: a session can outlive midnight) and identifies
     /// this client (`CLIENT_HEADER`, `User-Agent`).
-    fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
-        self.client
+    fn request(
+        &self,
+        lane: Lane,
+        method: reqwest::Method,
+        url: &str,
+    ) -> Result<reqwest::RequestBuilder> {
+        let http = self
+            .http
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("could not set up the HTTP client: {e}"))?;
+        Ok(http
+            .lane(lane)
             .request(method, url)
             .header(reqwest::header::USER_AGENT, user_agent_value())
             .header(CLIENT_HEADER, client_header_value())
-            .header(LOCAL_DATE_HEADER, local_date_header_value())
+            .header(LOCAL_DATE_HEADER, local_date_header_value()))
+    }
+
+    /// A sign-in request: no bearer, bounded as a whole.
+    fn auth_request(&self, url: &str) -> Result<reqwest::RequestBuilder> {
+        Ok(self
+            .request(Lane::Standard, reqwest::Method::POST, url)?
+            .timeout(AUTH_TIMEOUT))
     }
 
     fn loaded_token(&self) -> Option<String> {
@@ -508,11 +522,20 @@ impl Client {
         method: reqwest::Method,
         url: &str,
     ) -> Result<reqwest::RequestBuilder> {
+        self.authed_request_on(Lane::Standard, method, url).await
+    }
+
+    async fn authed_request_on(
+        &self,
+        lane: Lane,
+        method: reqwest::Method,
+        url: &str,
+    ) -> Result<reqwest::RequestBuilder> {
         self.refresh_token_if_due().await?;
         let token = self
             .loaded_token()
             .ok_or_else(|| anyhow::anyhow!("authentication required; run irkless login"))?;
-        Ok(self.request(method, url).bearer_auth(token))
+        Ok(self.request(lane, method, url)?.bearer_auth(token))
     }
 
     /// Fetch all entities in one call via the sync endpoint.
@@ -751,6 +774,14 @@ impl std::fmt::Display for HttpStatusError {
                 Some(min) => write!(f, " to {min} or later"),
                 None => Ok(()),
             };
+        }
+        if self.status.is_redirection() {
+            // Never followed (see `http`), so the body says nothing useful.
+            return write!(
+                f,
+                "{} failed: the server answered with a redirect ({}), which the CLI does not follow",
+                self.operation, self.status
+            );
         }
         write!(
             f,
