@@ -1,0 +1,1062 @@
+{
+  "op": "parse",
+  "version": 1,
+  "cases": [
+    {
+      "name": "canonical FREQ=DAILY",
+      "input": {
+        "rule": "FREQ=DAILY"
+      },
+      "expected": {
+        "rule": {
+          "freq": "DAILY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=DAILY"
+      }
+    },
+    {
+      "name": "canonical FREQ=DAILY;INTERVAL=2",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=2"
+      },
+      "expected": {
+        "rule": {
+          "freq": "DAILY",
+          "interval": 2,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=DAILY;INTERVAL=2"
+      }
+    },
+    {
+      "name": "canonical FREQ=DAILY;INTERVAL=3",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=3"
+      },
+      "expected": {
+        "rule": {
+          "freq": "DAILY",
+          "interval": 3,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=DAILY;INTERVAL=3"
+      }
+    },
+    {
+      "name": "canonical FREQ=WEEKLY",
+      "input": {
+        "rule": "FREQ=WEEKLY"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY"
+      }
+    },
+    {
+      "name": "canonical FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 2,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "WE"
+            },
+            {
+              "n": null,
+              "day": "FR"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR"
+      }
+    },
+    {
+      "name": "canonical FREQ=WEEKLY;BYDAY=SA,SU",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=SA,SU"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "SA"
+            },
+            {
+              "n": null,
+              "day": "SU"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;BYDAY=SA,SU"
+      }
+    },
+    {
+      "name": "canonical FREQ=MONTHLY;BYMONTHDAY=18",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=18"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": 18,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=MONTHLY;BYMONTHDAY=18"
+      }
+    },
+    {
+      "name": "canonical FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 2,
+          "byDay": [],
+          "byMonthDay": -1,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1"
+      }
+    },
+    {
+      "name": "canonical FREQ=MONTHLY;BYDAY=3TU",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=3TU"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": 3,
+              "day": "TU"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=MONTHLY;BYDAY=3TU"
+      }
+    },
+    {
+      "name": "canonical FREQ=MONTHLY;BYDAY=-1FR",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=-1FR"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": -1,
+              "day": "FR"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=MONTHLY;BYDAY=-1FR"
+      }
+    },
+    {
+      "name": "canonical FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "TU"
+            },
+            {
+              "n": null,
+              "day": "WE"
+            },
+            {
+              "n": null,
+              "day": "TH"
+            },
+            {
+              "n": null,
+              "day": "FR"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": -1,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"
+      }
+    },
+    {
+      "name": "canonical FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "TU"
+            },
+            {
+              "n": null,
+              "day": "WE"
+            },
+            {
+              "n": null,
+              "day": "TH"
+            },
+            {
+              "n": null,
+              "day": "FR"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": 1,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1"
+      }
+    },
+    {
+      "name": "canonical FREQ=YEARLY;BYMONTHDAY=18;BYMONTH=10",
+      "input": {
+        "rule": "FREQ=YEARLY;BYMONTHDAY=18;BYMONTH=10"
+      },
+      "expected": {
+        "rule": {
+          "freq": "YEARLY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": 18,
+          "byMonth": 10,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=YEARLY;BYMONTHDAY=18;BYMONTH=10"
+      }
+    },
+    {
+      "name": "canonical FREQ=YEARLY;BYDAY=2TU;BYMONTH=11",
+      "input": {
+        "rule": "FREQ=YEARLY;BYDAY=2TU;BYMONTH=11"
+      },
+      "expected": {
+        "rule": {
+          "freq": "YEARLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": 2,
+              "day": "TU"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": 11,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=YEARLY;BYDAY=2TU;BYMONTH=11"
+      }
+    },
+    {
+      "name": "canonical FREQ=DAILY;COUNT=10",
+      "input": {
+        "rule": "FREQ=DAILY;COUNT=10"
+      },
+      "expected": {
+        "rule": {
+          "freq": "DAILY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": 10,
+          "until": null
+        },
+        "canonical": "FREQ=DAILY;COUNT=10"
+      }
+    },
+    {
+      "name": "canonical FREQ=DAILY;UNTIL=20261231",
+      "input": {
+        "rule": "FREQ=DAILY;UNTIL=20261231"
+      },
+      "expected": {
+        "rule": {
+          "freq": "DAILY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": "2026-12-31"
+        },
+        "canonical": "FREQ=DAILY;UNTIL=20261231"
+      }
+    },
+    {
+      "name": "legacy bare FREQ=YEARLY",
+      "input": {
+        "rule": "FREQ=YEARLY"
+      },
+      "expected": {
+        "rule": {
+          "freq": "YEARLY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=YEARLY"
+      }
+    },
+    {
+      "name": "legacy bare FREQ=MONTHLY",
+      "input": {
+        "rule": "FREQ=MONTHLY"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=MONTHLY"
+      }
+    },
+    {
+      "name": "legacy bare FREQ=WEEKLY",
+      "input": {
+        "rule": "FREQ=WEEKLY"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY"
+      }
+    },
+    {
+      "name": "legacy embedded COUNT",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=MO;COUNT=5"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": 5,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;BYDAY=MO;COUNT=5"
+      }
+    },
+    {
+      "name": "legacy embedded UNTIL",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=1;UNTIL=20271231"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 2,
+          "byDay": [],
+          "byMonthDay": 1,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": "2027-12-31"
+        },
+        "canonical": "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=1;UNTIL=20271231"
+      }
+    },
+    {
+      "name": "legacy UNTIL as UTC date-time",
+      "input": {
+        "rule": "FREQ=DAILY;UNTIL=20261231T235959Z"
+      },
+      "expected": {
+        "rule": {
+          "freq": "DAILY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": "2026-12-31"
+        },
+        "canonical": "FREQ=DAILY;UNTIL=20261231"
+      }
+    },
+    {
+      "name": "legacy UNTIL as ISO date",
+      "input": {
+        "rule": "FREQ=DAILY;UNTIL=2026-12-31"
+      },
+      "expected": {
+        "rule": {
+          "freq": "DAILY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": "2026-12-31"
+        },
+        "canonical": "FREQ=DAILY;UNTIL=20261231"
+      }
+    },
+    {
+      "name": "legacy INTERVAL=1 canonicalised away",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=1"
+      },
+      "expected": {
+        "rule": {
+          "freq": "DAILY",
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=DAILY"
+      }
+    },
+    {
+      "name": "legacy RRULE: prefix",
+      "input": {
+        "rule": "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 2,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "TH"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH"
+      }
+    },
+    {
+      "name": "legacy lower case",
+      "input": {
+        "rule": "rrule:freq=weekly;interval=2;byday=mo,th"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 2,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "TH"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH"
+      }
+    },
+    {
+      "name": "legacy whitespace and trailing semicolon",
+      "input": {
+        "rule": "  FREQ=WEEKLY ; INTERVAL=2 ; BYDAY=MO,TH ;"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 2,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "TH"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH"
+      }
+    },
+    {
+      "name": "legacy WKST=MO dropped",
+      "input": {
+        "rule": "FREQ=WEEKLY;WKST=MO;BYDAY=MO"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;BYDAY=MO"
+      }
+    },
+    {
+      "name": "legacy part order",
+      "input": {
+        "rule": "BYDAY=TH,MO;INTERVAL=2;FREQ=WEEKLY"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 2,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "TH"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH"
+      }
+    },
+    {
+      "name": "legacy BYDAY unsorted and duplicated",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=SU,SA,MO,SU"
+      },
+      "expected": {
+        "rule": {
+          "freq": "WEEKLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "SA"
+            },
+            {
+              "n": null,
+              "day": "SU"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=WEEKLY;BYDAY=MO,SA,SU"
+      }
+    },
+    {
+      "name": "legacy explicit + ordinal",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=+2WE"
+      },
+      "expected": {
+        "rule": {
+          "freq": "MONTHLY",
+          "interval": 1,
+          "byDay": [
+            {
+              "n": 2,
+              "day": "WE"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null
+        },
+        "canonical": "FREQ=MONTHLY;BYDAY=2WE"
+      }
+    },
+    {
+      "name": "error malformed: (empty)",
+      "input": {
+        "rule": ""
+      },
+      "expected": {
+        "error": "malformed"
+      }
+    },
+    {
+      "name": "error malformed: RRULE:",
+      "input": {
+        "rule": "RRULE:"
+      },
+      "expected": {
+        "error": "malformed"
+      }
+    },
+    {
+      "name": "error malformed: FREQ",
+      "input": {
+        "rule": "FREQ"
+      },
+      "expected": {
+        "error": "malformed"
+      }
+    },
+    {
+      "name": "error malformed: FREQ=",
+      "input": {
+        "rule": "FREQ="
+      },
+      "expected": {
+        "error": "malformed"
+      }
+    },
+    {
+      "name": "error missingFreq: INTERVAL=2",
+      "input": {
+        "rule": "INTERVAL=2"
+      },
+      "expected": {
+        "error": "missingFreq"
+      }
+    },
+    {
+      "name": "error unsupportedFreq: FREQ=HOURLY",
+      "input": {
+        "rule": "FREQ=HOURLY"
+      },
+      "expected": {
+        "error": "unsupportedFreq"
+      }
+    },
+    {
+      "name": "error unsupportedFreq: FREQ=SECONDLY",
+      "input": {
+        "rule": "FREQ=SECONDLY"
+      },
+      "expected": {
+        "error": "unsupportedFreq"
+      }
+    },
+    {
+      "name": "error duplicatePart: FREQ=DAILY;FREQ=WEEKLY",
+      "input": {
+        "rule": "FREQ=DAILY;FREQ=WEEKLY"
+      },
+      "expected": {
+        "error": "duplicatePart"
+      }
+    },
+    {
+      "name": "error unsupportedPart: FREQ=DAILY;BYHOUR=9",
+      "input": {
+        "rule": "FREQ=DAILY;BYHOUR=9"
+      },
+      "expected": {
+        "error": "unsupportedPart"
+      }
+    },
+    {
+      "name": "error unsupportedPart: FREQ=YEARLY;BYWEEKNO=20",
+      "input": {
+        "rule": "FREQ=YEARLY;BYWEEKNO=20"
+      },
+      "expected": {
+        "error": "unsupportedPart"
+      }
+    },
+    {
+      "name": "error unsupportedPart: FREQ=YEARLY;BYYEARDAY=100",
+      "input": {
+        "rule": "FREQ=YEARLY;BYYEARDAY=100"
+      },
+      "expected": {
+        "error": "unsupportedPart"
+      }
+    },
+    {
+      "name": "error unsupportedPart: FREQ=WEEKLY;WKST=SU",
+      "input": {
+        "rule": "FREQ=WEEKLY;WKST=SU"
+      },
+      "expected": {
+        "error": "unsupportedPart"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=DAILY;INTERVAL=0",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=0"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=DAILY;INTERVAL=1000",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=1000"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=DAILY;COUNT=0",
+      "input": {
+        "rule": "FREQ=DAILY;COUNT=0"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=DAILY;COUNT=1000",
+      "input": {
+        "rule": "FREQ=DAILY;COUNT=1000"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=DAILY;UNTIL=20261301",
+      "input": {
+        "rule": "FREQ=DAILY;UNTIL=20261301"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=WEEKLY;BYDAY=XX",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=XX"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=MONTHLY;BYDAY=5MO",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=5MO"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=MONTHLY;BYDAY=-2MO",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=-2MO"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=MONTHLY;BYDAY=1MO,2TU",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=1MO,2TU"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=MONTHLY;BYMONTHDAY=0",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=0"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=MONTHLY;BYMONTHDAY=32",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=32"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=MONTHLY;BYMONTHDAY=1,15",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=1,15"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=YEARLY;BYMONTH=13",
+      "input": {
+        "rule": "FREQ=YEARLY;BYMONTH=13"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidValue: FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=2",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=2"
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error invalidCombination: FREQ=DAILY;COUNT=3;UNTIL=20261231",
+      "input": {
+        "rule": "FREQ=DAILY;COUNT=3;UNTIL=20261231"
+      },
+      "expected": {
+        "error": "invalidCombination"
+      }
+    },
+    {
+      "name": "error partNotAllowed: FREQ=DAILY;BYDAY=MO",
+      "input": {
+        "rule": "FREQ=DAILY;BYDAY=MO"
+      },
+      "expected": {
+        "error": "partNotAllowed"
+      }
+    },
+    {
+      "name": "error partNotAllowed: FREQ=WEEKLY;BYMONTHDAY=1",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYMONTHDAY=1"
+      },
+      "expected": {
+        "error": "partNotAllowed"
+      }
+    },
+    {
+      "name": "error partNotAllowed: FREQ=WEEKLY;BYDAY=1MO",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=1MO"
+      },
+      "expected": {
+        "error": "partNotAllowed"
+      }
+    },
+    {
+      "name": "error partNotAllowed: FREQ=MONTHLY;BYMONTH=3;BYMONTHDAY=1",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTH=3;BYMONTHDAY=1"
+      },
+      "expected": {
+        "error": "partNotAllowed"
+      }
+    },
+    {
+      "name": "error partNotAllowed: FREQ=YEARLY;BYSETPOS=1;BYDAY=MO,TU,WE,TH,FR",
+      "input": {
+        "rule": "FREQ=YEARLY;BYSETPOS=1;BYDAY=MO,TU,WE,TH,FR"
+      },
+      "expected": {
+        "error": "partNotAllowed"
+      }
+    },
+    {
+      "name": "error invalidCombination: FREQ=MONTHLY;BYMONTHDAY=1;BYDAY=1MO",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=1;BYDAY=1MO"
+      },
+      "expected": {
+        "error": "invalidCombination"
+      }
+    },
+    {
+      "name": "error invalidCombination: FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1"
+      },
+      "expected": {
+        "error": "invalidCombination"
+      }
+    },
+    {
+      "name": "error invalidCombination: FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR"
+      },
+      "expected": {
+        "error": "invalidCombination"
+      }
+    },
+    {
+      "name": "error invalidCombination: FREQ=MONTHLY;BYDAY=1MO;BYSETPOS=1",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=1MO;BYSETPOS=1"
+      },
+      "expected": {
+        "error": "invalidCombination"
+      }
+    }
+  ]
+}
