@@ -227,10 +227,11 @@ impl App {
     fn dispatch_key(&mut self, key: KeyEvent) {
         // Any keypress clears a transient undo/redo status message.
         self.undo.feedback = None;
-        if self.handle_theme_picker_key(key) {
-            return;
-        }
-        if self.handle_global_key(key) {
+        // A key taken here never reaches a chord's second-key check, so it
+        // cancels any pending prefix (else a stale `g` would turn a later `t`
+        // into `g t`). No global key is a chord's second key.
+        if self.handle_theme_picker_key(key) || self.handle_global_key(key) {
+            self.chord.clear();
             return;
         }
         if self.handle_emoji_picker_key(key) {

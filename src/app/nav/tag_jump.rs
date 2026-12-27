@@ -92,20 +92,25 @@ impl App {
     }
 
     /// Show `tag_id` in the Tags view with the task pane focused. `false`
-    /// (and the view left alone) when the tag no longer exists. Shared with
-    /// search's tag results.
+    /// (and the view left alone) when the tag no longer exists, or has no
+    /// sidebar row (a child whose parent is missing locally, or a parent
+    /// cycle). Shared with search's tag results.
     pub(crate) fn open_tag_view(&mut self, tag_id: &str) -> bool {
         if !self.data.tags.iter().any(|t| t.id == tag_id) {
             self.undo.feedback = Some("That tag no longer exists".to_string());
+            return false;
+        }
+        let is_row = |item: &SidebarItem| matches!(item, SidebarItem::Tag(id) if id == tag_id);
+        // Check the row exists before switching, so a miss changes nothing.
+        if !Self::build_tags_sidebar(&self.data.tags).iter().any(is_row) {
+            self.undo.feedback = Some("That tag isn't in the sidebar".to_string());
             return false;
         }
         if self.sidebar.view != SidebarView::Tags {
             self.sidebar.view = SidebarView::Tags;
             self.rebuild_sidebar();
         }
-        let Some(idx) = (self.sidebar.items.iter())
-            .position(|item| matches!(item, SidebarItem::Tag(id) if id == tag_id))
-        else {
+        let Some(idx) = self.sidebar.items.iter().position(is_row) else {
             return false;
         };
         self.sidebar.index = idx;
@@ -361,6 +366,71 @@ mod tests {
         focus_task(&mut app, "many");
         g_t(&mut app);
         assert_eq!(sidebar_tag(&app).as_deref(), Some("home"), "only tag left");
+    }
+
+    #[test]
+    fn an_orphan_child_tag_leaves_the_view_alone() {
+        let mut app = app();
+        // `deep`'s parent is missing locally: the Tags sidebar has no row.
+        app.data.tags.retain(|t| t.id != "work");
+        focus_task(&mut app, "one");
+        let before = app.view_key();
+        g_t(&mut app);
+        assert_eq!(app.view_key(), before);
+        assert_eq!(app.sidebar.view, SidebarView::Lists);
+        assert_eq!(
+            app.undo.feedback.as_deref(),
+            Some("That tag isn't in the sidebar")
+        );
+    }
+
+    #[test]
+    fn m_then_g_then_t_tag_jumps_with_the_mark_chord_dropped() {
+        let mut app = app();
+        focus_task(&mut app, "one");
+        press(&mut app, KeyCode::Char('m'));
+        assert!(app.chord.m);
+        press(&mut app, KeyCode::Char('g'));
+        assert!(!app.chord.m, "arming g cancels m");
+        assert_eq!(app.chord.armed_prefix(), Some('g'), "which-key shows g");
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(sidebar_tag(&app).as_deref(), Some("deep"));
+        assert!(!app.has_pending_mutations(), "nothing marked");
+    }
+
+    #[test]
+    fn a_global_key_after_g_disarms_it() {
+        let mut app = app();
+        focus_task(&mut app, "one");
+        press(&mut app, KeyCode::Char('g'));
+        app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(!app.chord.g, "Ctrl-z consumed globally disarms g");
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(
+            app.sidebar.items.get(app.sidebar.index),
+            Some(&SidebarItem::Today)
+        );
+    }
+
+    #[test]
+    fn a_mouse_click_after_g_disarms_it() {
+        use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let mut app = app();
+        focus_task(&mut app, "one");
+        // Laid-out panes (a click hit-tests them); the click lands outside.
+        app.rects.sidebar = ratatui::layout::Rect::new(0, 0, 20, 20);
+        app.rects.tasks = ratatui::layout::Rect::new(20, 0, 40, 20);
+        press(&mut app, KeyCode::Char('g'));
+        let at = |kind| MouseEvent {
+            kind,
+            column: 100,
+            row: 100,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_mouse_event(at(MouseEventKind::Moved));
+        assert!(app.chord.g, "a bare move keeps the chord");
+        app.handle_mouse_event(at(MouseEventKind::Down(MouseButton::Left)));
+        assert!(!app.chord.g, "a click disarms it");
     }
 
     #[test]
