@@ -18,6 +18,7 @@ mod status_grouping;
 mod subtask_membership;
 mod trash_view;
 
+pub(in crate::app) use date_views::is_cascaded_into_logged_parent;
 pub(crate) use ordering::{has_rank, indices_beyond};
 pub(crate) use trash_view::TrashRowMeta;
 
