@@ -253,6 +253,11 @@ impl SyncService {
                         tally.invalid += 1;
                         continue;
                     }
+                    if entry.sync.is_local_only()
+                        && !self.record_first_push(tally, &entry.entity).await
+                    {
+                        continue;
+                    }
                     self.push_upsert(tally, &entry.entity, to_api_json(&entry.entity))
                         .await;
                 }
@@ -280,6 +285,25 @@ impl SyncService {
             Err(e) => {
                 warn!("Failed to delete {name} {id}: {e}");
                 self.count_unsent(tally, &e);
+            }
+        }
+    }
+
+    /// Before the first push of a new row: note in the store that the server
+    /// may have it from now on. Returns whether to send it; without the note
+    /// a lost answer could leave the row on the server for good.
+    async fn record_first_push<T: StoredEntity>(&self, tally: &mut PushTally, entity: &T) -> bool {
+        let (name, id) = (T::KIND.as_store_name(), entity.id());
+        match self.store.lock().await.mark_sent::<T>(id) {
+            Ok(true) => true,
+            Ok(false) => {
+                debug!("[sync] {name} {id} deleted before its first push; not sent");
+                false
+            }
+            Err(e) => {
+                warn!("Failed to record the push of {name} {id}; not sent: {e:#}");
+                tally.failed += 1;
+                false
             }
         }
     }

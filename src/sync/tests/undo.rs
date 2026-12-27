@@ -4,6 +4,7 @@
 use super::*;
 use crate::app::{App, PendingMutation};
 use crate::runtime::{StoreHandler, process_next_mutation};
+use reqwest::StatusCode;
 
 const TAG_ID: &str = "22222222-2222-4222-8222-222222222222";
 
@@ -96,6 +97,66 @@ async fn undoing_an_edit_then_the_creation_deletes_the_synced_task() {
     assert!(app.data.tasks.is_empty());
     service.push_changes(&tx).await.unwrap();
     assert_eq!(deleted(&remote), [id]);
+}
+
+/// How a create can go unanswered although the server may have applied it.
+#[derive(Debug, Clone, Copy)]
+enum Unanswered {
+    TimedOut,
+    Dropped,
+    ServerError,
+    Crashed,
+}
+
+/// The create may be on the server: undoing it must delete it there, and a
+/// pull that brings it before that delete went must not bring it back.
+#[tokio::test]
+async fn undoing_a_create_whose_push_was_not_answered_reaches_the_server() {
+    use Unanswered::{Crashed, Dropped, ServerError, TimedOut};
+    for how in [TimedOut, Dropped, ServerError, Crashed] {
+        let remote = Arc::new(MockRemote::default());
+        let (mut service, _tmp) = harness(remote.clone());
+        let (handler, mut app) = ui(&service, vec![]);
+        let created = quick_add(&mut app, &handler).await;
+        let (tx, _rx) = mpsc::channel(32);
+        match how {
+            TimedOut => {
+                service.request_timeout = std::time::Duration::from_millis(20);
+                *remote.upsert_hangs.lock().unwrap() = true;
+            }
+            Dropped => *remote.upsert_fails.lock().unwrap() = true,
+            ServerError => {
+                let mut statuses = remote.upsert_statuses.lock().unwrap();
+                statuses.insert(created.id.clone(), StatusCode::BAD_GATEWAY);
+            }
+            Crashed => *remote.upsert_hangs.lock().unwrap() = true,
+        }
+        if matches!(how, Crashed) {
+            let cut_off = std::time::Duration::from_millis(20);
+            let pass = tokio::time::timeout(cut_off, service.push_changes(&tx)).await;
+            assert!(pass.is_err(), "still waiting when the app died");
+        } else {
+            service.push_changes(&tx).await.unwrap();
+        }
+        *remote.upsert_hangs.lock().unwrap() = false;
+        *remote.upsert_fails.lock().unwrap() = false;
+
+        act(&mut app, &handler, PendingMutation::Undo).await;
+        assert!(app.data.tasks.is_empty(), "{how:?}");
+        // The server applied it: a pull brings it first.
+        {
+            let store = service.store.lock().await;
+            store.merge_delta(vec![created.clone()]).unwrap();
+            assert!(store.load_workspace().unwrap().tasks.is_empty(), "{how:?}");
+            store.merge_snapshot(vec![created.clone()]).unwrap();
+            assert!(store.load_workspace().unwrap().tasks.is_empty(), "{how:?}");
+        }
+        service.push_changes(&tx).await.unwrap();
+
+        assert_eq!(deleted(&remote), [created.id], "{how:?}");
+        let store = service.store.lock().await;
+        assert!(store.get_needing_sync::<Task>().unwrap().is_empty());
+    }
 }
 
 /// Nothing was sent, so there is nothing to delete.

@@ -500,6 +500,22 @@ impl Store {
         self.save(&entities)
     }
 
+    /// Record that a push of the row is about to be sent: if its answer is
+    /// lost, the server may have the row all the same. `false`: the row was
+    /// deleted since the pass read it, so there is nothing to send. Only for
+    /// a row the server isn't known to have.
+    pub(crate) fn mark_sent<T: StoredEntity>(&self, id: &str) -> Result<bool> {
+        let mut entities: Vec<WithSync<T>> = self.load()?;
+        let Some(entry) = entities.iter_mut().find(|e| e.entity.id() == id) else {
+            return Ok(false);
+        };
+        if entry.sync.is_local_only() {
+            entry.sync.server_may_have = true;
+            self.save(&entities)?;
+        }
+        Ok(true)
+    }
+
     /// The sync state of a stored entity (`None` = not in the store).
     pub(crate) fn sync_state_of<T: StoredEntity>(&self, id: &str) -> Result<Option<SyncState>> {
         let entities: Vec<WithSync<T>> = self.load()?;

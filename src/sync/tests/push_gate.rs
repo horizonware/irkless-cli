@@ -83,13 +83,19 @@ async fn a_pass_reports_its_failures_and_their_end() {
     assert!(pushes(&mut rx).is_empty(), "nothing to do, nothing to say");
 }
 
-/// The row that failed is deleted before it ever synced: nothing is left to
-/// push, and the failure must not stay on the status line.
+/// The row that failed is deleted before it was ever sent: nothing is left
+/// to push, and the failure must not stay on the status line.
 #[tokio::test]
 async fn an_idle_pass_clears_an_earlier_failure() {
     let remote = Arc::new(MockRemote::default());
     let (mut service, _gate, _guarded, _tmp) = watched(&remote).await;
     let (tx, mut rx) = mpsc::channel(32);
+    service
+        .store
+        .lock()
+        .await
+        .update_entity::<Task>(TASK_ID, |t| t.title = "x".repeat(300))
+        .unwrap();
     service.sync_cycle(&tx).await;
     service
         .store
