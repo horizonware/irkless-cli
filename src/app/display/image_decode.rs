@@ -14,6 +14,8 @@ use image::error::{LimitError, LimitErrorKind};
 use image::io::Reader;
 use image::{DynamicImage, ImageError, ImageFormat, ImageResult};
 
+use super::webp_size::largest_frame;
+
 pub(super) const MAX_PREVIEW_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PREVIEW_IMAGE_PIXELS: u64 = 40_000_000;
 
@@ -49,8 +51,14 @@ fn decode_preview_image(data: &[u8]) -> ImageResult<DynamicImage> {
             supported: image::io::LimitSupport::default(),
         }));
     }
-    let (width, height) = header.into_dimensions()?;
-    if u64::from(width) * u64::from(height) > MAX_PREVIEW_IMAGE_PIXELS {
+    // Asking the crate for a WebP's size would decode it.
+    let pixels = if header.format() == Some(ImageFormat::WebP) {
+        largest_frame(data)
+    } else {
+        let (width, height) = header.into_dimensions()?;
+        u64::from(width) * u64::from(height)
+    };
+    if pixels > MAX_PREVIEW_IMAGE_PIXELS {
         return Err(limit_error(LimitErrorKind::DimensionError));
     }
     reader()?.decode()
@@ -231,6 +239,7 @@ impl PreviewDecoder {
 
 #[cfg(test)]
 mod tests {
+    use super::super::webp_size::tests::{lossless, webp};
     use super::*;
 
     const PROGRESSIVE: &[u8] = include_bytes!("../../../tests/fixtures/preview/progressive.jpg");
@@ -303,6 +312,17 @@ mod tests {
             Err(ImageError::Limits(_))
         ));
         assert_eq!(preview_lines(&bmp), [TOO_LARGE]);
+    }
+
+    #[test]
+    fn a_webp_is_previewed_unless_it_declares_too_many_pixels() {
+        let image = |width, height| webp(&[lossless(width, height)]);
+        let lines = preview_lines(&image(48, 32));
+        assert!(lines[1].contains("48×32"), "{lines:?}");
+
+        let started = Instant::now();
+        assert_eq!(preview_lines(&image(16_383, 16_384)), [TOO_LARGE]);
+        assert!(started.elapsed() < Duration::from_millis(500), "decoded");
     }
 
     #[test]

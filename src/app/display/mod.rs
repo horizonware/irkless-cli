@@ -9,3 +9,4 @@ pub(super) mod image_preview;
 pub(super) mod layout;
 pub(super) mod markdown;
 pub(super) mod text_cursor;
+mod webp_size;
