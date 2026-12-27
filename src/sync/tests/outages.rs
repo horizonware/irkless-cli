@@ -187,3 +187,24 @@ async fn an_edited_late_row_is_tried_again() {
 
     assert_eq!(attempts(&remote), [A]);
 }
+
+/// The same for a row whose connection drops every time while the others and
+/// the polls get through.
+#[tokio::test]
+async fn a_row_whose_connection_always_drops_holds_no_resync_back() {
+    let remote = Arc::new(MockRemote::default());
+    let (mut service, _tmp) = with_tasks(&remote, vec![task(A, "Dropped")]).await;
+    *remote.upsert_fails.lock().unwrap() = true;
+    service.data_generation = Some(1);
+    *remote.data_generation.lock().unwrap() = Some(2);
+    let (tx, _rx) = mpsc::channel(64);
+
+    service.sync_cycle(&tx).await;
+    assert_eq!(service.data_generation, Some(1), "it may be about to land");
+    for _ in 0..3 {
+        service.sync_cycle(&tx).await;
+    }
+
+    assert_eq!(service.data_generation, Some(2), "resynced");
+    assert_eq!(service.store.lock().await.count_needing_sync(), 1, "kept");
+}
