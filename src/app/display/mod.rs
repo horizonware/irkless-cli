@@ -6,6 +6,7 @@ pub(super) mod date_format;
 pub(super) mod glyphs;
 pub(crate) mod image_decode;
 pub(crate) mod image_preview;
+mod jpeg_info;
 pub(super) mod layout;
 pub(super) mod markdown;
 mod preview_download;
