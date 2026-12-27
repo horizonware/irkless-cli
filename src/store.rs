@@ -491,6 +491,15 @@ impl Store {
         Ok(result)
     }
 
+    /// Write `entity` back as undo / redo recorded it, keeping what is known
+    /// about the server's copy: a row it has, or may have, never becomes one
+    /// that could be deleted without telling it.
+    pub(crate) fn restore_entity<T: StoredEntity>(&self, entity: T) -> Result<()> {
+        let mut entities: Vec<WithSync<T>> = self.load()?;
+        restore_in(&mut entities, entity);
+        self.save(&entities)
+    }
+
     /// The sync state of a stored entity (`None` = not in the store).
     pub(crate) fn sync_state_of<T: StoredEntity>(&self, id: &str) -> Result<Option<SyncState>> {
         let entities: Vec<WithSync<T>> = self.load()?;
@@ -630,15 +639,36 @@ fn update_in<T: HasId + Clone>(
     Some(entry.entity.clone())
 }
 
-/// Soft-delete the entity `id`, or drop it outright if it was never synced.
+/// Put `entity` back at the back of the push order. A stored row keeps what
+/// it knows of the server; of one that is deleted here, or gone, only that
+/// the server may have it.
+fn restore_in<T: HasId>(entities: &mut Vec<WithSync<T>>, entity: T) {
+    let seq = next_write_seq(entities);
+    let Some(entry) = entities.iter_mut().find(|e| e.entity.id() == entity.id()) else {
+        let mut entry = WithSync::new_created(entity);
+        entry.sync.mark_restored();
+        entry.sync.write_seq = seq;
+        entities.push(entry);
+        return;
+    };
+    entry.entity = entity;
+    match entry.sync.sync_state {
+        SyncState::New => {}
+        SyncState::Synced | SyncState::Updated => entry.sync.mark_updated(),
+        SyncState::Deleted => entry.sync.mark_restored(),
+    }
+    entry.sync.write_seq = seq;
+}
+
+/// Soft-delete the entity `id`, or drop it outright if it was never sent.
 /// `false` (and no change) when the id is unknown.
 fn mark_deleted_in<T: HasId>(entities: &mut Vec<WithSync<T>>, id: &str) -> bool {
     let seq = next_write_seq(entities);
     let Some(entry) = entities.iter_mut().find(|e| e.entity.id() == id) else {
         return false;
     };
-    if entry.sync.sync_state == SyncState::New {
-        // Never synced — just remove it entirely
+    if entry.sync.is_local_only() {
+        // The server never saw it — just remove it entirely
         entities.retain(|e| e.entity.id() != id);
     } else {
         entry.sync.mark_deleted();

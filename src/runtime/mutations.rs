@@ -9,7 +9,7 @@ mod recurrence;
 mod store_handler;
 
 pub(crate) use commit::Commit;
-pub(super) use dispatch::process_next_mutation;
+pub(crate) use dispatch::process_next_mutation;
 pub(crate) use handler::MutationHandler;
 pub(crate) use mock_handler::MockHandler;
 pub(crate) use store_handler::StoreHandler;

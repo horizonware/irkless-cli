@@ -15,6 +15,7 @@ mod recovery;
 mod refused;
 mod store_current;
 mod store_shape;
+mod undo;
 
 #[derive(Default)]
 struct MockRemote {

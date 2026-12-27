@@ -11,10 +11,9 @@ use crate::store::{Store, StoredEntity};
 use crate::undo::{Direction, EntitySnapshot, UndoOp};
 
 impl StoreHandler {
-    /// Upsert one snapshot into the store. Implemented as remove-then-add so
-    /// the entity always ends up `New` (the sync layer upserts `New` and
-    /// `Updated` identically) — this also resurrects soft-deleted entities.
-    /// Returns `false` when either write failed (already logged).
+    /// Upsert one snapshot into the store, soft-deleted rows included; what
+    /// is known about the server's copy is kept. Returns `false` when the
+    /// write failed (already logged).
     pub(super) fn put(store: &Store, snap: &EntitySnapshot) -> bool {
         match snap {
             EntitySnapshot::Task(t) => Self::put_as(store, "task", &**t),
@@ -26,21 +25,15 @@ impl StoreHandler {
     }
 
     fn put_as<T: StoredEntity>(store: &Store, what: &str, entity: &T) -> bool {
-        let removed = Self::log_store_result(
-            &format!("remove {what} before replay put"),
-            store.remove_entity::<T>(entity.id()),
+        Self::log_store_result(
+            &format!("restore {what} during replay"),
+            store.restore_entity(entity.clone()),
         )
-        .is_some();
-        let added = Self::log_store_result(
-            &format!("add {what} during replay"),
-            store.add_entity(entity.clone()),
-        )
-        .is_some();
-        removed && added
+        .is_some()
     }
 
-    /// Delete one snapshot's entity (soft-delete if synced, hard-remove if it
-    /// was never synced) so the sync layer pushes the delete. Returns `false`
+    /// Delete one snapshot's entity (soft-delete, or hard-remove if it was
+    /// never sent) so the sync layer pushes the delete. Returns `false`
     /// when the write failed (already logged).
     pub(super) fn remove(store: &Store, snap: &EntitySnapshot) -> bool {
         let id = snap.id();
