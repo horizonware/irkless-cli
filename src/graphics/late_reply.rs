@@ -22,7 +22,7 @@ const REST: Duration = Duration::from_secs(3);
 
 /// How long an `Esc`, or an `[` right after it, waits to see whether a reply
 /// follows. Short enough not to be noticed by whoever pressed it.
-const HOLD: Duration = Duration::from_millis(50);
+const HOLD: Duration = Duration::from_millis(100);
 
 /// No reply is longer, so a user whose keys look like the start of one loses
 /// at most this many.
