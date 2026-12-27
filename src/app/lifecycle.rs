@@ -20,6 +20,14 @@ use crate::models::{Project, Tag, Task};
 use crate::query::trash_bands::TrashBand;
 
 impl App {
+    /// Say something on the status line that must not get lost when the line
+    /// is too small for it: it goes to the log too.
+    pub(crate) fn tell(&mut self, words: String) {
+        log::warn!("Told: {}", crate::core::sanitize::sanitize_line(&words));
+        self.sync.logged_words = Some(words.clone());
+        self.undo.feedback = Some(words);
+    }
+
     #[cfg(test)]
     pub(crate) fn new(
         areas: Vec<Area>,
@@ -119,6 +127,7 @@ impl App {
                 unsynced: 0,
                 refused: 0,
                 push_words: None,
+                logged_words: None,
                 session_loss: None,
                 trash_retention_days,
                 rank_gate: crate::core::rank::epoch::RankGate::new(),

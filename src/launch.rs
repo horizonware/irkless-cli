@@ -330,7 +330,10 @@ async fn run_tui_online(
     if sync_handle.is_none() {
         app.sync.session_loss = Some(SessionLoss::SignedOut);
     }
-    app.undo.feedback = launch_notice(account.notice(), store.lock().await.take_set_aside_notice());
+    let set_aside = store.lock().await.take_set_aside_notice();
+    if let Some(notice) = launch_notice(account.notice(), set_aside) {
+        app.tell(notice);
+    }
     app.sync.account = account;
 
     let looped = run_event_loop(

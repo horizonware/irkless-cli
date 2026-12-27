@@ -169,6 +169,10 @@ pub(crate) struct SyncUi {
     pub refused: usize,
     /// The words about them last put on the status line.
     pub push_words: Option<String>,
+    /// What [`App::tell`] last said: the log has all of it.
+    ///
+    /// [`App::tell`]: crate::app::App::tell
+    pub logged_words: Option<String>,
     /// Resolved trash retention window (server header → config → 30). Drives
     /// the live/trashed partition and the "purges in N days" row metadata.
     pub trash_retention_days: u32,

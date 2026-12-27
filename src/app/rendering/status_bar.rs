@@ -18,8 +18,10 @@ use super::super::{AccountMode, App, SyncStatus};
 const MAX_ROWS: u16 = 10;
 const PANE_SHARE: u16 = 3;
 
-/// What stands for the rest of words that don't fit.
-const CUT: &str = "… (all of it: irkless.log)";
+/// What stands for the rest of words that don't fit; the first, when there is
+/// room for it, if they are in the log.
+const CUT_LOGGED: &str = "… (all of it: irkless.log)";
+const CUT: &str = "…";
 
 impl App {
     /// What leads the bar and should be read in full: a lost session for as
@@ -146,7 +148,9 @@ impl App {
                 ),
             );
         }
-        spans.splice(0..0, fitted(self.status_lead(), area));
+        let logged = self.undo.feedback.is_some() && self.undo.feedback == self.sync.logged_words;
+        let marks: &[&str] = if logged { &[CUT_LOGGED, CUT] } else { &[CUT] };
+        spans.splice(0..0, fitted(self.status_lead(), area, marks));
         let line = Line::from(spans);
         let mut bar =
             Paragraph::new(line).style(Style::default().bg(self.current_theme.bg_surface));
@@ -157,27 +161,36 @@ impl App {
     }
 }
 
-/// Cut the last of `lead` until it fits `area`, and say where the rest is.
-fn fitted(mut lead: Vec<Span<'_>>, area: Rect) -> Vec<Span<'_>> {
+/// Cut `lead` from its end until it fits `area` with one of `marks` behind it,
+/// the first that leaves room for some words.
+fn fitted<'a>(lead: Vec<Span<'a>>, area: Rect, marks: &[&str]) -> Vec<Span<'a>> {
     let (width, height) = (usize::from(area.width), area.height);
-    if height <= 1 || rows_of(&lead, width) <= height {
+    // One row isn't wrapped, so its spaces count.
+    let fits = |lead: &[Span<'_>]| match height {
+        1 => lead.iter().map(Span::width).sum::<usize>() <= width,
+        _ => rows_of(lead, width) <= height,
+    };
+    if lead.is_empty() || fits(&lead) {
         return lead;
     }
-    while let Some(last) = lead.pop() {
-        let mut words: Vec<char> = last.content.chars().collect();
-        while words.pop().is_some() {
-            let short: String = words.iter().collect();
-            lead.push(Span::styled(
-                format!("{}{CUT}", short.trim_end()),
-                last.style,
-            ));
-            if rows_of(&lead, width) <= height {
-                return lead;
+    for mark in marks {
+        let mut kept = lead.clone();
+        while let Some(last) = kept.pop() {
+            let most = width * usize::from(height);
+            let mut words: Vec<char> = last.content.chars().take(most).collect();
+            while words.iter().any(|c| !c.is_whitespace()) {
+                let short: String = words.iter().collect();
+                let cut = format!("{}{mark}", short.trim_end());
+                kept.push(Span::styled(cut, last.style));
+                if fits(&kept) {
+                    return kept;
+                }
+                kept.pop();
+                words.pop();
             }
-            lead.pop();
         }
     }
-    lead
+    vec![Span::raw(CUT)]
 }
 
 fn rows_of(lead: &[Span<'_>], width: usize) -> u16 {
@@ -225,15 +238,45 @@ mod tests {
     #[test]
     fn a_long_notice_leaves_the_pane_most_of_its_rows() {
         let mut app = App::new(vec![], vec![], vec![], vec![], None);
-        app.undo.feedback = Some(format!("Notice {}end", "of many words ".repeat(40)));
+        app.tell(format!("Notice {}end", "of many words ".repeat(40)));
 
         for (width, height, most) in [(40, 60, 10), (18, 22, 7), (8, 10, 3), (4, 4, 1), (1, 1, 1)] {
             let (rows, text) = bar(&app, width, height);
             assert!(rows <= most, "{width}x{height}: {rows}");
+            assert!(text.contains('…'), "{width}x{height}: {text}");
+            assert!(width < 4 || text.contains('N'), "{width}x{height}: {text}");
             if width >= 18 {
                 assert!(text.contains("Notice"), "{text}");
                 assert!(text.contains("irkless.log)"), "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn only_words_that_are_in_the_log_point_to_it() {
+        let mut app = App::new(vec![], vec![], vec![], vec![], None);
+        app.undo.feedback = Some("Something else to say ".repeat(40));
+
+        let (_, text) = bar(&app, 40, 22);
+
+        assert!(
+            text.contains('…') && !text.contains("irkless.log"),
+            "{text}"
+        );
+    }
+
+    /// The lost session comes first and is the last to be cut.
+    #[test]
+    fn a_lost_session_stays_in_front_of_a_long_notice() {
+        let mut app = App::new(vec![], vec![], vec![], vec![], None);
+        app.tell("of many words ".repeat(40));
+        app.sync.session_loss = Some(crate::core::account::SessionLoss::SignedOut);
+        let label = crate::core::account::SessionLoss::SignedOut.label();
+        let start: String = label.chars().take(5).collect();
+
+        for (width, height) in [(40, 22), (8, 10), (8, 4)] {
+            let (_, text) = bar(&app, width, height);
+            assert!(text.contains(&start), "{width}x{height}: {text}");
         }
     }
 
