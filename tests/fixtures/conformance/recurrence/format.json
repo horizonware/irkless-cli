@@ -1,0 +1,409 @@
+{
+  "op": "format",
+  "version": 1,
+  "cases": [
+    {
+      "name": "daily interval 1 omits INTERVAL",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "DAILY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=DAILY"
+      }
+    },
+    {
+      "name": "daily interval 3",
+      "input": {
+        "rule": {
+          "interval": 3,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "DAILY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=DAILY;INTERVAL=3"
+      }
+    },
+    {
+      "name": "weekly BYDAY set",
+      "input": {
+        "rule": {
+          "interval": 2,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "WE"
+            },
+            {
+              "n": null,
+              "day": "FR"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "WEEKLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR"
+      }
+    },
+    {
+      "name": "weekly BYDAY re-sorted Monday-first and de-duplicated",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "SU"
+            },
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "SU"
+            },
+            {
+              "n": null,
+              "day": "SA"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "WEEKLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=WEEKLY;BYDAY=MO,SA,SU"
+      }
+    },
+    {
+      "name": "monthly BYMONTHDAY",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": 18,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "MONTHLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=MONTHLY;BYMONTHDAY=18"
+      }
+    },
+    {
+      "name": "monthly last day",
+      "input": {
+        "rule": {
+          "interval": 2,
+          "byDay": [],
+          "byMonthDay": -1,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "MONTHLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1"
+      }
+    },
+    {
+      "name": "monthly nth weekday",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [
+            {
+              "n": 3,
+              "day": "TU"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "MONTHLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=MONTHLY;BYDAY=3TU"
+      }
+    },
+    {
+      "name": "monthly last weekday -1",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [
+            {
+              "n": -1,
+              "day": "FR"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "MONTHLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=MONTHLY;BYDAY=-1FR"
+      }
+    },
+    {
+      "name": "monthly first weekday BYSETPOS",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "TU"
+            },
+            {
+              "n": null,
+              "day": "WE"
+            },
+            {
+              "n": null,
+              "day": "TH"
+            },
+            {
+              "n": null,
+              "day": "FR"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": 1,
+          "count": null,
+          "until": null,
+          "freq": "MONTHLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1"
+      }
+    },
+    {
+      "name": "monthly last weekday BYSETPOS with COUNT",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            },
+            {
+              "n": null,
+              "day": "TU"
+            },
+            {
+              "n": null,
+              "day": "WE"
+            },
+            {
+              "n": null,
+              "day": "TH"
+            },
+            {
+              "n": null,
+              "day": "FR"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": -1,
+          "count": 12,
+          "until": null,
+          "freq": "MONTHLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=12"
+      }
+    },
+    {
+      "name": "yearly part order BYMONTHDAY before BYMONTH with UNTIL",
+      "input": {
+        "rule": {
+          "interval": 2,
+          "byDay": [],
+          "byMonthDay": 29,
+          "byMonth": 2,
+          "bySetPos": null,
+          "count": null,
+          "until": "2032-02-29",
+          "freq": "YEARLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=YEARLY;INTERVAL=2;BYMONTHDAY=29;BYMONTH=2;UNTIL=20320229"
+      }
+    },
+    {
+      "name": "yearly nth weekday",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [
+            {
+              "n": 2,
+              "day": "TU"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": 11,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "YEARLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=YEARLY;BYDAY=2TU;BYMONTH=11"
+      }
+    },
+    {
+      "name": "bare yearly",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "YEARLY"
+        }
+      },
+      "expected": {
+        "canonical": "FREQ=YEARLY"
+      }
+    },
+    {
+      "name": "error interval 0",
+      "input": {
+        "rule": {
+          "interval": 0,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "DAILY"
+        }
+      },
+      "expected": {
+        "error": "invalidValue"
+      }
+    },
+    {
+      "name": "error count and until",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": 1,
+          "until": "2026-12-31",
+          "freq": "DAILY"
+        }
+      },
+      "expected": {
+        "error": "invalidCombination"
+      }
+    },
+    {
+      "name": "error BYDAY on DAILY",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [
+            {
+              "n": null,
+              "day": "MO"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "DAILY"
+        }
+      },
+      "expected": {
+        "error": "partNotAllowed"
+      }
+    },
+    {
+      "name": "error weekly ordinal",
+      "input": {
+        "rule": {
+          "interval": 1,
+          "byDay": [
+            {
+              "n": 1,
+              "day": "MO"
+            }
+          ],
+          "byMonthDay": null,
+          "byMonth": null,
+          "bySetPos": null,
+          "count": null,
+          "until": null,
+          "freq": "WEEKLY"
+        }
+      },
+      "expected": {
+        "error": "partNotAllowed"
+      }
+    }
+  ]
+}

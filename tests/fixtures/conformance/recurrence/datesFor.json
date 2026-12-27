@@ -1,0 +1,232 @@
+{
+  "op": "datesFor",
+  "version": 1,
+  "cases": [
+    {
+      "name": "due_date offset null",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "due_date",
+        "offsetDays": null
+      },
+      "expected": {
+        "start": null,
+        "due": "2026-10-17",
+        "show": "2026-10-17"
+      }
+    },
+    {
+      "name": "due_date offset 0",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "due_date",
+        "offsetDays": 0
+      },
+      "expected": {
+        "start": "2026-10-17",
+        "due": "2026-10-17",
+        "show": "2026-10-17"
+      }
+    },
+    {
+      "name": "due_date offset 3",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "due_date",
+        "offsetDays": 3
+      },
+      "expected": {
+        "start": "2026-10-14",
+        "due": "2026-10-17",
+        "show": "2026-10-14"
+      }
+    },
+    {
+      "name": "start_date offset null",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "start_date",
+        "offsetDays": null
+      },
+      "expected": {
+        "start": "2026-10-17",
+        "due": null,
+        "show": "2026-10-17"
+      }
+    },
+    {
+      "name": "start_date offset 0",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "start_date",
+        "offsetDays": 0
+      },
+      "expected": {
+        "start": "2026-10-17",
+        "due": "2026-10-17",
+        "show": "2026-10-17"
+      }
+    },
+    {
+      "name": "start_date offset 3",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "start_date",
+        "offsetDays": 3
+      },
+      "expected": {
+        "start": "2026-10-17",
+        "due": "2026-10-20",
+        "show": "2026-10-17"
+      }
+    },
+    {
+      "name": "due_date offset 3 across a month start",
+      "input": {
+        "slot": "2026-11-02",
+        "anchor": "due_date",
+        "offsetDays": 3
+      },
+      "expected": {
+        "start": "2026-10-30",
+        "due": "2026-11-02",
+        "show": "2026-10-30"
+      }
+    },
+    {
+      "name": "due_date offset 3 across a year start",
+      "input": {
+        "slot": "2027-01-02",
+        "anchor": "due_date",
+        "offsetDays": 3
+      },
+      "expected": {
+        "start": "2026-12-30",
+        "due": "2027-01-02",
+        "show": "2026-12-30"
+      }
+    },
+    {
+      "name": "due_date offset 1 across leap day",
+      "input": {
+        "slot": "2028-03-01",
+        "anchor": "due_date",
+        "offsetDays": 1
+      },
+      "expected": {
+        "start": "2028-02-29",
+        "due": "2028-03-01",
+        "show": "2028-02-29"
+      }
+    },
+    {
+      "name": "due_date offset 14",
+      "input": {
+        "slot": "2026-10-26",
+        "anchor": "due_date",
+        "offsetDays": 14
+      },
+      "expected": {
+        "start": "2026-10-12",
+        "due": "2026-10-26",
+        "show": "2026-10-12"
+      }
+    },
+    {
+      "name": "start_date offset 3 across a year end",
+      "input": {
+        "slot": "2026-12-30",
+        "anchor": "start_date",
+        "offsetDays": 3
+      },
+      "expected": {
+        "start": "2026-12-30",
+        "due": "2027-01-02",
+        "show": "2026-12-30"
+      }
+    },
+    {
+      "name": "start_date offset 2 across leap day",
+      "input": {
+        "slot": "2028-02-28",
+        "anchor": "start_date",
+        "offsetDays": 2
+      },
+      "expected": {
+        "start": "2028-02-28",
+        "due": "2028-03-01",
+        "show": "2028-02-28"
+      }
+    },
+    {
+      "name": "due_date offset 3 DST 2026-10-25",
+      "input": {
+        "slot": "2026-10-25",
+        "anchor": "due_date",
+        "offsetDays": 3
+      },
+      "expected": {
+        "start": "2026-10-22",
+        "due": "2026-10-25",
+        "show": "2026-10-22"
+      }
+    },
+    {
+      "name": "start_date offset 3 DST 2027-03-28",
+      "input": {
+        "slot": "2027-03-28",
+        "anchor": "start_date",
+        "offsetDays": 3
+      },
+      "expected": {
+        "start": "2027-03-28",
+        "due": "2027-03-31",
+        "show": "2027-03-28"
+      }
+    },
+    {
+      "name": "error negative offset",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "due_date",
+        "offsetDays": -1
+      },
+      "expected": {
+        "error": "invalidArgument"
+      }
+    },
+    {
+      "name": "error fractional offset",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "start_date",
+        "offsetDays": 1.5
+      },
+      "expected": {
+        "error": "invalidArgument"
+      }
+    },
+    {
+      "name": "error unknown anchor",
+      "input": {
+        "slot": "2026-10-17",
+        "anchor": "nope",
+        "offsetDays": 1
+      },
+      "expected": {
+        "error": "invalidArgument"
+      }
+    },
+    {
+      "name": "error invalid slot",
+      "input": {
+        "slot": "2026-02-30",
+        "anchor": "due_date",
+        "offsetDays": null
+      },
+      "expected": {
+        "error": "invalidDate"
+      }
+    }
+  ]
+}
