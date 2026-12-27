@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::payload::UpsertPayload;
+use super::session::session_loss;
 use crate::api::HttpStatusError;
 use crate::core::entity::EntityKind;
 use crate::core::sync_metadata::{SyncState, WithSync};
@@ -30,7 +31,8 @@ pub(super) enum PassEnd {
     TimedOut,
     /// The request failed without an answer (or without being sent).
     NoAnswer,
-    /// The server asked for a pause (429, 503).
+    /// The server asked for a pause (429, 503), or takes nothing from us
+    /// (the session ended).
     Busy,
 }
 
@@ -40,6 +42,9 @@ impl PassEnd {
         use reqwest::StatusCode;
         if err.is::<Stalled>() {
             return Some(Self::TimedOut);
+        }
+        if session_loss(err).is_some() {
+            return Some(Self::Busy);
         }
         match err.downcast_ref::<HttpStatusError>().map(|e| e.status) {
             None => Some(Self::NoAnswer),

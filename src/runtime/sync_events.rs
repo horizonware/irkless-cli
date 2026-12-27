@@ -36,6 +36,7 @@ pub(super) async fn apply_sync_event(
                 });
             }
         }
+        SyncEvent::Session(loss) => app.sync.session_loss = loss,
         SyncEvent::AccountStanding(standing) => {
             let was_grace = app.sync.account.in_grace();
             app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {
@@ -58,7 +59,7 @@ pub(super) async fn apply_sync_event(
 /// Show how a push pass went. The status keeps saying "Sync failed" while
 /// rows are unsynced; the words appear once: when some start waiting for
 /// another try, and when there are more that only the user can fix. A lapsed
-/// account has its own notice.
+/// account and a lost session have their own notice.
 fn note_push(app: &mut App, synced: usize, failed: usize, refused: &[String]) {
     let unsynced = failed + refused.len();
     if unsynced > 0 {
@@ -66,7 +67,7 @@ fn note_push(app: &mut App, synced: usize, failed: usize, refused: &[String]) {
     } else {
         debug!("[event-loop] Push complete: {synced} synced");
     }
-    if app.sync.account.allows_writes() {
+    if app.sync.account.allows_writes() && app.sync.session_loss.is_none() {
         let mut words = Vec::new();
         if refused.len() > app.sync.refused {
             words.push(refused_words(refused));
@@ -111,6 +112,7 @@ mod tests {
     use super::*;
     use crate::app::SyncStatus;
     use crate::core::account::AccountStanding;
+    use crate::core::account::SessionLoss;
     use tempfile::TempDir;
 
     fn app() -> App {
@@ -224,5 +226,54 @@ mod tests {
         assert!(
             words.contains("1 change couldn't be synced") && words.contains("2 changes aren't")
         );
+    }
+
+    /// The status bar says so until the session is back, and the push that
+    /// failed because of it adds nothing.
+    #[tokio::test]
+    async fn a_lost_session_shows_in_the_status_bar_until_it_is_back() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let screen = |app: &mut App| {
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            terminal.draw(|f| app.ui(f)).unwrap();
+            let cells = terminal.backend().buffer().content().iter();
+            let text: String = cells.map(|c| c.symbol()).collect();
+            // The bar wraps in its narrow pane: compare word by word.
+            text.split([' ', '│'])
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let shows = |screen: &[String], words: &str| {
+            words
+                .split(' ')
+                .all(|word| screen.iter().any(|s| s == word))
+        };
+        let words = SessionLoss::SignedOut.label();
+        let mut app = app();
+        assert!(!shows(&screen(&mut app), words));
+
+        apply_sync_event(
+            &mut app,
+            None,
+            SyncEvent::Session(Some(SessionLoss::SignedOut)),
+        )
+        .await;
+        let push = SyncEvent::PushComplete {
+            synced: 0,
+            failed: 1,
+            refused: vec![],
+        };
+        apply_sync_event(&mut app, None, push).await;
+        assert_eq!(app.undo.feedback, None);
+        assert!(shows(&screen(&mut app), words));
+        // Words about something else don't push it out, nor the other way.
+        let refused = refused_words(&["“Milk”: Title is too long".to_string()]);
+        app.undo.feedback = Some(refused.clone());
+        let both = screen(&mut app);
+        assert!(shows(&both, words) && shows(&both, &refused), "{both:?}");
+        app.undo.feedback = None;
+
+        apply_sync_event(&mut app, None, SyncEvent::Session(None)).await;
+        assert!(!shows(&screen(&mut app), words));
     }
 }

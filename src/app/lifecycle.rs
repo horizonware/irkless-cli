@@ -119,6 +119,7 @@ impl App {
                 unsynced: 0,
                 refused: 0,
                 push_words: None,
+                session_loss: None,
                 trash_retention_days,
                 rank_gate: crate::core::rank::epoch::RankGate::new(),
                 account: crate::core::account::AccountStanding::Full,

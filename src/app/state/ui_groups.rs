@@ -177,6 +177,9 @@ pub(crate) struct SyncUi {
     /// The account's standing (`billing-entitlement-guide`): anything but
     /// full refuses local edits at dispatch and labels the status bar.
     pub account: crate::core::account::AccountStanding,
+    /// Set while the session is lost: nothing syncs, and the status bar says
+    /// so until it is back.
+    pub session_loss: Option<crate::core::account::SessionLoss>,
     /// Auto-move to Logbook: the preference and its poll-driven run state.
     pub auto_logbook: crate::app::auto_logbook::AutoLogbookUi,
 }

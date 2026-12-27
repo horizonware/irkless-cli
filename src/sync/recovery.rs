@@ -36,6 +36,7 @@ impl SyncService {
             Ok(delta) => delta,
             Err(e) => {
                 debug!("[sync] Plan tombstone check failed: {e}");
+                self.note_session_error(&e);
                 return super::queue::PassEnd::of(&e).is_some();
             }
         };

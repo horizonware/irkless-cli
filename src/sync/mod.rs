@@ -29,11 +29,12 @@ pub(crate) mod payload;
 mod push;
 mod queue;
 mod recovery;
+mod session;
 mod validation;
 
 use crate::api::wire::SyncData;
 use crate::api::{Client, SyncStatusProbe};
-use crate::core::account::AccountStanding;
+use crate::core::account::{AccountStanding, SessionLoss};
 use crate::core::entity::EntityKind;
 use crate::core::rank::epoch::{RankGate, parse_rank_epoch, rank_bucket_of};
 use crate::core::sync_metadata::{PersistentSyncState, STORE_SHAPE};
@@ -64,6 +65,8 @@ pub(crate) enum SyncEvent {
     /// Changes were set aside, or couldn't be: the store has the words
     /// ([`Store::take_set_aside_notice`]).
     SetAside,
+    /// The session was lost, or is back (`None`).
+    Session(Option<SessionLoss>),
     /// The account's standing changed (a 402, or the billing summary).
     AccountStanding(AccountStanding),
     /// This poll confirmed the local store is current with the server (a
@@ -192,6 +195,8 @@ pub(crate) struct SyncService {
     /// The TUI was last told of unsynced rows (or couldn't be told how a
     /// pass went), so the next pass reports even if it had nothing to do.
     push_trouble: AtomicBool,
+    /// Whether the session is lost, and whether the TUI knows.
+    session: std::sync::Mutex<session::SessionWatch>,
     /// Rows whose requests ended earlier passes: they go last, or wait.
     late_rows: std::sync::Mutex<queue::LateRows>,
     /// How long one request of a push pass may take.
@@ -219,6 +224,7 @@ impl SyncService {
             account_refusal: std::sync::Mutex::new(None),
             etag_matched: false,
             push_trouble: AtomicBool::new(false),
+            session: std::sync::Mutex::default(),
             late_rows: std::sync::Mutex::default(),
             request_timeout: push::REQUEST_TIMEOUT,
             quit_timeout: QUIT_TIMEOUT,
@@ -446,6 +452,7 @@ impl SyncService {
     async fn check_for_changes(&mut self) -> Result<Option<String>> {
         debug!("[sync] Checking for server changes (HEAD /api/sync/status)...");
         let probe = self.remote.check_sync_status().await?;
+        self.note_session_works();
         if let Some(days) = probe.trash_retention_days {
             self.adopt_trash_retention(days).await?;
         }
@@ -641,6 +648,7 @@ impl SyncService {
     /// lapsed account re-reads its standing first; a locked one stops there.
     async fn sync_cycle(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
         self.push_and_pull(event_tx).await;
+        self.report_session(event_tx);
         self.signal_set_aside(event_tx).await;
     }
 
@@ -669,7 +677,10 @@ impl SyncService {
                 {
                     Ok(true) => notify_store_current(event_tx),
                     Ok(false) => {}
-                    Err(e) => warn!("Resync failed (retried next poll): {e}"),
+                    Err(e) => {
+                        self.note_session_error(&e);
+                        warn!("Resync failed (retried next poll): {e}");
+                    }
                 }
             }
             // Rows cached in an older shape: a resync too, but one that
@@ -683,6 +694,7 @@ impl SyncService {
                     Ok(true) => notify_store_current(event_tx),
                     Ok(false) => self.pull_if_changed(event_tx, new_etag).await,
                     Err(e) => {
+                        self.note_session_error(&e);
                         warn!("Store-shape resync failed (retried next poll): {e}");
                         self.pull_if_changed(event_tx, new_etag).await;
                     }
@@ -691,6 +703,7 @@ impl SyncService {
             Ok(new_etag) => self.pull_if_changed(event_tx, new_etag).await,
             Err(e) if self.adopt_read_refusal(event_tx, &e).await => {}
             Err(e) => {
+                self.note_session_error(&e);
                 debug!("Check for changes failed (offline?): {e}");
             }
         }
@@ -707,7 +720,10 @@ impl SyncService {
             Some(new_etag) => match self.fetch_and_merge(event_tx, Some(new_etag)).await {
                 Ok(true) => notify_store_current(event_tx),
                 Ok(false) => {}
-                Err(e) => warn!("Fetch/merge failed: {e}"),
+                Err(e) => {
+                    self.note_session_error(&e);
+                    warn!("Fetch/merge failed: {e}");
+                }
             },
             None => {
                 debug!("No server changes");

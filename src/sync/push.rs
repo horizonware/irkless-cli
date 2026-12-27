@@ -132,6 +132,8 @@ impl SyncService {
         let pass = self.store.lock().await.push_gate().begin();
         let tally = self.run_pass(&pass, event_tx).await;
         drop(pass);
+        // First: a push that failed because of it needs no words of its own.
+        self.report_session(event_tx);
         self.report_push(event_tx, &tally);
         Ok(tally)
     }
@@ -462,6 +464,7 @@ impl SyncService {
         err: &anyhow::Error,
     ) {
         self.note_if_account_refusal(err);
+        self.note_session_error(err);
         let end = PassEnd::of(err);
         tally.ended |= end.is_some();
         if is_rejected_request(err) {

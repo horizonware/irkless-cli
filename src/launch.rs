@@ -10,7 +10,7 @@ use crate::api::wire::SyncData;
 use crate::api::{Client, MockData};
 use crate::app::{AccountMode, App, ProfileUiState, SyncStatus};
 use crate::auth_commands::authenticate_client;
-use crate::core::account::AccountStanding;
+use crate::core::account::{AccountStanding, SessionLoss};
 use crate::core::workspace::WorkspaceData;
 use crate::environment::Environment;
 use crate::models::Collection;
@@ -324,6 +324,10 @@ async fn run_tui_online(
     app.set_plans_enabled(plans_enabled);
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
     app.sync.rank_gate = rank_gate;
+    // Without a stored sign-in nothing syncs, which must not look normal.
+    if sync_handle.is_none() {
+        app.sync.session_loss = Some(SessionLoss::SignedOut);
+    }
     app.undo.feedback = launch_notice(account.notice(), store.lock().await.take_set_aside_notice());
     app.sync.account = account;
 

@@ -15,6 +15,7 @@ mod push_gate;
 mod quitting;
 mod recovery;
 mod refused;
+mod session;
 mod store_current;
 mod store_shape;
 mod undo;
@@ -61,6 +62,8 @@ struct MockRemote {
     status_payment_required: StdMutex<bool>,
     /// When set, the status probe fails as if offline.
     status_offline: StdMutex<bool>,
+    /// When set, the status probe is refused: no session.
+    signed_out: StdMutex<bool>,
     /// When set, the delta pull fails as if offline.
     delta_offline: StdMutex<bool>,
     status_probes: StdMutex<usize>,
@@ -85,6 +88,14 @@ impl RemoteSyncApi for MockRemote {
         *self.status_probes.lock().unwrap() += 1;
         if *self.status_payment_required.lock().unwrap() {
             return Err(payment_required("Sync status check", ""));
+        }
+        if *self.signed_out.lock().unwrap() {
+            return Err(crate::api::HttpStatusError {
+                operation: "Sync status check".to_string(),
+                status: reqwest::StatusCode::UNAUTHORIZED,
+                body: String::new(),
+            }
+            .into());
         }
         if *self.status_offline.lock().unwrap() {
             anyhow::bail!("offline");

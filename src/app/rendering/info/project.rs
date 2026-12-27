@@ -48,7 +48,10 @@ impl App {
         f.render_widget(block, area);
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(0), Constraint::Length(1)])
+            .constraints([
+                Constraint::Min(0),
+                Constraint::Length(self.status_bar_rows(inner.width)),
+            ])
             .split(inner);
         self.render_profile_status_bar(f, chunks[1]);
 
@@ -109,7 +112,10 @@ impl App {
         f.render_widget(block, area);
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(0), Constraint::Length(1)])
+            .constraints([
+                Constraint::Min(0),
+                Constraint::Length(self.status_bar_rows(inner.width)),
+            ])
             .split(inner);
         self.render_profile_status_bar(f, chunks[1]);
 

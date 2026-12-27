@@ -151,6 +151,25 @@ impl AccountStanding {
     }
 }
 
+/// Why a running app is no longer signed in to its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionLoss {
+    SignedOut,
+    /// Another account signed in on this profile.
+    #[allow(dead_code)] // future: reported once sign-in tells the two apart
+    OtherAccount,
+}
+
+impl SessionLoss {
+    /// The status-bar label, shown until the session is back.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::SignedOut => "Signed out: run irkless login",
+            Self::OtherAccount => "Signed in to another account: restart irkless",
+        }
+    }
+}
+
 /// `2026-10-29T10:00:00+00:00` → `29 Oct 2026`, in the local zone.
 fn day_label(rfc3339: &str) -> Option<String> {
     let at = chrono::DateTime::parse_from_rfc3339(rfc3339).ok()?;
