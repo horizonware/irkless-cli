@@ -206,3 +206,32 @@ async fn a_row_whose_connection_always_drops_holds_no_resync_back() {
     assert_eq!(service.data_generation, Some(2), "resynced");
     assert_eq!(service.store.lock().await.count_needing_sync(), 1, "kept");
 }
+
+/// Nine rows whose gateway gives up on them, slowly, before one that would
+/// go through: it is not kept waiting for all of them.
+#[tokio::test]
+async fn rows_a_gateway_gives_up_on_do_not_hold_the_others_up() {
+    for status in [StatusCode::GATEWAY_TIMEOUT, StatusCode::BAD_GATEWAY] {
+        let remote = Arc::new(MockRemote::default());
+        let (service, _tmp) = harness(remote.clone());
+        let id = |n: usize| format!("cccccccc-0000-4000-8000-00000000000{n}");
+        for n in 0..=9 {
+            let store = service.store.lock().await;
+            store.add_entity(task(&id(n), "T")).unwrap();
+            if n < 9 {
+                let mut statuses = remote.upsert_statuses.lock().unwrap();
+                statuses.insert(id(n), status);
+            }
+        }
+        let (tx, _rx) = mpsc::channel(32);
+
+        for pass in 1..=9 {
+            service.push_changes(&tx).await.unwrap();
+            assert_eq!(remote.attempts.lock().unwrap().len(), pass, "{status}");
+        }
+        service.push_changes(&tx).await.unwrap();
+
+        let store = service.store.lock().await;
+        assert_eq!(store.count_needing_sync(), 9, "{status}: the last one went");
+    }
+}

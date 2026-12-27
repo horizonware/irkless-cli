@@ -1,7 +1,7 @@
 //! What a push pass sends, in which order, and when it stops.
 //!
 //! The rule: kinds go in dependency order and rows in the order they were
-//! written, but whatever last met an outage (no answer, 429, 503) goes behind
+//! written, but whatever last met an outage (no answer, 429, 502-504) goes behind
 //! the rest, the one that failed longest ago first; that holds for kinds and
 //! for the rows of a kind. An outage ends the pass for its kind only, since
 //! it may be about that row or kind alone, and the next kind is tried; the
@@ -15,6 +15,13 @@
 //! goes first. Rows that did not get through hold a resync back twice in a
 //! row at most: after that it goes ahead, and the merge keeps every unpushed
 //! row or sets it aside.
+//!
+//! An undo that waits, or quitting, ends a pass after the row it is on
+//! (`PushGate`); that row and its kind go last in the next pass.
+//!
+//! An edit makes a late row a new one, so a row whose requests time out and
+//! that is edited before every single pass, together with the rows written
+//! after it, keeps going first. Any pass without such edits ends that.
 //!
 //! What this can't rule out: a request that got no answer may still be
 //! carried out by the server later, even after a newer write of the same row
@@ -48,7 +55,7 @@ impl std::error::Error for Stalled {}
 pub(super) enum Outage {
     TimedOut,
     /// The request failed without an answer (or without being sent), or the
-    /// server asked for a pause (429, 503).
+    /// server asked for a pause or was not there (429, 502, 503).
     NotNow,
     /// The session ended: every request would be refused.
     SignedOut,
@@ -65,9 +72,14 @@ impl Outage {
             return Some(Self::SignedOut);
         }
         match err.downcast_ref::<HttpStatusError>().map(|e| e.status) {
-            None | Some(StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE) => {
-                Some(Self::NotNow)
-            }
+            None
+            | Some(
+                StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE,
+            ) => Some(Self::NotNow),
+            // A gateway gave up waiting, as we would have.
+            Some(StatusCode::GATEWAY_TIMEOUT) => Some(Self::TimedOut),
             Some(_) => None,
         }
     }
@@ -149,6 +161,18 @@ impl LateRows {
             skip,
         };
         self.rows.insert(key, late);
+    }
+
+    /// The pass was asked to stop after this row: it and its kind have had
+    /// their turn.
+    pub(super) fn note_turn(&mut self, (kind, id, write_seq): (EntityKind, String, u64)) {
+        self.note_kind(kind);
+        self.rows.entry((kind, id)).or_insert(Late {
+            write_seq,
+            pass: self.pass,
+            timeouts: 0,
+            skip: 0,
+        });
     }
 
     /// The server answered the row's request.
