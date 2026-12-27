@@ -3,6 +3,9 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
+use crate::app::display::text_cursor::{
+    delete_char_before, floor_char_boundary, next_char_boundary, prev_char_boundary,
+};
 use crate::app::{App, InputMode};
 
 impl App {
@@ -33,15 +36,12 @@ impl App {
             KeyCode::Up => {
                 self.search.selected = self.search.selected.saturating_sub(1);
             }
+            // `cursor` is a byte offset on a char boundary (`text_cursor`).
             KeyCode::Left => {
-                if self.search.cursor > 0 {
-                    self.search.cursor -= 1;
-                }
+                self.search.cursor = prev_char_boundary(&self.search.query, self.search.cursor);
             }
             KeyCode::Right => {
-                if self.search.cursor < self.search.query.len() {
-                    self.search.cursor += 1;
-                }
+                self.search.cursor = next_char_boundary(&self.search.query, self.search.cursor);
             }
             KeyCode::Home => {
                 self.search.cursor = 0;
@@ -50,14 +50,15 @@ impl App {
                 self.search.cursor = self.search.query.len();
             }
             KeyCode::Char(c) => {
-                self.search.query.insert(self.search.cursor, c);
-                self.search.cursor += 1;
+                let at = floor_char_boundary(&self.search.query, self.search.cursor);
+                self.search.query.insert(at, c);
+                self.search.cursor = at + c.len_utf8();
                 self.update_search_results();
             }
             KeyCode::Backspace => {
                 if self.search.cursor > 0 {
-                    self.search.cursor -= 1;
-                    self.search.query.remove(self.search.cursor);
+                    let at = floor_char_boundary(&self.search.query, self.search.cursor);
+                    self.search.cursor = delete_char_before(&mut self.search.query, at);
                     self.update_search_results();
                 }
             }
