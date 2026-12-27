@@ -192,6 +192,7 @@ impl App {
             InputMode::RepeatForm => KeyMode::RepeatForm,
             InputMode::PlanPicker => KeyMode::PlanPicker,
             InputMode::PlanCreate => KeyMode::PlanCreate,
+            InputMode::TagJump => KeyMode::TagJump,
         }
     }
 
@@ -257,6 +258,7 @@ impl App {
             InputMode::RepeatForm => self.handle_repeat_form_key(key),
             InputMode::PlanPicker => self.handle_plan_picker_key(key),
             InputMode::PlanCreate => self.handle_plan_create_key(key),
+            InputMode::TagJump => self.handle_tag_jump_key(key),
             InputMode::EditingNotes => self.handle_editing_notes_key(key),
             InputMode::Search => self.handle_search_key(key),
             InputMode::CreateTask => self.handle_create_task_key(key),
