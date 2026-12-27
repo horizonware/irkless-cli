@@ -92,7 +92,8 @@ pub(crate) enum SyncCommand {
 pub(crate) trait RemoteSyncApi: Send + Sync {
     async fn check_sync_status(&self) -> Result<SyncStatusProbe>;
     async fn fetch_changes_since(&self, since: &str) -> Result<SyncData>;
-    /// `GET /sync/full` — the whole workspace (rank epoch resync).
+    /// `GET /sync/full` — the whole workspace. An answer without all of it
+    /// is an error, so every full merge goes through here.
     async fn fetch_full_snapshot(&self) -> Result<SyncData>;
     /// `GET /users/me/billing` → the account's standing (`None`: unknown).
     async fn fetch_account_standing(&self) -> Result<Option<AccountStanding>>;
@@ -117,7 +118,7 @@ impl RemoteSyncApi for Client {
     }
 
     async fn fetch_full_snapshot(&self) -> Result<SyncData> {
-        Self::fetch_sync_data(self).await
+        Self::fetch_sync_data(self).await?.require_full()
     }
 
     async fn fetch_account_standing(&self) -> Result<Option<AccountStanding>> {
@@ -221,12 +222,13 @@ impl SyncService {
         self.rank_epoch = state.rank_epoch.as_deref().and_then(parse_rank_epoch);
         self.plans_enabled = state.plans_enabled;
         self.data_generation = state.data_generation;
-        // No cursor yet = nothing cached: the first pull brings every row
-        // in the current shape.
+        // No cursor yet (a fresh store, or a start-up merge that failed)
+        // counts as an old shape: the server refuses a delta that reaches
+        // back too far, so the first pull must be the full snapshot.
         self.store_shape = if self.last_sync_time.is_some() {
             state.store_shape
         } else {
-            STORE_SHAPE
+            0
         };
         Ok(())
     }
@@ -347,6 +349,7 @@ impl SyncService {
                 collections,
                 plans,
                 server_time,
+                ..
             } = snapshot;
             // A tag refused by the push above: its embedded copies too.
             if tally.rejected_tags > 0 {

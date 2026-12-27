@@ -152,7 +152,7 @@ async fn fetch_and_cache_workspace(
 ) -> Result<Option<AccountStanding>> {
     let env = &profile.environment;
     info!("Fetching data from API...");
-    let sync_data = match client.fetch_sync_data().await {
+    let sync_data = match sync::RemoteSyncApi::fetch_full_snapshot(client).await {
         Ok(sync_data) => sync_data,
         Err(e) => {
             if let Some(standing) = crate::api::account_refusal(&e, true) {
@@ -170,51 +170,49 @@ async fn fetch_and_cache_workspace(
     Ok(None)
 }
 
-/// Merge a full snapshot into the store and record the sync state. Rows come
-/// in the current shape, so a merge that landed marks the cache current
-/// (`STORE_SHAPE`) and the first poll needs no second snapshot; a failed one
-/// leaves the marker for the poll's resync.
+/// Merge a full snapshot into the store and record the sync state. Only a
+/// merge that landed whole moves the cursor and marks the cache current
+/// (`STORE_SHAPE`), so the first poll needs no second snapshot. After a
+/// failed one the old cursor stays, so no later delta skips the changes that
+/// didn't land, and the cleared marker makes the poll take a full snapshot.
 fn cache_full_snapshot(s: &Store, sync_data: SyncData) {
-    let SyncData {
-        tasks,
-        projects,
-        areas,
-        tags,
-        collections,
-        plans,
-        server_time,
-    } = sync_data;
-    let merged = match s.merge_workspace_from_server(WorkspaceData {
-        areas,
-        projects,
-        tasks,
-        tags,
-        plans: Vec::new(),
-    }) {
-        Ok(()) => true,
-        Err(e) => {
-            warn!("Failed to merge fetched workspace into local store: {e}");
-            false
-        }
-    };
-    // Full snapshot — merge, preserving locally-edited collections.
-    if let Err(e) = s.merge_snapshot(collections) {
-        warn!("Failed to cache collections from full fetch: {e}");
-    }
-    if let Err(e) = s.adopt_plans_snapshot(plans) {
-        warn!("Failed to cache plans from full fetch: {e}");
-    }
+    let server_time = sync_data.server_time.clone();
+    let merged = merge_full_snapshot(s, sync_data);
 
-    // Save sync state
     let mut sync_state = s.load_sync_state().unwrap_or_default();
-    sync_state.last_sync_time = server_time;
-    sync_state.last_full_fetch = Some(chrono::Utc::now().to_rfc3339());
-    if merged {
-        sync_state.store_shape = crate::core::sync_metadata::STORE_SHAPE;
+    match merged {
+        Ok(()) => {
+            sync_state.last_sync_time = server_time;
+            sync_state.last_full_fetch = Some(chrono::Utc::now().to_rfc3339());
+            sync_state.store_shape = crate::core::sync_metadata::STORE_SHAPE;
+        }
+        Err(e) => {
+            warn!("Failed to merge the full fetch into the local store: {e:#}");
+            sync_state.store_shape = 0;
+        }
     }
     if let Err(e) = s.save_sync_state(&sync_state) {
         warn!("Failed to save sync state after full fetch: {e}");
     }
+}
+
+/// Merge every kind (locally edited rows are kept). Each is tried even after
+/// another failed; the first error is returned.
+fn merge_full_snapshot(s: &Store, sync_data: SyncData) -> Result<()> {
+    let workspace = s
+        .merge_workspace_from_server(WorkspaceData {
+            areas: sync_data.areas,
+            projects: sync_data.projects,
+            tasks: sync_data.tasks,
+            tags: sync_data.tags,
+            plans: Vec::new(),
+        })
+        .context("workspace");
+    let collections = s
+        .merge_snapshot(sync_data.collections)
+        .context("collections");
+    let plans = s.adopt_plans_snapshot(sync_data.plans).context("plans");
+    workspace.and(collections).and(plans)
 }
 
 /// Online mode: start the background sync service (when authenticated), then
@@ -555,10 +553,53 @@ mod tests {
             Some("2026-12-27T00:00:00Z")
         );
 
-        // A merge that failed leaves the marker for the poll's resync.
+        // A merge that failed leaves the marker for the poll's resync, and
+        // the cursor where it was.
         store.save_sync_state(&old).unwrap();
         std::fs::write(tmp.path().join("tasks.json"), "{not valid json").unwrap();
         cache_full_snapshot(&store, snapshot());
-        assert_eq!(store.load_sync_state().unwrap().store_shape, 0);
+        let state = store.load_sync_state().unwrap();
+        assert_eq!(state.store_shape, 0);
+        assert_eq!(state.last_sync_time, old.last_sync_time);
+    }
+
+    /// Any kind that didn't land counts, and a cache that was current is no
+    /// longer.
+    #[test]
+    fn a_launch_merge_that_failed_in_part_does_not_advance_the_cursor() {
+        use crate::core::sync_metadata::{PersistentSyncState, STORE_SHAPE};
+        for file in ["collections.json", "plans.json"] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+            let old = PersistentSyncState {
+                last_sync_time: Some("2026-12-01T00:00:00Z".to_string()),
+                store_shape: STORE_SHAPE,
+                ..Default::default()
+            };
+            store.save_sync_state(&old).unwrap();
+            std::fs::write(tmp.path().join(file), "{not valid json").unwrap();
+
+            cache_full_snapshot(
+                &store,
+                SyncData {
+                    plans: Some(vec![]),
+                    server_time: Some("2026-12-27T00:00:00Z".to_string()),
+                    ..Default::default()
+                },
+            );
+
+            let state = store.load_sync_state().unwrap();
+            assert_eq!(state.last_sync_time, old.last_sync_time, "{file}");
+            assert_eq!(state.store_shape, 0, "{file}");
+        }
+    }
+
+    #[test]
+    fn the_launch_notice_joins_the_account_and_the_set_aside_words() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(launch_notice(None, None), None);
+        assert_eq!(launch_notice(some("a"), None), some("a"));
+        assert_eq!(launch_notice(None, some("b")), some("b"));
+        assert_eq!(launch_notice(some("a"), some("b")), some("a · b"));
     }
 }

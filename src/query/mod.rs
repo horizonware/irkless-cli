@@ -371,7 +371,7 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
     }
 
     let store = Store::new_at(profile.data_dir.clone())?;
-    let sync_data = client.fetch_sync_data().await?;
+    let sync_data = crate::sync::RemoteSyncApi::fetch_full_snapshot(&client).await?;
     store.merge_workspace_from_server(WorkspaceData {
         tasks: sync_data.tasks,
         projects: sync_data.projects,

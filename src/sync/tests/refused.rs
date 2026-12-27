@@ -204,3 +204,15 @@ async fn a_tag_refused_by_the_final_push_is_counted_for_the_exit_notice() {
 
     assert_eq!(store.lock().await.take_set_aside_count(), 1);
 }
+
+#[tokio::test]
+async fn the_client_refuses_an_incomplete_full_snapshot() {
+    let full =
+        r#"{"tasks":[],"projects":[],"areas":[],"tags":[],"serverTime":"2026-01-01T00:00:00Z"}"#;
+    for (body, accepted) in [("{}", false), (full, true)] {
+        let (base, _server) = crate::api::test_server::serve_once("200 OK", body).await;
+        let (client, _tokens) = crate::api::test_server::client_for(base);
+        let snapshot = RemoteSyncApi::fetch_full_snapshot(&client).await;
+        assert_eq!(snapshot.is_ok(), accepted, "{body}");
+    }
+}

@@ -5,28 +5,92 @@ use serde::Deserialize;
 
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 
-/// Response from /api/sync/changes — returns all entities in one call.
-/// This is the primary data fetch mechanism (matches frontend pattern).
+/// Response from `/api/sync/changes` and `/api/sync/full` — returns all
+/// entities in one call (matches the frontend's fetch pattern). A delta may
+/// leave any key out; a full snapshot goes through [`SyncData::require_full`].
 #[derive(Debug, Default, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "RawSyncData")]
 pub(crate) struct SyncData {
-    #[serde(default)]
     pub tasks: Vec<Task>,
-    #[serde(default)]
     pub projects: Vec<Project>,
-    #[serde(default)]
     pub areas: Vec<Area>,
-    #[serde(default)]
     pub tags: Vec<Tag>,
-    #[serde(default)]
     pub collections: Vec<Collection>,
     /// The plans capability gate (`cli-plans` D1): `None` when the payload
     /// has no `plans` key (a server without Plans) — no plan feature, no plan
     /// push. `Some(_)`, even empty, enables plans.
-    #[serde(default)]
     pub plans: Option<Vec<Plan>>,
-    #[serde(default)]
     pub server_time: Option<String>,
+    /// The keys every full snapshot carries that this payload didn't.
+    pub missing: Vec<&'static str>,
+}
+
+/// The payload as sent, telling an absent list from an empty one.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSyncData {
+    #[serde(default, deserialize_with = "present")]
+    tasks: Option<Vec<Task>>,
+    #[serde(default, deserialize_with = "present")]
+    projects: Option<Vec<Project>>,
+    #[serde(default, deserialize_with = "present")]
+    areas: Option<Vec<Area>>,
+    #[serde(default, deserialize_with = "present")]
+    tags: Option<Vec<Tag>>,
+    #[serde(default)]
+    collections: Vec<Collection>,
+    #[serde(default)]
+    plans: Option<Vec<Plan>>,
+    #[serde(default)]
+    server_time: Option<String>,
+}
+
+/// A key that is there must hold a list: `null` is an error, not "absent".
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+impl From<RawSyncData> for SyncData {
+    fn from(raw: RawSyncData) -> Self {
+        let missing = [
+            ("tasks", raw.tasks.is_none()),
+            ("projects", raw.projects.is_none()),
+            ("areas", raw.areas.is_none()),
+            ("tags", raw.tags.is_none()),
+            ("serverTime", raw.server_time.is_none()),
+        ]
+        .into_iter()
+        .filter_map(|(key, absent)| absent.then_some(key))
+        .collect();
+        Self {
+            tasks: raw.tasks.unwrap_or_default(),
+            projects: raw.projects.unwrap_or_default(),
+            areas: raw.areas.unwrap_or_default(),
+            tags: raw.tags.unwrap_or_default(),
+            collections: raw.collections,
+            plans: raw.plans,
+            server_time: raw.server_time,
+            missing,
+        }
+    }
+}
+
+impl SyncData {
+    /// Accept this payload as the whole workspace. Merging a snapshot drops
+    /// the synced rows it lacks, so a list the server didn't send must not
+    /// read as an empty one.
+    pub(crate) fn require_full(self) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            self.missing.is_empty(),
+            "The server sent an incomplete snapshot (no {}); nothing was changed",
+            self.missing.join(", ")
+        );
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,5 +163,31 @@ mod tests {
         let sync: SyncData =
             serde_json::from_value(serde_json::json!({"tasks": [], "plans": []})).unwrap();
         assert_eq!(sync.plans.map(|p| p.len()), Some(0));
+    }
+
+    #[test]
+    fn a_full_snapshot_needs_every_list_and_the_server_time() {
+        let full = serde_json::json!({
+            "tasks": [], "projects": [], "areas": [], "tags": [],
+            "serverTime": "2026-01-01T00:00:00Z"
+        });
+        let parse = |json: &serde_json::Value| -> SyncData {
+            serde_json::from_value(json.clone()).unwrap()
+        };
+        // Collections and plans are optional; an empty account is complete.
+        assert!(parse(&full).require_full().is_ok());
+        for key in ["tasks", "projects", "areas", "tags", "serverTime"] {
+            let mut partial = full.clone();
+            partial.as_object_mut().unwrap().remove(key);
+            let err = parse(&partial).require_full().unwrap_err().to_string();
+            assert!(err.contains(key), "{err}");
+        }
+        assert!(parse(&serde_json::json!({})).require_full().is_err());
+    }
+
+    #[test]
+    fn a_null_list_is_an_error() {
+        let null = serde_json::json!({"tasks": null});
+        assert!(serde_json::from_value::<SyncData>(null).is_err());
     }
 }
