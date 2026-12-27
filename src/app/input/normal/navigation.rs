@@ -13,12 +13,6 @@ impl App {
     /// Returns `true` when the key was consumed.
     pub(super) fn handle_move_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
-            // `g x`: open the first link in the focused task's notes (vim's
-            // open-URL chord). Ahead of bare `x` (mark).
-            KeyCode::Char('x') if self.chord.g => {
-                self.chord.g = false;
-                self.open_notes_link();
-            }
             KeyCode::Char('H') => {
                 if self.chord.c {
                     self.chord.c = false;
@@ -43,38 +37,10 @@ impl App {
                     self.detach_focused_task();
                 }
             }
-            KeyCode::Char('g') => {
-                if self.chord.g {
-                    // gg: go to top
-                    self.chord.g = false;
-                    if self.selected_column == 0 {
-                        self.sidebar.index = 0;
-                        // Skip spacers/dividers at top
-                        while self.sidebar.index < self.sidebar.items.len()
-                            && matches!(
-                                self.sidebar.items.get(self.sidebar.index),
-                                Some(SidebarItem::Divider)
-                            )
-                        {
-                            self.sidebar.index += 1;
-                        }
-                        self.task_list.state.select(Some(0));
-                        self.update_info_items();
-                    } else if self.selected_column == 1 {
-                        let items = self.get_grouped_tasks();
-                        let grouped = self.status_grouping_active();
-                        let mut idx = 0;
-                        while idx < items.len() && !items[idx].is_selectable(grouped) {
-                            idx += 1;
-                        }
-                        self.task_list.state.select(Some(idx));
-                        self.update_info_items();
-                    }
-                } else {
-                    self.chord.clear();
-                    self.chord.g = true;
-                }
-            }
+            // The `g` chord. Its `x` / `p` arms come ahead of bare `x` (mark)
+            // and `p` (add to plan), which only run with no chord armed.
+            KeyCode::Char('g') => self.handle_g_chord_key(key),
+            KeyCode::Char('x' | 'p') if self.chord.g => self.handle_g_chord_key(key),
             KeyCode::Char('G') => {
                 self.chord.g = false;
                 // G: go to bottom
@@ -235,5 +201,60 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// The `g` chord: `g g` (top), `g x` (open the notes link), `g p` (swap
+    /// Today ⇄ last plan); a lone `g` arms it.
+    fn handle_g_chord_key(&mut self, key: KeyEvent) {
+        match key.code {
+            // `g x`: open the first link in the focused task's notes (vim's
+            // open-URL chord).
+            KeyCode::Char('x') if self.chord.g => {
+                self.chord.g = false;
+                self.open_notes_link();
+            }
+            // `g p`: swap Today ⇄ the last plan (`plans-slot-toggle`). Inert in
+            // the read-mostly Trash view, like the other plan keys, but still
+            // claimed so the chord clears.
+            KeyCode::Char('p') if self.chord.g => {
+                self.chord.g = false;
+                if !self.is_trash_view() {
+                    self.toggle_today_slot();
+                }
+            }
+            KeyCode::Char('g') => {
+                if self.chord.g {
+                    // gg: go to top
+                    self.chord.g = false;
+                    if self.selected_column == 0 {
+                        self.sidebar.index = 0;
+                        // Skip spacers/dividers at top
+                        while self.sidebar.index < self.sidebar.items.len()
+                            && matches!(
+                                self.sidebar.items.get(self.sidebar.index),
+                                Some(SidebarItem::Divider)
+                            )
+                        {
+                            self.sidebar.index += 1;
+                        }
+                        self.task_list.state.select(Some(0));
+                        self.update_info_items();
+                    } else if self.selected_column == 1 {
+                        let items = self.get_grouped_tasks();
+                        let grouped = self.status_grouping_active();
+                        let mut idx = 0;
+                        while idx < items.len() && !items[idx].is_selectable(grouped) {
+                            idx += 1;
+                        }
+                        self.task_list.state.select(Some(idx));
+                        self.update_info_items();
+                    }
+                } else {
+                    self.chord.clear();
+                    self.chord.g = true;
+                }
+            }
+            _ => {}
+        }
     }
 }

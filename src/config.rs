@@ -138,6 +138,10 @@ pub(crate) struct WorkspaceState {
     /// Per device and profile; never synced.
     #[serde(default)]
     pub attach_last_dir: Option<String>,
+    /// The last plan the Today slot held (`g p` swaps back to it; web
+    /// `lastSlotPlanId`). Per device and profile; never synced.
+    #[serde(default)]
+    pub last_slot_plan_id: Option<String>,
 }
 
 const fn default_task_filter() -> TaskFilter {
@@ -170,6 +174,7 @@ impl Default for WorkspaceState {
             gtd_status_grouped: false,
             focus_area_id: None,
             attach_last_dir: None,
+            last_slot_plan_id: None,
         }
     }
 }
@@ -464,6 +469,7 @@ mod tests {
         .unwrap();
         assert!(load_workspace(dir.path()).focus_area_id.is_none());
         assert!(load_workspace(dir.path()).attach_last_dir.is_none());
+        assert!(load_workspace(dir.path()).last_slot_plan_id.is_none());
     }
 
     #[test]
@@ -484,12 +490,14 @@ mod tests {
             gtd_status_grouped: true,
             focus_area_id: Some("area-2".into()),
             attach_last_dir: Some("~/receipts/".into()),
+            last_slot_plan_id: Some("plan-1".into()),
         };
         save_workspace(dir.path(), &ws);
         let loaded = load_workspace(dir.path());
         assert_eq!(loaded.collapsed_areas, vec!["area-1", "area-2"]);
         assert_eq!(loaded.focus_area_id.as_deref(), Some("area-2"));
         assert_eq!(loaded.attach_last_dir.as_deref(), Some("~/receipts/"));
+        assert_eq!(loaded.last_slot_plan_id.as_deref(), Some("plan-1"));
         assert_eq!(loaded.task_filter, TaskFilter::Available);
         assert_eq!(loaded.sidebar_view, SidebarView::Forecast);
         assert_eq!(loaded.selected_column, 1);

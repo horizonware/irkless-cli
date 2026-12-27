@@ -142,6 +142,7 @@ impl App {
                 index: 0,
                 collapsed_areas,
                 before_trash: persisted_ui.view_before_trash,
+                last_slot_plan: persisted_ui.last_slot_plan_id,
                 history: view_history::ViewHistory::default(),
             },
             task_list: TaskListUi {
@@ -229,6 +230,7 @@ impl App {
                 gtd_status_grouped: self.filters.status_grouped,
                 focus_area_id: self.focus.area_id.clone(),
                 attach_last_dir: self.attach.last_dir.clone(),
+                last_slot_plan_id: self.sidebar.last_slot_plan.clone(),
             };
             config::save_workspace(dir, &state);
         }
