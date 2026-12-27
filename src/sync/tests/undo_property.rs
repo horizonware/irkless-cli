@@ -373,6 +373,12 @@ impl Case {
 
     fn open(dir: &TempDir, server: &Arc<ModelServer>) -> (Arc<SyncService>, StoreHandler) {
         let store = Store::new_at(dir.path().to_path_buf()).unwrap();
+        // Else the store leaves the plans out of what it counts as unsent.
+        let state = PersistentSyncState {
+            plans_enabled: true,
+            ..Default::default()
+        };
+        store.save_sync_state(&state).unwrap();
         let store = Arc::new(Mutex::new(store));
         let mut service = SyncService::new(store.clone(), server.clone());
         service.plans_enabled = true;
