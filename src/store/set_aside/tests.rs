@@ -10,6 +10,10 @@ fn store() -> (Store, TempDir) {
     (Store::new_at(tmp.path().to_path_buf()).unwrap(), tmp)
 }
 
+fn full_file() -> String {
+    "x".repeat(usize::try_from(MAX_BYTES).unwrap())
+}
+
 fn task(id: &str, title: &str) -> Task {
     Task {
         id: id.to_string(),
@@ -144,13 +148,14 @@ fn an_edited_plan_deleted_on_the_server_is_set_aside() {
     let records = records(&store);
     assert_eq!(records[0]["row"]["name"], "Edited");
     assert_eq!(records[1]["row"]["name"], "p2");
-    assert_eq!(store.take_set_aside_count(), 2);
+    let notice = store.take_set_aside_notice().unwrap();
+    assert!(notice.starts_with("2 changes"), "{notice}");
 }
 
 #[test]
 fn a_full_file_keeps_the_rows_in_the_store() {
     let (store, _tmp) = store();
-    fs::write(store.set_aside_path(), "x".repeat(MAX_BYTES)).unwrap();
+    fs::write(store.set_aside_path(), full_file()).unwrap();
     synced_then_edited(&store, "t1", "Mine");
 
     store.merge_snapshot(Vec::<Task>::new()).unwrap();
@@ -161,24 +166,69 @@ fn a_full_file_keeps_the_rows_in_the_store() {
     );
     assert_eq!(
         fs::metadata(store.set_aside_path()).unwrap().len(),
-        MAX_BYTES as u64
+        MAX_BYTES
     );
-    assert_eq!(store.take_set_aside_count(), 0);
+    let notice = store.take_set_aside_notice().unwrap();
+    assert!(notice.contains("it is full"), "{notice}");
+    store.merge_snapshot(Vec::<Task>::new()).unwrap();
+    assert_eq!(store.take_set_aside_notice(), None, "told once");
 }
 
+/// A file that can't be used is treated like a full one: the pull goes on,
+/// the edit stays, and the user hears why.
 #[test]
-fn a_file_that_cannot_be_written_stops_the_merge() {
+fn a_file_that_cannot_be_used_keeps_the_rows_and_the_merge_goes_on() {
     let (store, _tmp) = store();
     fs::create_dir(store.set_aside_path()).unwrap();
     synced_then_edited(&store, "t1", "Mine");
 
-    assert!(store.merge_snapshot(vec![task("t2", "Other")]).is_err());
+    store.merge_snapshot(vec![task("t2", "Other")]).unwrap();
 
     assert_eq!(
         task_states(&store),
-        vec![("t1".to_string(), SyncState::Updated)],
-        "nothing merged, nothing lost"
+        vec![
+            ("t2".to_string(), SyncState::Synced),
+            ("t1".to_string(), SyncState::Updated)
+        ]
     );
+    let notice = store.take_set_aside_notice().unwrap();
+    assert!(
+        notice.contains("can't be read") && notice.contains("set_aside.jsonl"),
+        "{notice}"
+    );
+    assert_eq!(store.take_set_aside_notice(), None);
+
+    // It works again, then breaks again: that is news.
+    fs::remove_dir(store.set_aside_path()).unwrap();
+    store.merge_snapshot(vec![task("t2", "Other")]).unwrap();
+    assert!(
+        store
+            .take_set_aside_notice()
+            .unwrap()
+            .starts_with("1 change")
+    );
+    fs::remove_file(store.set_aside_path()).unwrap();
+    fs::create_dir(store.set_aside_path()).unwrap();
+    synced_then_edited(&store, "t1", "Mine");
+    store.merge_snapshot(vec![task("t2", "Other")]).unwrap();
+    assert!(store.take_set_aside_notice().is_some());
+}
+
+/// The size decides before the file is read: a full one costs nothing, even
+/// if it already holds the row.
+#[test]
+fn a_full_file_is_not_searched() {
+    let (store, _tmp) = store();
+    synced_then_edited(&store, "t1", "Mine");
+    let rows = store.load::<Task>().unwrap();
+    assert!(store.set_aside(&rows, "why"));
+    assert!(store.set_aside(&rows, "why"), "already in it");
+
+    let mut text = fs::read_to_string(store.set_aside_path()).unwrap();
+    text.push_str(&full_file());
+    fs::write(store.set_aside_path(), text).unwrap();
+
+    assert!(!store.set_aside(&rows, "why"));
 }
 
 #[test]
@@ -188,8 +238,8 @@ fn records_append_after_a_cut_off_line_and_are_not_repeated() {
     synced_then_edited(&store, "t1", "Mine");
     let rows = store.load::<Task>().unwrap();
 
-    assert!(store.set_aside(&rows, "why").unwrap());
-    assert!(store.set_aside(&rows, "why").unwrap());
+    assert!(store.set_aside(&rows, "why"));
+    assert!(store.set_aside(&rows, "why"));
 
     let text = fs::read_to_string(store.set_aside_path()).unwrap();
     let lines: Vec<&str> = text.lines().collect();

@@ -5,22 +5,24 @@
 //!
 //! The file is only ever appended to. Once it has grown past
 //! [`MAX_BYTES`] it takes nothing more, and the rows stay in the store
-//! instead: bounded, without discarding anything.
+//! instead: bounded, without discarding anything. The same goes for a file
+//! that can't be read or written; the user is told why, once.
 
 use super::{RefusedOutcome, Store, StoredEntity, WithSync, unchanged_since_push};
 use crate::fs_security::set_private_file_permissions;
 use anyhow::{Context, Result};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::MutexGuard;
 
 const FILE_NAME: &str = "set_aside.jsonl";
 
 /// Size at which the file is full. One batch may overshoot it, so a merge
 /// that sets many rows aside at once is never split.
-pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,28 +43,64 @@ fn set_aside_notice(count: usize, path: &Path) -> String {
     format!("{what} couldn't be synced; a copy is in {}", path.display())
 }
 
+/// The words for changes that can neither be synced nor copied.
+fn blocked_notice(why: &str, path: &Path) -> String {
+    format!(
+        "Some changes can't be synced, nor copied to {} ({why}). They stay in the app; \
+         move that file elsewhere to fix it",
+        path.display()
+    )
+}
+
+/// What the user has yet to be told about changes the store couldn't keep.
+#[derive(Debug, Default)]
+pub(super) struct Notices {
+    /// Changes set aside.
+    set_aside: usize,
+    /// Why changes couldn't be set aside.
+    blocked: Option<String>,
+    /// The last such reason passed on: said again only once it changes, or
+    /// after the file worked in between.
+    blocked_told: Option<String>,
+}
+
 impl Store {
     pub(crate) fn set_aside_path(&self) -> PathBuf {
         self.data_dir.join(FILE_NAME)
     }
 
-    /// Copy `rows` to the set-aside file. `Ok(true)`: they are all in it, and
-    /// the caller may drop them. `Ok(false)`: the file is full; like an error,
-    /// the caller must keep the rows. A row already in the file is not
-    /// written twice.
-    pub(super) fn set_aside<T: StoredEntity>(
-        &self,
-        rows: &[WithSync<T>],
-        reason: &str,
-    ) -> Result<bool> {
-        let path = self.set_aside_path();
-        let existing = match fs::read(&path) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-            Err(e) => {
-                return Err(e).with_context(|| format!("Failed to read {}", path.display()));
+    /// Copy `rows` to the set-aside file. `true`: they are all in it, and the
+    /// caller may drop them. `false`: the file is full or can't be used; the
+    /// caller must keep the rows and carry on, and the user will be told. A
+    /// row already in the file is not written twice.
+    pub(super) fn set_aside<T: StoredEntity>(&self, rows: &[WithSync<T>], reason: &str) -> bool {
+        let copied = self.copy_aside(rows, reason);
+        let mut notices = self.notices();
+        match copied {
+            Ok(()) => {
+                notices.blocked_told = None;
+                true
             }
-        };
+            Err(e) => {
+                let why = format!("{e:#}");
+                log::warn!(
+                    "Keeping {} unsynced {} in the store: {why}",
+                    rows.len(),
+                    T::KIND.as_store_name()
+                );
+                if notices.blocked_told.as_ref() != Some(&why) {
+                    notices.blocked = Some(why.clone());
+                    notices.blocked_told = Some(why);
+                }
+                false
+            }
+        }
+    }
+
+    fn copy_aside<T: StoredEntity>(&self, rows: &[WithSync<T>], reason: &str) -> Result<()> {
+        let path = self.set_aside_path();
+        let existing = read_unless_full(&path)?;
+        let known = rows_in(&existing);
         let now = chrono::Utc::now().to_rfc3339();
         let mut lines = String::new();
         // A hand edit or a cut-off write may have left no final newline.
@@ -71,8 +109,8 @@ impl Store {
         }
         let mut added = 0;
         for row in rows {
-            let row = serde_json::to_value(row).context("Failed to serialize a set-aside row")?;
-            if existing.contains(&row.to_string()) {
+            let row = serde_json::to_value(row).context("a row can't be written as JSON")?;
+            if known.contains(&row.to_string()) {
                 continue;
             }
             let record = Record {
@@ -82,30 +120,21 @@ impl Store {
                 row,
             };
             lines.push_str(
-                &serde_json::to_string(&record).context("Failed to serialize a set-aside row")?,
+                &serde_json::to_string(&record).context("a row can't be written as JSON")?,
             );
             lines.push('\n');
             added += 1;
         }
         if added == 0 {
-            return Ok(true);
+            return Ok(());
         }
-        if existing.len() >= MAX_BYTES {
-            log::warn!(
-                "{} is full; keeping {added} unsynced {} in the store",
-                path.display(),
-                T::KIND.as_store_name()
-            );
-            return Ok(false);
-        }
-        append_private(&path, &lines)
-            .with_context(|| format!("Failed to write {}", path.display()))?;
+        append_private(&path, &lines).context("it can't be written")?;
         log::warn!(
             "Set aside {added} unsynced {} in {}: {reason}",
             T::KIND.as_store_name(),
             path.display()
         );
-        Ok(true)
+        Ok(())
     }
 
     /// Take a row whose push the server refused out of the store, once it is
@@ -124,7 +153,7 @@ impl Store {
             || !self.set_aside(
                 &entities[pos..=pos],
                 &format!("refused by the server: {reason}"),
-            )?
+            )
         {
             return Ok(RefusedOutcome::Kept);
         }
@@ -133,23 +162,60 @@ impl Store {
         Ok(RefusedOutcome::SetAside)
     }
 
+    fn notices(&self) -> MutexGuard<'_, Notices> {
+        // Each use is a few assignments, so the value is whole either way.
+        self.notices.lock().unwrap_or_else(|e| {
+            log::warn!("notices lock poisoned: {e}");
+            e.into_inner()
+        })
+    }
+
     /// Count `n` set-aside changes the user has yet to be told about.
     pub(crate) fn note_set_aside(&self, n: usize) {
-        self.set_aside_unreported.fetch_add(n, Ordering::Relaxed);
+        self.notices().set_aside += n;
     }
 
-    /// The changes set aside since the last call; the caller tells the user.
-    pub(crate) fn take_set_aside_count(&self) -> usize {
-        self.set_aside_unreported.swap(0, Ordering::Relaxed)
-    }
-
-    /// [`set_aside_notice`] for the changes nobody has been told about yet.
+    /// The words for everything about set-aside changes the user hasn't been
+    /// told yet; the caller tells them.
     pub(crate) fn take_set_aside_notice(&self) -> Option<String> {
-        match self.take_set_aside_count() {
-            0 => None,
-            n => Some(set_aside_notice(n, &self.set_aside_path())),
+        let (count, blocked) = {
+            let mut notices = self.notices();
+            (
+                std::mem::take(&mut notices.set_aside),
+                notices.blocked.take(),
+            )
+        };
+        let path = self.set_aside_path();
+        let mut parts = Vec::new();
+        if count > 0 {
+            parts.push(set_aside_notice(count, &path));
         }
+        if let Some(why) = blocked {
+            parts.push(blocked_notice(&why, &path));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
+}
+
+/// The file's text, or an error when it is full or can't be read. The size is
+/// checked first: a full file is never read.
+fn read_unless_full(path: &Path) -> Result<String> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.len() >= MAX_BYTES => anyhow::bail!("it is full"),
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e).context("it can't be read"),
+    }
+    let bytes = fs::read(path).context("it can't be read")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The rows of the records in `text`, as compact JSON.
+fn rows_in(text: &str) -> HashSet<String> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|record| Some(record.get("row")?.to_string()))
+        .collect()
 }
 
 /// Append to `path`, private from its creation on, and flush it to disk: the

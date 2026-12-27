@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicUsize;
+use std::sync::Mutex;
 
 use crate::core::entity::EntityKind;
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
@@ -57,7 +57,7 @@ pub(crate) enum RefusedOutcome {
     /// Copied to the set-aside file and removed from the store.
     SetAside,
     /// Still in the store and still dirty: it changed since the push, or the
-    /// set-aside file is full.
+    /// set-aside file is full or can't be used.
     Kept,
     /// The row was already gone from the store.
     Missing,
@@ -68,9 +68,8 @@ pub(crate) struct Store {
     /// Trash retention window applied by the age-concealment sweep on every
     /// workspace load. Resolved server header → config → 30 by the caller.
     trash_retention_days: u32,
-    /// Changes set aside (see `set_aside`) that the user hasn't been told
-    /// about yet.
-    set_aside_unreported: AtomicUsize,
+    /// What the user has yet to be told about changes that were set aside.
+    notices: Mutex<set_aside::Notices>,
     /// Up while a push pass runs.
     push_gate: PushGate,
 }
@@ -83,7 +82,7 @@ impl Store {
         Ok(Self {
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
-            set_aside_unreported: AtomicUsize::new(0),
+            notices: Mutex::default(),
             push_gate: PushGate::default(),
         })
     }
@@ -230,7 +229,7 @@ impl Store {
             .filter(|e| dead.contains(e.entity.id.as_str()) && holds_edit(e))
             .cloned()
             .collect();
-        let copied = edited.is_empty() || self.set_aside(&edited, "deleted on the server")?;
+        let copied = edited.is_empty() || self.set_aside(&edited, "deleted on the server");
         let before = entities.len();
         entities.retain(|e| !dead.contains(e.entity.id.as_str()) || (!copied && holds_edit(e)));
         let dropped = before - entities.len();
@@ -331,7 +330,7 @@ impl Store {
         if orphaned.is_empty() {
             return self.save(&result);
         }
-        if !self.set_aside(&orphaned, "no longer on the server")? {
+        if !self.set_aside(&orphaned, "no longer on the server") {
             result.append(&mut orphaned);
         }
         self.save(&result)?;

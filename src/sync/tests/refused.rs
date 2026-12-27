@@ -202,7 +202,8 @@ async fn a_tag_refused_by_the_final_push_is_counted_for_the_exit_notice() {
 
     service.run(cmd_rx, tx).await;
 
-    assert_eq!(store.lock().await.take_set_aside_count(), 1);
+    let notice = store.lock().await.take_set_aside_notice().unwrap();
+    assert!(notice.starts_with("1 change"), "{notice}");
 }
 
 #[tokio::test]
@@ -316,3 +317,26 @@ async fn a_push_that_may_still_get_through_holds_the_resync_back() {
         assert_eq!(store.get_needing_sync::<Task>().unwrap().len(), 2);
     }
 }
+
+/// The set-aside file can't be read: the pull still lands and the edit stays.
+#[tokio::test]
+async fn an_unreadable_set_aside_file_does_not_stop_the_pulls() {
+    let remote = Arc::new(MockRemote::default());
+    let (mut service, _tmp) =
+        pending_over_a_new_generation(&remote, Some(StatusCode::BAD_REQUEST)).await;
+    let path = service.store.lock().await.set_aside_path();
+    std::fs::create_dir(path).unwrap();
+    remote.full_snapshot.lock().unwrap().tasks = vec![task(FROM_SERVER, "From server")];
+    let (tx, _rx) = mpsc::channel(16);
+
+    service.sync_cycle(&tx).await;
+
+    assert_eq!(service.data_generation, Some(2), "resynced");
+    let tasks = service.store.lock().await.load_workspace().unwrap().tasks;
+    let mut titles: Vec<String> = tasks.into_iter().map(|t| t.title).collect();
+    titles.sort();
+    let edited = [format!("Edited {TASK_ID}"), format!("Edited {GONE_ID}")];
+    assert_eq!(titles, [&edited[0], &edited[1], "From server"]);
+}
+
+const FROM_SERVER: &str = "66666666-6666-4666-8666-666666666666";
