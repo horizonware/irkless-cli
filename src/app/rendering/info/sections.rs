@@ -16,6 +16,7 @@ use ratatui::{
 use super::gtd::{build_gtd_lines_stacked, gtd_boxes_for_task};
 use crate::app::{App, InfoItem, completion_to_circle, hex_to_color};
 use crate::core::attachments::expiry_mark;
+use crate::core::text_wrap::split_line;
 use crate::emoji::normalize_emoji_for_display;
 use crate::models::{Attachment, Task};
 
@@ -102,18 +103,7 @@ impl App {
         let mut remaining = title.as_str();
         let mut first_title_line = true;
         while !remaining.is_empty() {
-            let (chunk, rest) = if remaining.len() <= title_width {
-                (remaining, "")
-            } else {
-                let mut boundary = title_width;
-                while boundary > 0 && !remaining.is_char_boundary(boundary) {
-                    boundary -= 1;
-                }
-                match remaining[..boundary].rfind(' ') {
-                    Some(pos) => (&remaining[..pos], remaining[pos + 1..].trim_start()),
-                    None => (&remaining[..boundary], &remaining[boundary..]),
-                }
-            };
+            let (chunk, rest) = split_line(remaining, title_width);
             let mut spans: Vec<Span> = Vec::new();
             if parent_title.is_some() {
                 spans.push(Span::styled(

@@ -9,7 +9,6 @@
 use std::path::Path;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use unicode_width::UnicodeWidthChar;
 
 use super::{App, InfoItem, InputMode, preview_cache_key};
 use crate::api::DownloadLimit;
@@ -18,6 +17,7 @@ use crate::core::attachment_open::{
     OpenKind, SYSTEM_CAP_BYTES, TEXT_CAP_BYTES, TextDoc, classify, extension, prepare_text,
 };
 use crate::core::sanitize::sanitize_line;
+use crate::core::text_wrap::fit_prefix;
 use crate::models::Attachment;
 
 /// The text viewer overlay: sanitised lines, wrapped to the last drawn
@@ -96,23 +96,17 @@ impl ViewerState {
     }
 }
 
-/// Wrap each line to `width` display columns, breaking between characters;
-/// an empty line stays one empty row.
+/// Wrap each line to `width` display columns, breaking between graphemes; an
+/// empty line stays one empty row.
 fn wrap_lines(lines: &[String], width: usize) -> Vec<String> {
     let mut rows = Vec::with_capacity(lines.len());
     for line in lines {
-        let mut row = String::new();
-        let mut used = 0;
-        for c in line.chars() {
-            let w = c.width().unwrap_or(0);
-            if used + w > width && !row.is_empty() {
-                rows.push(std::mem::take(&mut row));
-                used = 0;
-            }
-            row.push(c);
-            used += w;
+        let (mut row, mut rest) = line.split_at(fit_prefix(line, width));
+        rows.push(row.to_string());
+        while !rest.is_empty() {
+            (row, rest) = rest.split_at(fit_prefix(rest, width));
+            rows.push(row.to_string());
         }
-        rows.push(row);
     }
     rows
 }
