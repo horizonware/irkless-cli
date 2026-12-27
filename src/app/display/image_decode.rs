@@ -111,7 +111,7 @@ fn preview_lines(data: &[u8]) -> Vec<String> {
                 "🖼️ Image preview available".to_string(),
                 format!("📐 Dimensions: {}×{}", img.width(), img.height()),
             ];
-            lines.extend(ascii_preview(&img));
+            lines.extend(ascii_preview(img));
             lines
         }
         Err(e @ ImageError::Limits(_)) => {
@@ -125,9 +125,11 @@ fn preview_lines(data: &[u8]) -> Vec<String> {
     }
 }
 
-fn ascii_preview(img: &DynamicImage) -> Vec<String> {
-    // `resize` takes over a second on a large photo; this takes milliseconds.
-    let small = img.thumbnail(20, 10).to_luma8();
+fn ascii_preview(img: DynamicImage) -> Vec<String> {
+    // To 8 bits first: `thumbnail` adds up the pixels of each cell in a `u32`,
+    // which 16-bit ones overflow. `resize` takes over a second on a large photo.
+    let grey = DynamicImage::ImageLuma8(img.into_luma8());
+    let small = grey.thumbnail(20, 10).into_luma8();
     let chars = [' ', '░', '▒', '▓', '█'];
     let mut lines = vec![String::new(), "📷 Preview:".to_string()];
     for row in small.rows() {
@@ -323,6 +325,16 @@ mod tests {
         let started = Instant::now();
         assert_eq!(preview_lines(&image(16_383, 16_384)), [TOO_LARGE]);
         assert!(started.elapsed() < Duration::from_millis(500), "decoded");
+    }
+
+    #[test]
+    fn a_large_white_16_bit_image_is_drawn_white() {
+        let white = image::ImageBuffer::from_pixel(5_000, 4_000, image::Luma([u16::MAX]));
+        let lines = ascii_preview(DynamicImage::ImageLuma16(white));
+        assert_eq!(lines.len(), 12);
+        for row in &lines[2..] {
+            assert!(row.chars().all(|c| c == '█'), "{lines:?}");
+        }
     }
 
     #[test]
