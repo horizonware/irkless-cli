@@ -7,7 +7,7 @@
 //! [`MAX_BYTES`] it takes nothing more, and the rows stay in the store
 //! instead: bounded, without discarding anything.
 
-use super::{Store, StoredEntity, WithSync};
+use super::{RefusedOutcome, Store, StoredEntity, WithSync, unchanged_since_push};
 use crate::fs_security::set_private_file_permissions;
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -106,6 +106,31 @@ impl Store {
             path.display()
         );
         Ok(true)
+    }
+
+    /// Take a row whose push the server refused out of the store, once it is
+    /// copied to the set-aside file. Only while it is still what was pushed:
+    /// a newer local write has not been refused yet, so it stays.
+    pub(crate) fn set_aside_refused<T: StoredEntity>(
+        &self,
+        pushed: &T,
+        reason: &str,
+    ) -> Result<RefusedOutcome> {
+        let mut entities: Vec<WithSync<T>> = self.load()?;
+        let Some(pos) = entities.iter().position(|e| e.entity.id() == pushed.id()) else {
+            return Ok(RefusedOutcome::Missing);
+        };
+        if !unchanged_since_push(&entities[pos], pushed)?
+            || !self.set_aside(
+                &entities[pos..=pos],
+                &format!("refused by the server: {reason}"),
+            )?
+        {
+            return Ok(RefusedOutcome::Kept);
+        }
+        entities.remove(pos);
+        self.save(&entities)?;
+        Ok(RefusedOutcome::SetAside)
     }
 
     /// Count `n` set-aside changes the user has yet to be told about.

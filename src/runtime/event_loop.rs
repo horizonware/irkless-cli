@@ -82,7 +82,13 @@ pub(crate) async fn run_event_loop(
                     }
                     sync::SyncEvent::StoreCurrent => app.note_store_current(),
                     sync::SyncEvent::TagRejected(message) => {
-                        app.undo.feedback = Some(format!("Server refused the tag: {message}"));
+                        app.undo.feedback = Some(match store.as_ref() {
+                            Some(store) => format!(
+                                "Server refused the tag: {message}; a copy of your version is in {}",
+                                store.lock().await.set_aside_path().display()
+                            ),
+                            None => format!("Server refused the tag: {message}"),
+                        });
                     }
                     sync::SyncEvent::SetAside(notice) => app.undo.feedback = Some(notice),
                     sync::SyncEvent::AccountStanding(standing) => {

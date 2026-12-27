@@ -19,7 +19,7 @@ use crate::api::is_rejected_request;
 use crate::core::entity::{EntityKind, HasId};
 use crate::core::sync_metadata::{SyncState, WithSync};
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
-use crate::store::{AdoptOutcome, StoredEntity};
+use crate::store::{AdoptOutcome, RefusedOutcome, StoredEntity};
 
 /// Kinds whose push response is adopted into the store: the three rank
 /// sequences (spec "CLI Adopts Server Ranks").
@@ -59,8 +59,8 @@ pub(super) struct PushTally {
     pub(super) failed: usize,
     /// Local rows that fail validation and can never be pushed.
     pub(super) invalid: usize,
-    /// Plan writes the server refused (400 / 422): dropped locally, never
-    /// retried; the caller re-pulls the server's plans (`cli-plans` D3).
+    /// Plan and tag writes the server refused (400 / 422): set aside, never
+    /// retried; the caller re-pulls the server's copies (`cli-plans` D3).
     pub(super) rejected: usize,
     /// Of `rejected`, the tag writes (`cli-tag-management`): the caller
     /// re-pulls the server's tags and shows the refusal.
@@ -274,33 +274,29 @@ impl SyncService {
                                 }
                             }
                         }
-                        // A refused plan write (e.g. a member deleted meanwhile)
-                        // can never succeed: drop it and let the re-pull
-                        // restore the server's copy (D3). Other kinds keep
-                        // retrying, as before.
-                        Err(e) if kind == EntityKind::Plans && is_rejected_request(&e) => {
-                            warn!("Server refused {name} {id}; dropping the local write: {e}");
-                            let store = self.store.lock().await;
-                            if let Err(e) = store.remove_entity::<T>(&id) {
-                                warn!("Failed to drop refused {name} {id}: {e}");
+                        // A refused plan or tag write (a member deleted
+                        // meanwhile, a duplicate name) would be refused
+                        // again: set it aside and let the re-pull restore
+                        // the server's copy (D3). Other kinds stay dirty.
+                        Err(e)
+                            if matches!(kind, EntityKind::Plans | EntityKind::Tags)
+                                && is_rejected_request(&e) =>
+                        {
+                            warn!("Server refused {name} {id}: {e}");
+                            match self.set_aside_refused(&entry.entity, &e).await {
+                                Ok(RefusedOutcome::SetAside) => {
+                                    rejected += 1;
+                                    if kind == EntityKind::Tags {
+                                        rejected_tags += 1;
+                                    }
+                                }
+                                Ok(RefusedOutcome::Missing) => {}
+                                Ok(RefusedOutcome::Kept) => failed += 1,
+                                Err(e) => {
+                                    warn!("Failed to set refused {name} {id} aside; kept: {e:#}");
+                                    failed += 1;
+                                }
                             }
-                            rejected += 1;
-                        }
-                        // Same for a refused tag write (duplicate name, cycle
-                        // the CLI could not see): drop it, show the server's
-                        // message, and let the tag re-pull make its tag win.
-                        Err(e) if kind == EntityKind::Tags && is_rejected_request(&e) => {
-                            warn!("Server refused {name} {id}; dropping the local write: {e}");
-                            let store = self.store.lock().await;
-                            if let Err(e) = store.remove_entity::<T>(&id) {
-                                warn!("Failed to drop refused {name} {id}: {e}");
-                            }
-                            drop(store);
-                            if let Ok(mut refusals) = self.tag_refusals.lock() {
-                                refusals.push(refusal_message(&e));
-                            }
-                            rejected += 1;
-                            rejected_tags += 1;
                         }
                         Err(e) => {
                             warn!("Failed to upsert {name} {id}: {e}");
@@ -320,6 +316,25 @@ impl SyncService {
             rejected,
             rejected_tags,
         }
+    }
+
+    /// Set a refused row aside and queue the words for the user: a tag's
+    /// refusal is shown with the server's message, anything else is counted.
+    async fn set_aside_refused<T: StoredEntity>(
+        &self,
+        pushed: &T,
+        err: &anyhow::Error,
+    ) -> Result<RefusedOutcome> {
+        let message = refusal_message(err);
+        let store = self.store.lock().await;
+        let outcome = store.set_aside_refused(pushed, &message)?;
+        if outcome == RefusedOutcome::SetAside {
+            match self.tag_refusals.lock() {
+                Ok(mut refusals) if T::KIND == EntityKind::Tags => refusals.push(message),
+                _ => store.note_set_aside(1),
+            }
+        }
+        Ok(outcome)
     }
 
     /// A write the 402 gate refused: record the standing it reports.

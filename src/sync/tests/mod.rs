@@ -11,6 +11,7 @@ use tempfile::TempDir;
 mod account;
 mod data_generation;
 mod recovery;
+mod refused;
 mod store_current;
 mod store_shape;
 
@@ -31,6 +32,10 @@ struct MockRemote {
     upsert_fails: StdMutex<bool>,
     /// Ids whose upsert the server refuses with a 400.
     upsert_rejects: StdMutex<Vec<String>>,
+    /// Status answered per upserted id, for anything but that 400.
+    upsert_statuses: StdMutex<std::collections::HashMap<String, reqwest::StatusCode>>,
+    /// When set, the full snapshot fails as if offline.
+    full_offline: StdMutex<bool>,
     /// Refused upsert attempts.
     rejected_attempts: StdMutex<usize>,
     deletes: StdMutex<Vec<(EntityKind, String)>>,
@@ -89,6 +94,9 @@ impl RemoteSyncApi for MockRemote {
 
     async fn fetch_full_snapshot(&self) -> Result<SyncData> {
         *self.full_fetches.lock().unwrap() += 1;
+        if *self.full_offline.lock().unwrap() {
+            anyhow::bail!("offline");
+        }
         Ok(self.full_snapshot.lock().unwrap().clone())
     }
 
@@ -128,8 +136,16 @@ impl RemoteSyncApi for MockRemote {
                 body: "Referenced taskIds not found".to_string(),
             }));
         }
+        let status = self.upsert_statuses.lock().unwrap().get(id).copied();
         if let Some(write) = self.during_upsert.lock().unwrap().as_ref() {
             write();
+        }
+        if let Some(status) = status {
+            return Err(anyhow::Error::new(crate::api::HttpStatusError {
+                operation: format!("upsert {}/{id}", kind.as_api_path()),
+                status,
+                body: r#"{"detail":"Refused for a test"}"#.to_string(),
+            }));
         }
         self.upserts
             .lock()

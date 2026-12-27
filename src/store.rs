@@ -49,6 +49,18 @@ pub(crate) enum AdoptOutcome {
     Missing,
 }
 
+/// What [`Store::set_aside_refused`] did with a write the server refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedOutcome {
+    /// Copied to the set-aside file and removed from the store.
+    SetAside,
+    /// Still in the store and still dirty: it changed since the push, or the
+    /// set-aside file is full.
+    Kept,
+    /// The row was already gone from the store.
+    Missing,
+}
+
 pub(crate) struct Store {
     data_dir: PathBuf,
     /// Trash retention window applied by the age-concealment sweep on every
@@ -407,10 +419,7 @@ impl Store {
         let Some(pos) = entities.iter().position(|e| e.entity.id() == id) else {
             return Ok(AdoptOutcome::Missing);
         };
-        // A delete leaves the content as it was, so the state is checked too.
-        if entities[pos].sync.sync_state == SyncState::Deleted
-            || serde_json::to_value(&entities[pos].entity)? != serde_json::to_value(pushed)?
-        {
+        if !unchanged_since_push(&entities[pos], pushed)? {
             return Ok(AdoptOutcome::EditedSince);
         }
         settle(&mut entities[pos]);
@@ -553,6 +562,13 @@ impl Store {
     fn to_entities<T: StoredEntity>(&self) -> Result<Vec<T>> {
         Ok(live(self.load()?))
     }
+}
+
+/// Whether a stored row is still what was `pushed`. A delete leaves the
+/// content as it was, so the state is checked too.
+fn unchanged_since_push<T: Serialize>(entry: &WithSync<T>, pushed: &T) -> Result<bool> {
+    Ok(entry.sync.sync_state != SyncState::Deleted
+        && serde_json::to_value(&entry.entity)? == serde_json::to_value(pushed)?)
 }
 
 /// Whether dropping `entry` would lose something the user wrote: it carries

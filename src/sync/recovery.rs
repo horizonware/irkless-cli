@@ -51,7 +51,7 @@ impl SyncService {
     }
 
     /// Replace the local plans with the server's (after a refused plan write
-    /// was dropped): the full snapshot's plans, merged as a snapshot.
+    /// was set aside): the full snapshot's plans, merged as a snapshot.
     pub(super) async fn repull_plans(&mut self, event_tx: &mpsc::Sender<SyncEvent>) -> Result<()> {
         let snapshot = self.remote.fetch_full_snapshot().await?;
         let Some(plans) = snapshot.plans else {
@@ -63,34 +63,70 @@ impl SyncService {
         Ok(())
     }
 
-    /// After a refused tag write was dropped: restore the server's tags
-    /// (full snapshot, local unpushed rows kept), refresh the task-embedded
-    /// copies from them, and tell the TUI what the server said.
-    pub(super) async fn recover_refused_tags(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
-        match self.remote.fetch_full_snapshot().await {
-            Ok(snapshot) => {
-                let store = self.store.lock().await;
-                let tags = snapshot.tags;
-                if let Err(e) = store
-                    .merge_snapshot(tags.clone())
-                    .and_then(|()| store.refresh_embedded_tags(&tags))
-                {
-                    warn!("Tag re-pull after a refused write failed: {e}");
-                }
-            }
-            Err(e) => warn!("Tag re-pull after a refused write failed: {e}"),
+    /// After a refused tag write was set aside: restore the server's tags
+    /// (full snapshot, local unpushed rows kept) and refresh the
+    /// task-embedded copies from them.
+    pub(super) async fn repull_tags(&mut self, event_tx: &mpsc::Sender<SyncEvent>) -> Result<()> {
+        let tags = self.remote.fetch_full_snapshot().await?.tags;
+        {
+            let store = self.store.lock().await;
+            store.merge_snapshot(tags.clone())?;
+            store.refresh_embedded_tags(&tags)?;
         }
-        let messages: Vec<String> = self
-            .tag_refusals
+        notify_reload(event_tx).await;
+        Ok(())
+    }
+
+    /// Restore the server's copy of every refused plan and tag write. If that
+    /// fails (the refusal may itself come from a bad connection), the rows
+    /// would stay missing here, because no delta resends them: mark the
+    /// cache stale instead, so the coming polls take a full snapshot.
+    pub(super) async fn recover_refused(
+        &mut self,
+        event_tx: &mpsc::Sender<SyncEvent>,
+        tally: super::push::PushTally,
+    ) {
+        let mut restored = true;
+        if tally.rejected > tally.rejected_tags
+            && let Err(e) = self.repull_plans(event_tx).await
+        {
+            warn!("Plans re-pull after a refused write failed: {e}");
+            restored = false;
+        }
+        if tally.rejected_tags > 0
+            && let Err(e) = self.repull_tags(event_tx).await
+        {
+            warn!("Tag re-pull after a refused write failed: {e}");
+            restored = false;
+        }
+        if !restored {
+            self.store_shape = 0;
+            // The rows are gone from the store: show that much now.
+            notify_reload(event_tx).await;
+        }
+    }
+
+    fn take_tag_refusals(&self) -> Vec<String> {
+        self.tag_refusals
             .lock()
             .map(|mut m| std::mem::take(&mut *m))
-            .unwrap_or_default();
-        notify_reload(event_tx).await;
-        for message in messages {
+            .unwrap_or_default()
+    }
+
+    /// Tell the TUI what the server said about each refused tag.
+    pub(super) async fn report_tag_refusals(&self, event_tx: &mpsc::Sender<SyncEvent>) {
+        for message in self.take_tag_refusals() {
             if let Err(e) = event_tx.send(SyncEvent::TagRejected(message)).await {
                 error!("[sync] Failed to send TagRejected: {e}");
             }
         }
+    }
+
+    /// The final push has no TUI to report to: count its refused tags with
+    /// the other set-aside changes, which are printed on exit.
+    pub(super) async fn count_tag_refusals(&self) {
+        let refused = self.take_tag_refusals().len();
+        self.store.lock().await.note_set_aside(refused);
     }
 
     /// Tell the TUI, once, about changes the store set aside. The count is

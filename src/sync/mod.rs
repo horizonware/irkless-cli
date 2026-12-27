@@ -50,7 +50,7 @@ pub(crate) enum SyncEvent {
     /// Sync push completed — counts of synced entities.
     PushComplete { synced: usize, failed: usize },
     /// The server refused a tag write (400 / 422): the local change was
-    /// dropped and the server's tags restored. Carries the server's message.
+    /// set aside and the server's tags restored. Carries the server's message.
     TagRejected(String),
     /// Changes that couldn't be kept were copied to the set-aside file:
     /// the notice to show.
@@ -348,6 +348,10 @@ impl SyncService {
                 plans,
                 server_time,
             } = snapshot;
+            // A tag refused by the push above: its embedded copies too.
+            if tally.rejected_tags > 0 {
+                store.refresh_embedded_tags(&tags)?;
+            }
             store.merge_workspace_from_server(WorkspaceData {
                 areas,
                 projects,
@@ -537,6 +541,7 @@ impl SyncService {
                             if let Err(e) = self.push_changes(&event_tx).await {
                                 warn!("Final push failed: {e}");
                             }
+                            self.count_tag_refusals().await;
                             break;
                         }
                         Some(SyncCommand::EntityChanged) => {
@@ -555,6 +560,7 @@ impl SyncService {
     /// lapsed account re-reads its standing first; a locked one stops there.
     async fn sync_cycle(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
         self.push_and_pull(event_tx).await;
+        self.report_tag_refusals(event_tx).await;
         self.report_set_aside(event_tx).await;
     }
 
@@ -567,16 +573,7 @@ impl SyncService {
         let pushed = self.push_changes(event_tx).await;
         self.adopt_account_refusal(event_tx).await;
         match pushed {
-            Ok(tally) if tally.rejected > 0 => {
-                if tally.rejected > tally.rejected_tags
-                    && let Err(e) = self.repull_plans(event_tx).await
-                {
-                    warn!("Plans re-pull after a refused write failed: {e}");
-                }
-                if tally.rejected_tags > 0 {
-                    self.recover_refused_tags(event_tx).await;
-                }
-            }
+            Ok(tally) if tally.rejected > 0 => self.recover_refused(event_tx, tally).await,
             Ok(_) => {}
             Err(e) => warn!("Push failed: {e}"),
         }
