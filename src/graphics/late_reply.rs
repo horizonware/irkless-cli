@@ -49,11 +49,12 @@ pub(crate) struct LateReply {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum State {
     Watching,
-    /// An `Esc`: held back, or let through after [`HOLD`].
+    /// An `Esc`: held back, or let through after [`HOLD`] or before a resize.
     Escape(Option<KeyEvent>),
-    /// Held back: `ESC _`, a graphics reply if `G` is next.
+    /// `ESC _`, a graphics reply if `G` is next. Held back, but for what a
+    /// resize let through.
     Graphics(Vec<KeyEvent>),
-    /// Held back: `ESC [`, a DA1 reply if `?` is next.
+    /// The same for `ESC [`, a DA1 reply if `?` is next.
     Attributes(Vec<KeyEvent>),
     /// In a graphics reply, with this many keys left at most.
     InGraphics {
@@ -103,7 +104,7 @@ impl LateReply {
     }
 
     /// For a terminal that has said nothing yet.
-    pub(super) fn unanswered() -> Self {
+    pub(crate) fn unanswered() -> Self {
         Self {
             answered: false,
             ..Self::new()
@@ -213,10 +214,24 @@ impl LateReply {
         }
     }
 
-    /// Something else than a key has arrived. Returns the keys held back, which
-    /// came before it.
+    /// The mouse, a paste or a focus change has arrived. Returns the keys held
+    /// back, which came before it. The terminal sends these in the same stream
+    /// as its reply, so never inside one: what was held was typed.
     pub(crate) fn interrupted(&mut self) -> Vec<KeyEvent> {
         self.let_go()
+    }
+
+    /// The window has another size. Returns the keys held back, which came
+    /// before it. A signal says so, not the terminal's stream, so it can land
+    /// inside a reply: the rest is still expected.
+    pub(crate) fn resized(&mut self) -> Vec<KeyEvent> {
+        // The redraw it causes is no silence.
+        self.silent_at = None;
+        match &mut self.state {
+            State::Escape(held) => held.take().into_iter().collect(),
+            State::Graphics(held) | State::Attributes(held) => std::mem::take(held),
+            State::Watching | State::InGraphics { .. } | State::InAttributes => Vec::new(),
+        }
     }
 
     /// Whether no reply is expected any more.

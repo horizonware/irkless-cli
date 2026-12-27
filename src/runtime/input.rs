@@ -58,8 +58,11 @@ impl Input {
                         .extend(late.filter(key).into_iter().map(Event::Key));
                 }
                 Some(event) => {
-                    self.ready
-                        .extend(late.interrupted().into_iter().map(Event::Key));
+                    let held = match event {
+                        Event::Resize(..) => late.resized(),
+                        _ => late.interrupted(),
+                    };
+                    self.ready.extend(held.into_iter().map(Event::Key));
                     self.ready.push_back(event);
                 }
                 None => {
@@ -143,6 +146,85 @@ mod tests {
                 assert_eq!(input.next(WAIT).unwrap(), held);
                 assert_eq!(input.next(WAIT).unwrap(), other);
                 assert_eq!(input.next(WAIT).unwrap(), other);
+            }
+        }
+    }
+
+    /// A resize comes from a signal, not from the bytes of the terminal, so it
+    /// can land anywhere in a reply that was cut; so can several, while a
+    /// window is dragged. What the cut let out came before the resize.
+    #[test]
+    fn resizes_inside_a_cut_reply_do_not_let_it_run_as_keys() {
+        let escape = || Some(Event::Key(KeyCode::Esc.into()));
+        let graphics = [plain("_Gi=31;OK"), vec![alt('\\')]].concat();
+        for rest in [graphics, plain("[?62;22c")] {
+            let reply = [vec![escape()], rest].concat();
+            for late in [LateReply::new(), LateReply::unanswered()] {
+                for cut in 1..reply.len() {
+                    for second in cut..reply.len() {
+                        let mut events = reply.clone();
+                        events.insert(second, Some(Event::Resize(9, 9)));
+                        events.insert(cut, Some(Event::Resize(8, 8)));
+                        events.extend(plain("j"));
+                        let mut input = input(events);
+                        input.late_reply = Some(late.clone());
+
+                        let mut keys = Vec::new();
+                        let mut resizes = 0;
+                        while let Some(event) = input.next(WAIT).unwrap() {
+                            match event {
+                                Event::Key(_) => keys.push(Some(event)),
+                                _ => resizes += 1,
+                            }
+                        }
+                        // At most the start, which is no command: the first
+                        // resize let it out, or the second one after it.
+                        let start = keys.len() - 1;
+                        assert_eq!(keys[..start], reply[..start], "{cut}, {second}");
+                        assert!(start <= 2, "{cut}, {second}: {keys:?}");
+                        assert_eq!(keys[start], plain("j")[0]);
+                        assert_eq!(resizes, 2);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whatever is typed that is no reply arrives whole and in order, whatever
+    /// else happens in between.
+    #[test]
+    fn everything_that_is_no_reply_arrives_in_order() {
+        let mouse = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        });
+        let kinds = [
+            Some(Event::Key(KeyCode::Esc.into())),
+            plain("_").remove(0),
+            plain("[").remove(0),
+            plain("j").remove(0),
+            alt('_'),
+            alt('\\'),
+            None,
+            Some(mouse),
+            Some(Event::Resize(9, 9)),
+        ];
+        let enter = Event::Key(KeyCode::Enter.into());
+        for late in [LateReply::new(), LateReply::unanswered()] {
+            for n in 0..kinds.len().pow(5) {
+                let nth = |place| kinds[n / kinds.len().pow(place) % kinds.len()].clone();
+                let mut events: Vec<_> = (0..5).map(nth).collect();
+                events.push(Some(enter.clone()));
+                let expected: Vec<Event> = events.iter().flatten().cloned().collect();
+                let mut input = input(events);
+                input.late_reply = Some(late.clone());
+                let mut arrived = Vec::new();
+                while arrived.last() != Some(&enter) {
+                    arrived.extend(input.next(WAIT).unwrap());
+                }
+                assert_eq!(arrived, expected);
             }
         }
     }
