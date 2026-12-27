@@ -431,7 +431,11 @@ impl SyncService {
                 tally.unsynced()
             );
         }
-        let snapshot = self.remote.fetch_full_snapshot().await?;
+        let Some(snapshot) = self.unless_asked(self.remote.fetch_full_snapshot()).await else {
+            info!("[sync] Resync given up: quitting waits for it");
+            return Ok(false);
+        };
+        let snapshot = snapshot?;
         {
             let store = self.store.lock().await;
             let SyncData {

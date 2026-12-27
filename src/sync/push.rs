@@ -187,6 +187,22 @@ impl SyncService {
         }
     }
 
+    /// `work`, given up (`None`) when quitting waits for the resync it is part
+    /// of: new tasks do, for their place in the order.
+    pub(super) async fn unless_asked<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let gate = self.store.lock().await.push_gate().clone();
+        let mut work = std::pin::pin!(work);
+        loop {
+            let step = std::time::Duration::from_millis(200);
+            if let Ok(done) = tokio::time::timeout(step, &mut work).await {
+                return Some(done);
+            }
+            if gate.is_asked() && !self.remote.is_refreshing() {
+                return None;
+            }
+        }
+    }
+
     async fn run_pass(&self, pass: &PushPass, event_tx: &mpsc::Sender<SyncEvent>) -> PushTally {
         // A lapsed account's writes answer 402: send nothing, keep every row
         // (counted as failed so a resync never snapshots over them).

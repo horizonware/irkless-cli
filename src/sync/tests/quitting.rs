@@ -330,3 +330,29 @@ async fn quitting_drops_a_pull_and_sends_what_is_left() {
     assert_eq!(store.lock().await.count_needing_sync(), 0);
     assert_eq!(*remote.0.status_probes.lock().unwrap(), 1);
 }
+
+/// A new task waits for a resync before it gets its place in the order; when
+/// quitting waits for that task, a slow download is given up.
+#[tokio::test]
+async fn a_resync_download_is_given_up_when_quitting_waits_for_it() {
+    let remote = Arc::new(PullsHang(MockRemote::default()));
+    let (mut service, _tmp) = harness(remote);
+    let gate = service.store.lock().await.push_gate().clone();
+    let (tx, _rx) = mpsc::channel(8);
+    let asking = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            gate.ask();
+        }
+    };
+
+    let frozen = service.rank_gate.clone();
+    let resync = service.resync_snapshot(&tx, Some('1'), None, None);
+    tokio::select! {
+        done = resync => assert!(!done.unwrap()),
+        () = asking => unreachable!("asks for ever"),
+        () = tokio::time::sleep(Duration::from_secs(20)) => panic!("still downloading"),
+    }
+
+    assert!(!frozen.is_frozen(), "the task can be made now");
+}
