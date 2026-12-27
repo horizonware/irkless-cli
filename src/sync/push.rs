@@ -411,9 +411,10 @@ impl SyncService {
         let store = self.store.lock().await;
         let outcome = store.set_aside_refused(pushed, &message)?;
         if outcome == RefusedOutcome::SetAside {
-            match self.tag_refusals.lock() {
-                Ok(mut refusals) if T::KIND == EntityKind::Tags => refusals.push(message),
-                _ => store.note_set_aside(1),
+            if T::KIND == EntityKind::Tags {
+                store.note_refused_tag(message);
+            } else {
+                store.note_set_aside(1);
             }
         }
         Ok(outcome)

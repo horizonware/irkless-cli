@@ -46,7 +46,13 @@ pub(crate) async fn run_tui(
         Some(refused) => refused,
         None => initial_account_standing(&client).await,
     };
-    run_tui_online(profile, store, client, simulate_first_run, account).await
+    let ran = run_tui_online(profile, &store, client, simulate_first_run, account).await;
+    // Whatever the TUI didn't get to show: set aside by the final push, or
+    // while it was already closing, or it never came up.
+    if let Some(notice) = store.lock().await.take_set_aside_notice() {
+        eprintln!("{notice}");
+    }
+    ran
 }
 
 /// The standing the billing summary reports at launch. Best-effort: an error
@@ -219,7 +225,7 @@ fn merge_full_snapshot(s: &Store, sync_data: SyncData) -> Result<()> {
 /// run the event loop and shut the service down again.
 async fn run_tui_online(
     profile: &ResolvedProfile,
-    store: Arc<Mutex<Store>>,
+    store: &Arc<Mutex<Store>>,
     client: Client,
     simulate_first_run: bool,
     account: AccountStanding,
@@ -320,11 +326,6 @@ async fn run_tui_online(
         let _ = sync_cmd_tx.send(sync::SyncCommand::Shutdown).await;
         let _ = sync_handle.await;
     }
-    // Set aside by the final push, after the last status line was drawn.
-    if let Some(notice) = store.lock().await.take_set_aside_notice() {
-        eprintln!("{notice}");
-    }
-
     finished
 }
 

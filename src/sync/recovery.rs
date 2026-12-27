@@ -2,7 +2,7 @@
 //! plan set, and restore tags whose writes it refused.
 
 use anyhow::Result;
-use log::{debug, error, info, warn};
+use log::{debug, info, warn};
 use tokio::sync::mpsc;
 
 use super::{SyncEvent, SyncService, notify_reload};
@@ -111,38 +111,15 @@ impl SyncService {
         }
     }
 
-    fn take_tag_refusals(&self) -> Vec<String> {
-        self.tag_refusals
-            .lock()
-            .map(|mut m| std::mem::take(&mut *m))
-            .unwrap_or_default()
-    }
-
-    /// Tell the TUI what the server said about each refused tag.
-    pub(super) async fn report_tag_refusals(&self, event_tx: &mpsc::Sender<SyncEvent>) {
-        for message in self.take_tag_refusals() {
-            if let Err(e) = event_tx.send(SyncEvent::TagRejected(message)).await {
-                error!("[sync] Failed to send TagRejected: {e}");
-            }
-        }
-    }
-
-    /// The final push has no TUI to report to: count its refused tags with
-    /// the other set-aside changes, which are printed on exit.
-    pub(super) async fn count_tag_refusals(&self) {
-        let refused = self.take_tag_refusals().len();
-        self.store.lock().await.note_set_aside(refused);
-    }
-
-    /// Tell the TUI, once, about changes the store set aside. The count is
-    /// only taken when the notice can be delivered; else the next cycle
-    /// tries again.
-    pub(super) async fn report_set_aside(&self, event_tx: &mpsc::Sender<SyncEvent>) {
-        let Ok(slot) = event_tx.try_reserve() else {
-            return;
-        };
-        if let Some(notice) = self.store.lock().await.take_set_aside_notice() {
-            slot.send(SyncEvent::SetAside(notice));
+    /// Tell the TUI there are words about set-aside changes. They stay in the
+    /// store until it takes them, so a signal it never gets (it is quitting,
+    /// the channel is full) loses nothing: the next cycle signals again, and
+    /// what is left is printed on exit.
+    pub(super) async fn signal_set_aside(&self, event_tx: &mpsc::Sender<SyncEvent>) {
+        if self.store.lock().await.has_set_aside_notice()
+            && let Err(e) = event_tx.try_send(SyncEvent::SetAside)
+        {
+            debug!("[sync] SetAside not delivered: {e}");
         }
     }
 }

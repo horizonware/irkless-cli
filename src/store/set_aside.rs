@@ -33,14 +33,28 @@ struct Record<'a> {
     row: serde_json::Value,
 }
 
-/// The status-line / stderr words for `count` changes set aside in `path`.
-fn set_aside_notice(count: usize, path: &Path) -> String {
-    let what = if count == 1 {
-        "1 change".to_string()
-    } else {
-        format!("{count} changes")
+/// The status-line / stderr words for changes set aside in `path`: a refused
+/// tag with what the server said, the rest counted.
+fn set_aside_notice(refused_tags: &[String], count: usize, path: &Path) -> Option<String> {
+    let mut parts: Vec<String> = refused_tags
+        .iter()
+        .map(|message| format!("Server refused the tag: {message}"))
+        .collect();
+    match count {
+        0 => {}
+        1 => parts.push("1 change couldn't be synced".to_string()),
+        n => parts.push(format!("{n} changes couldn't be synced")),
+    }
+    let copies = match refused_tags.len() + count {
+        0 => return None,
+        1 => "a copy is",
+        _ => "copies are",
     };
-    format!("{what} couldn't be synced; a copy is in {}", path.display())
+    Some(format!(
+        "{}; {copies} in {}",
+        parts.join(" · "),
+        path.display()
+    ))
 }
 
 /// The words for changes that can neither be synced nor copied.
@@ -57,6 +71,8 @@ fn blocked_notice(why: &str, path: &Path) -> String {
 pub(super) struct Notices {
     /// Changes set aside.
     set_aside: usize,
+    /// What the server said about each tag set aside because it refused it.
+    refused_tags: Vec<String>,
     /// Why changes couldn't be set aside.
     blocked: Option<String>,
     /// The last such reason passed on: said again only once it changes, or
@@ -175,24 +191,33 @@ impl Store {
         self.notices().set_aside += n;
     }
 
+    /// A tag was set aside: what the server said about it, for the user.
+    pub(crate) fn note_refused_tag(&self, message: String) {
+        self.notices().refused_tags.push(message);
+    }
+
+    /// Whether [`Store::take_set_aside_notice`] has anything to say.
+    pub(crate) fn has_set_aside_notice(&self) -> bool {
+        let notices = self.notices();
+        notices.set_aside > 0 || !notices.refused_tags.is_empty() || notices.blocked.is_some()
+    }
+
     /// The words for everything about set-aside changes the user hasn't been
-    /// told yet; the caller tells them.
+    /// told yet. Only for a caller about to show them: until then they stay
+    /// here, for whoever comes next (the TUI, else the exit).
     pub(crate) fn take_set_aside_notice(&self) -> Option<String> {
-        let (count, blocked) = {
+        let (refused_tags, count, blocked) = {
             let mut notices = self.notices();
             (
+                std::mem::take(&mut notices.refused_tags),
                 std::mem::take(&mut notices.set_aside),
                 notices.blocked.take(),
             )
         };
         let path = self.set_aside_path();
-        let mut parts = Vec::new();
-        if count > 0 {
-            parts.push(set_aside_notice(count, &path));
-        }
-        if let Some(why) = blocked {
-            parts.push(blocked_notice(&why, &path));
-        }
+        let copied = set_aside_notice(&refused_tags, count, &path);
+        let kept = blocked.map(|why| blocked_notice(&why, &path));
+        let parts: Vec<String> = copied.into_iter().chain(kept).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }

@@ -19,16 +19,13 @@ pub(super) async fn apply_sync_event(
             let _ = reconcile_server_data_update(app, store).await;
         }
         SyncEvent::StoreCurrent => app.note_store_current(),
-        SyncEvent::TagRejected(message) => {
-            app.undo.feedback = Some(match store {
-                Some(store) => format!(
-                    "Server refused the tag: {message}; a copy of your version is in {}",
-                    store.lock().await.set_aside_path().display()
-                ),
-                None => format!("Server refused the tag: {message}"),
-            });
+        SyncEvent::SetAside => {
+            if let Some(store) = store
+                && let Some(notice) = store.lock().await.take_set_aside_notice()
+            {
+                app.undo.feedback = Some(notice);
+            }
         }
-        SyncEvent::SetAside(notice) => app.undo.feedback = Some(notice),
         SyncEvent::AccountStanding(standing) => {
             let was_grace = app.sync.account.in_grace();
             app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {
@@ -114,13 +111,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_tag_says_where_the_users_version_is() {
+    async fn a_refused_tag_and_other_set_aside_changes_are_told_together() {
         let tmp = TempDir::new().unwrap();
         let store = Arc::new(Mutex::new(Store::new_at(tmp.path().to_path_buf()).unwrap()));
         let mut app = app();
-        let refused = SyncEvent::TagRejected("Name taken".to_string());
-        apply_sync_event(&mut app, Some(&store), refused).await;
-        let words = app.undo.feedback.unwrap();
-        assert!(words.contains("Name taken") && words.contains("set_aside.jsonl"));
+        {
+            let store = store.lock().await;
+            store.note_refused_tag("Name taken".to_string());
+            store.note_set_aside(1);
+        }
+
+        apply_sync_event(&mut app, Some(&store), SyncEvent::SetAside).await;
+
+        let words = app.undo.feedback.clone().unwrap();
+        for part in ["the tag: Name taken", "1 change", "set_aside.jsonl"] {
+            assert!(words.contains(part), "{words}");
+        }
+        // A second signal has nothing to add.
+        apply_sync_event(&mut app, Some(&store), SyncEvent::SetAside).await;
+        assert_eq!(app.undo.feedback, Some(words));
     }
 }

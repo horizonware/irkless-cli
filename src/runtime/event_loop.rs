@@ -57,20 +57,9 @@ pub(crate) async fn run_event_loop(
             last_full_redraw = std::time::Instant::now();
         }
 
-        // --- Draw ---
-        if app.loop_flags.needs_clear {
-            terminal.clear()?;
-            app.loop_flags.needs_clear = false;
-        }
-        terminal.draw(|f| {
-            if no_color {
-                crate::theme::no_color::draw_without_colour(app, f);
-            } else {
-                app.ui(f);
-            }
-        })?;
-
         // --- Check for sync events (non-blocking) ---
+        // Before the draw: what an event says is on screen before a key can
+        // quit the app.
         if let Some(ref mut rx) = sync_event_rx {
             while let Ok(event) = rx.try_recv() {
                 apply_sync_event(app, store.as_ref(), event).await;
@@ -83,6 +72,19 @@ pub(crate) async fn run_event_loop(
 
         // After the reload, so the sweep judges the freshly merged rows.
         app.maybe_queue_auto_logbook(std::time::Instant::now(), chrono::Utc::now());
+
+        // --- Draw ---
+        if app.loop_flags.needs_clear {
+            terminal.clear()?;
+            app.loop_flags.needs_clear = false;
+        }
+        terminal.draw(|f| {
+            if no_color {
+                crate::theme::no_color::draw_without_colour(app, f);
+            } else {
+                app.ui(f);
+            }
+        })?;
 
         // --- Poll crossterm events (100ms timeout) ---
         if event::poll(std::time::Duration::from_millis(100))? {

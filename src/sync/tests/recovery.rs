@@ -262,13 +262,12 @@ async fn a_refused_tag_write_is_dropped_shown_and_the_server_tag_wins() {
         );
         assert!(store.get_needing_sync::<Tag>().unwrap().is_empty());
     }
-    let mut message = None;
-    while let Ok(event) = rx.try_recv() {
-        if let SyncEvent::TagRejected(m) = event {
-            message = Some(m);
-        }
-    }
-    assert_eq!(message.as_deref(), Some("Referenced taskIds not found"));
+    assert!(matches!(
+        std::iter::from_fn(|| rx.try_recv().ok()).last(),
+        Some(SyncEvent::SetAside)
+    ));
+    let notice = service.store.lock().await.take_set_aside_notice().unwrap();
+    assert!(notice.contains("Referenced taskIds not found"), "{notice}");
     service.sync_cycle(&tx).await;
     assert_eq!(
         *remote.rejected_attempts.lock().unwrap(),

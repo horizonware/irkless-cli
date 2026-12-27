@@ -40,12 +40,12 @@ async fn set_aside(service: &SyncService) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The set-aside and tag-refusal notices sent so far.
-fn notices(rx: &mut mpsc::Receiver<SyncEvent>) -> Vec<String> {
+/// What the TUI shows about set-aside changes for the events so far.
+async fn notices(service: &SyncService, rx: &mut mpsc::Receiver<SyncEvent>) -> Vec<String> {
     let mut out = Vec::new();
     while let Ok(event) = rx.try_recv() {
-        if let SyncEvent::SetAside(text) | SyncEvent::TagRejected(text) = event {
-            out.push(text);
+        if matches!(event, SyncEvent::SetAside) {
+            out.extend(service.store.lock().await.take_set_aside_notice());
         }
     }
     out
@@ -87,7 +87,9 @@ async fn a_refused_tag_edit_is_set_aside_and_the_server_copy_restored() {
         let tags = service.store.lock().await.load_workspace().unwrap().tags;
         assert_eq!(tags.len(), 1);
         assert_eq!(tags[0].name, "Errands");
-        assert_eq!(notices(&mut rx), ["Refused for a test"], "told once");
+        let notices = notices(&service, &mut rx).await;
+        assert_eq!(notices.len(), 1, "told once");
+        assert!(notices[0].contains("tag: Refused for a test"));
     }
 }
 
@@ -111,7 +113,7 @@ async fn a_refused_plan_edit_is_set_aside_and_reported_once() {
     service.sync_cycle(&tx).await;
 
     assert_eq!(set_aside(&service).await[0]["row"]["name"], "Holiday");
-    let notices = notices(&mut rx);
+    let notices = notices(&service, &mut rx).await;
     assert_eq!(notices.len(), 1);
     assert!(notices[0].contains("set_aside.jsonl"), "{notices:?}");
 }
@@ -191,7 +193,7 @@ async fn a_refused_row_that_cannot_be_set_aside_stays_dirty() {
 }
 
 #[tokio::test]
-async fn a_tag_refused_by_the_final_push_is_counted_for_the_exit_notice() {
+async fn a_tag_refused_by_the_final_push_is_told_on_exit() {
     let remote = Arc::new(MockRemote::default());
     let (service, _tmp) = renamed_tag(&remote, StatusCode::BAD_REQUEST).await;
     let store = service.store.clone();
@@ -203,7 +205,7 @@ async fn a_tag_refused_by_the_final_push_is_counted_for_the_exit_notice() {
     service.run(cmd_rx, tx).await;
 
     let notice = store.lock().await.take_set_aside_notice().unwrap();
-    assert!(notice.starts_with("1 change"), "{notice}");
+    assert!(notice.contains("Refused for a test"), "{notice}");
 }
 
 #[tokio::test]
@@ -268,7 +270,7 @@ async fn refused_rows_do_not_hold_a_resync_back_and_are_not_lost() {
         let records = set_aside(&service).await;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["row"]["title"], format!("Edited {GONE_ID}"));
-        assert_eq!(notices(&mut rx).len(), 1);
+        assert_eq!(notices(&service, &mut rx).await.len(), 1);
     }
 }
 
@@ -340,3 +342,37 @@ async fn an_unreadable_set_aside_file_does_not_stop_the_pulls() {
 }
 
 const FROM_SERVER: &str = "66666666-6666-4666-8666-666666666666";
+
+/// Quitting in the middle of a cycle: nobody reads its events any more, so
+/// the words are kept for the exit.
+#[tokio::test]
+async fn a_tag_refused_while_the_app_quits_is_told_on_exit() {
+    for read_no_more in [true, false] {
+        let remote = Arc::new(MockRemote::default());
+        let (mut service, _tmp) = renamed_tag(&remote, StatusCode::BAD_REQUEST).await;
+        let (tx, rx) = mpsc::channel(8);
+        let _unread = (!read_no_more).then_some(rx);
+
+        service.sync_cycle(&tx).await;
+        service.push_changes(&tx).await.unwrap();
+
+        let store = service.store.lock().await;
+        let notice = store.take_set_aside_notice().expect("still to be told");
+        assert!(notice.contains("Refused for a test"), "{notice}");
+    }
+}
+
+/// A full channel only delays the signal.
+#[tokio::test]
+async fn a_signal_the_channel_had_no_room_for_is_sent_again() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote);
+    service.store.lock().await.note_set_aside(1);
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(SyncEvent::StoreCurrent).unwrap();
+
+    service.signal_set_aside(&tx).await;
+    assert!(notices(&service, &mut rx).await.is_empty());
+    service.signal_set_aside(&tx).await;
+    assert_eq!(notices(&service, &mut rx).await.len(), 1);
+}

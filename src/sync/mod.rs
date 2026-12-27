@@ -51,12 +51,9 @@ pub(crate) enum SyncEvent {
     /// A push pass ended: how many rows landed, and how many are still
     /// unsynced (offline, refused, invalid, held by the account).
     PushComplete { synced: usize, failed: usize },
-    /// The server refused a tag write (400 / 422): the local change was
-    /// set aside and the server's tags restored. Carries the server's message.
-    TagRejected(String),
-    /// Changes that couldn't be kept were copied to the set-aside file:
-    /// the notice to show.
-    SetAside(String),
+    /// Changes were set aside, or couldn't be: the store has the words
+    /// ([`Store::take_set_aside_notice`]).
+    SetAside,
     /// The account's standing changed (a 402, or the billing summary).
     AccountStanding(AccountStanding),
     /// This poll confirmed the local store is current with the server (a
@@ -167,8 +164,6 @@ pub(crate) struct SyncService {
     /// The plans capability gate (`cli-plans` D1): the last pull carried a
     /// `plans` key. Off → plans are neither merged nor pushed.
     plans_enabled: bool,
-    /// Server messages for refused tag writes, awaiting the TUI.
-    tag_refusals: std::sync::Mutex<Vec<String>>,
     /// What the account may do; anything but full stops the push.
     account: AccountStanding,
     /// A 402 the last push pass hit (`push_changes` takes `&self`), awaiting
@@ -198,7 +193,6 @@ impl SyncService {
             store_shape: STORE_SHAPE,
             rank_gate: RankGate::new(),
             plans_enabled: false,
-            tag_refusals: std::sync::Mutex::new(Vec::new()),
             account: AccountStanding::Full,
             account_refusal: std::sync::Mutex::new(None),
             etag_matched: false,
@@ -562,7 +556,6 @@ impl SyncService {
                             if let Err(e) = self.push_changes(&event_tx).await {
                                 warn!("Final push failed: {e}");
                             }
-                            self.count_tag_refusals().await;
                             break;
                         }
                         Some(SyncCommand::EntityChanged) => {
@@ -581,8 +574,7 @@ impl SyncService {
     /// lapsed account re-reads its standing first; a locked one stops there.
     async fn sync_cycle(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
         self.push_and_pull(event_tx).await;
-        self.report_tag_refusals(event_tx).await;
-        self.report_set_aside(event_tx).await;
+        self.signal_set_aside(event_tx).await;
     }
 
     async fn push_and_pull(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
