@@ -205,3 +205,86 @@ async fn an_old_subtask_goes_and_its_recent_parent_is_untouched() {
     assert_eq!(p.completed_at, parent.completed_at);
     assert_eq!(p.updated_at, parent.updated_at, "parent not in the write");
 }
+
+/// Review fix: the sweep is judged on the store, not App's snapshot. Here a
+/// pull reopened `t` on another device but App still holds the stale,
+/// long-completed copy: `t` must be neither logged nor rewritten.
+#[tokio::test]
+async fn a_stale_app_copy_never_overwrites_the_stores_row() {
+    let (h, app, _tmp, _rx) = harness(vec![open("t"), done_ago("old", None, 10)], vec![]);
+    let mut ctx = app.mutation_context();
+    for task in &mut ctx.workspace.tasks {
+        if task.id == "t" {
+            *task = done_ago("t", None, 30);
+        }
+    }
+    let before = stored_task(&h, "t");
+
+    let outcome = h.handle_auto_logbook(&ctx, 7, now()).await;
+
+    let t = stored_task(&h, "t");
+    assert!(!t.is_logged && !t.is_completed, "the store's open row wins");
+    assert_eq!(t.updated_at, before.updated_at, "not rewritten");
+    assert!(stored_task(&h, "old").is_logged, "the rest still sweeps");
+    let landed = outcome.landed.expect("old landed");
+    assert!(
+        landed
+            .workspace
+            .tasks
+            .iter()
+            .any(|t| t.id == "t" && !t.is_completed),
+        "App is handed the store's row"
+    );
+}
+
+/// Review fix: a sweep reaching dispatch while a reload, drag or reorder
+/// drop is live is dropped and re-armed, never run on a stale cache.
+#[tokio::test]
+async fn dispatch_drops_and_rearms_the_sweep_while_a_reload_is_pending() {
+    let (h, mut app, _tmp, mut rx) = harness(vec![done_ago("old", None, 10)], vec![]);
+    app.sync.auto_logbook.enabled = true;
+    app.sync.auto_logbook.last_run = Some(std::time::Instant::now());
+    app.reorder.server_reload_pending = true;
+    app.enqueue_mutation(PendingMutation::AutoLogbook(7));
+
+    assert!(process_next_mutation(&mut app, &h).await);
+
+    assert!(!stored_task(&h, "old").is_logged);
+    assert!(rx.try_recv().is_err(), "nothing written, no push");
+    assert!(app.sync.auto_logbook.contact_pending, "re-armed");
+    assert!(app.sync.auto_logbook.last_run.is_none(), "due again");
+    assert!(!app.has_pending_mutations());
+
+    app.reorder.server_reload_pending = false;
+    assert!(app.maybe_queue_auto_logbook(std::time::Instant::now(), now()));
+}
+
+/// Review fix: an undo entry holding a pre-sweep snapshot would write
+/// `isLogged = false` back; the sweep forgets entries touching what it logged.
+#[tokio::test]
+async fn the_sweep_forgets_undo_entries_for_the_rows_it_logged() {
+    let (h, mut app, _tmp, _rx) = harness(vec![done_ago("old", None, 10), open("kept")], vec![]);
+    app.enqueue_mutation(PendingMutation::ToggleFlag("old".to_string()));
+    assert!(process_next_mutation(&mut app, &h).await);
+    app.enqueue_mutation(PendingMutation::ToggleFlag("kept".to_string()));
+    assert!(process_next_mutation(&mut app, &h).await);
+    let vk = app.current_view_key();
+    assert!(app.undo.history.peek_undo(&vk).is_some());
+
+    app.enqueue_mutation(PendingMutation::AutoLogbook(7));
+    assert!(process_next_mutation(&mut app, &h).await);
+
+    let top = app
+        .undo
+        .history
+        .peek_undo(&vk)
+        .expect("the other entry stays");
+    let ids = crate::undo::referenced_ids(top);
+    assert!(ids.iter().all(|(_, id)| id != "old"), "{ids:?}");
+    assert!(ids.iter().any(|(_, id)| id == "kept"));
+    app.undo.history.commit_undo(&vk);
+    assert!(
+        app.undo.history.peek_undo(&vk).is_none(),
+        "the flag on old is gone"
+    );
+}

@@ -49,6 +49,21 @@ impl App {
         }
     }
 
+    /// A store reload, drag or reorder drop is live: the cache may be stale
+    /// or about to change, so the sweep must neither queue nor run.
+    pub(crate) fn auto_logbook_blocked(&self) -> bool {
+        self.reorder.server_reload_pending
+            || self.reorder.drag.is_some()
+            || self.has_pending_reorder_drop()
+    }
+
+    /// A queued sweep reached dispatch while blocked: drop it and run it
+    /// again at the first moment it is safe (no hourly wait).
+    pub(crate) const fn rearm_auto_logbook(&mut self) {
+        self.sync.auto_logbook.contact_pending = true;
+        self.sync.auto_logbook.last_run = None;
+    }
+
     /// Queue the auto sweep when every condition holds; returns whether it
     /// was queued. The conditions:
     /// - the preference is on and a poll confirmed the store is current;
@@ -65,7 +80,7 @@ impl App {
         if !auto.enabled || !auto.contact_pending {
             return false;
         }
-        if self.reorder.server_reload_pending || self.reorder.drag.is_some() {
+        if self.auto_logbook_blocked() {
             return false;
         }
         self.sync.auto_logbook.contact_pending = false;

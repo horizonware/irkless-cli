@@ -239,6 +239,13 @@ pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationH
                 .handle_cleanup_logbook(&app.mutation_context())
                 .await,
         ),
+        PendingMutation::AutoLogbook(_) if app.auto_logbook_blocked() => {
+            // Never sweep a cache a reload or reorder is about to replace;
+            // nothing ran, so no push follows either.
+            app.rearm_auto_logbook();
+            app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
+            return true;
+        }
         PendingMutation::AutoLogbook(days) => {
             app.apply_outcome(
                 handler
