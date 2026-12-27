@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 mod account;
 mod data_generation;
+mod push_gate;
 mod recovery;
 mod refused;
 mod store_current;
@@ -34,6 +35,10 @@ struct MockRemote {
     upsert_rejects: StdMutex<Vec<String>>,
     /// Status answered per upserted id, for anything but that 400.
     upsert_statuses: StdMutex<std::collections::HashMap<String, reqwest::StatusCode>>,
+    /// When set, an upsert never answers.
+    upsert_hangs: StdMutex<bool>,
+    /// Upserts that never answered.
+    upsert_hung: StdMutex<usize>,
     /// When set, the full snapshot fails as if offline.
     full_offline: StdMutex<bool>,
     /// Refused upsert attempts.
@@ -118,6 +123,10 @@ impl RemoteSyncApi for MockRemote {
         id: &str,
         data: UpsertPayload,
     ) -> Result<Option<serde_json::Value>> {
+        if *self.upsert_hangs.lock().unwrap() {
+            *self.upsert_hung.lock().unwrap() += 1;
+            std::future::pending::<()>().await;
+        }
         if *self.upsert_fails.lock().unwrap() {
             anyhow::bail!("offline");
         }

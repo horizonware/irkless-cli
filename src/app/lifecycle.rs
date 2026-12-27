@@ -116,8 +116,7 @@ impl App {
             profile,
             sync: SyncUi {
                 status: sync_status,
-                in_flight: false,
-                enabled: false,
+                unsynced: 0,
                 trash_retention_days,
                 rank_gate: crate::core::rank::epoch::RankGate::new(),
                 account: crate::core::account::AccountStanding::Full,

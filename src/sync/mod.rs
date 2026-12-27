@@ -20,6 +20,7 @@
 use anyhow::Result;
 use log::{debug, error, info, warn};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 
@@ -47,7 +48,8 @@ const SYNC_INTERVAL_SECS: u64 = 30;
 pub(crate) enum SyncEvent {
     /// Server data was merged — TUI should reload from store.
     ServerDataUpdated,
-    /// Sync push completed — counts of synced entities.
+    /// A push pass ended: how many rows landed, and how many are still
+    /// unsynced (offline, refused, invalid, held by the account).
     PushComplete { synced: usize, failed: usize },
     /// The server refused a tag write (400 / 422): the local change was
     /// set aside and the server's tags restored. Carries the server's message.
@@ -174,6 +176,11 @@ pub(crate) struct SyncService {
     account_refusal: std::sync::Mutex<Option<AccountStanding>>,
     /// The last status poll's `ETag` matched ours: the store is current.
     etag_matched: bool,
+    /// The TUI was last told of unsynced rows (or couldn't be told how a
+    /// pass went), so the next pass reports even if it had nothing to do.
+    push_trouble: AtomicBool,
+    /// How long one request of a push pass may take.
+    request_timeout: std::time::Duration,
 }
 
 impl SyncService {
@@ -195,6 +202,8 @@ impl SyncService {
             account: AccountStanding::Full,
             account_refusal: std::sync::Mutex::new(None),
             etag_matched: false,
+            push_trouble: AtomicBool::new(false),
+            request_timeout: push::REQUEST_TIMEOUT,
         }
     }
 

@@ -151,8 +151,8 @@ pub(crate) struct FilterUi {
 }
 
 /// Undo/redo state: the per-view snapshot stacks plus the retry cooldown and
-/// status-line feedback. `SyncUi::in_flight` stays out of here — it is sync
-/// state that undo happens to consult, not undo state.
+/// status-line feedback. Whether a push is running is the store's
+/// business (`PushGate`), not undo state.
 pub(crate) struct UndoUi {
     pub history: crate::undo::UndoHistory,
     /// Short cooldown after a blocked undo/redo so it retries once the

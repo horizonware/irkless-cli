@@ -19,10 +19,12 @@ use crate::query::trash;
 
 pub(crate) use crate::core::entity::HasId;
 pub(crate) use crate::core::sync_metadata::{PersistentSyncState, SyncState, WithSync};
+pub(crate) use push_gate::{PushGate, PushPass};
 
 mod batch;
 #[cfg(test)]
 mod batch_tests;
+mod push_gate;
 mod set_aside;
 mod trash_sweep;
 
@@ -69,6 +71,8 @@ pub(crate) struct Store {
     /// Changes set aside (see `set_aside`) that the user hasn't been told
     /// about yet.
     set_aside_unreported: AtomicUsize,
+    /// Up while a push pass runs.
+    push_gate: PushGate,
 }
 
 impl Store {
@@ -80,6 +84,7 @@ impl Store {
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
             set_aside_unreported: AtomicUsize::new(0),
+            push_gate: PushGate::default(),
         })
     }
 
@@ -95,6 +100,11 @@ impl Store {
 
     pub(crate) const fn set_trash_retention_days(&mut self, days: u32) {
         self.trash_retention_days = days;
+    }
+
+    /// The gate undo / redo check before replaying over a running push.
+    pub(crate) const fn push_gate(&self) -> &PushGate {
+        &self.push_gate
     }
 
     /// Resolve the retention window from the persisted sync state (server

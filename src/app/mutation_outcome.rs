@@ -26,8 +26,6 @@ pub(crate) struct MutationContext {
     /// The plan whose view is showing (new tasks join it).
     pub(crate) current_plan: Option<Plan>,
     pub(crate) collections: Vec<Collection>,
-    /// A push is running (the undo/redo sync-race guard reads it).
-    pub(crate) sync_in_flight: bool,
 }
 
 /// The result of one mutation.
@@ -141,7 +139,6 @@ impl App {
             focus_area: self.focus_creation_area(),
             current_plan: self.current_plan().cloned(),
             collections: self.data.collections.clone(),
-            sync_in_flight: self.sync.in_flight,
         }
     }
 

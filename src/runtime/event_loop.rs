@@ -22,6 +22,7 @@ use std::thread::ThreadId;
 use tokio::sync::{Mutex, mpsc};
 
 use super::mutations::{MutationHandler, process_next_mutation};
+use super::sync_events::apply_sync_event;
 use crate::app::{App, SyncStatus};
 use crate::core::keymap::Mod as KeyMod;
 use crate::store::Store;
@@ -36,10 +37,6 @@ pub(crate) async fn run_event_loop(
     mut sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
     store: Option<Arc<Mutex<Store>>>,
 ) -> Result<()> {
-    // Only a live sync service can ever clear `sync.in_flight`; deciding this
-    // here means no boot path can forget to.
-    app.sync.enabled = sync_event_rx.is_some();
-
     const REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
     let mut last_full_redraw = std::time::Instant::now();
     let no_color = crate::theme::no_color::no_color_from_env();
@@ -76,46 +73,7 @@ pub(crate) async fn run_event_loop(
         // --- Check for sync events (non-blocking) ---
         if let Some(ref mut rx) = sync_event_rx {
             while let Ok(event) = rx.try_recv() {
-                match event {
-                    sync::SyncEvent::ServerDataUpdated => {
-                        let _ = reconcile_server_data_update(app, store.as_ref()).await;
-                    }
-                    sync::SyncEvent::StoreCurrent => app.note_store_current(),
-                    sync::SyncEvent::TagRejected(message) => {
-                        app.undo.feedback = Some(match store.as_ref() {
-                            Some(store) => format!(
-                                "Server refused the tag: {message}; a copy of your version is in {}",
-                                store.lock().await.set_aside_path().display()
-                            ),
-                            None => format!("Server refused the tag: {message}"),
-                        });
-                    }
-                    sync::SyncEvent::SetAside(notice) => app.undo.feedback = Some(notice),
-                    sync::SyncEvent::AccountStanding(standing) => {
-                        let was_grace = app.sync.account.in_grace();
-                        app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {
-                            if was_grace {
-                                "Payment received: your subscription is active".to_string()
-                            } else {
-                                "Subscription active: editing and sync are back".to_string()
-                            }
-                        }));
-                        app.sync.account = standing;
-                    }
-                    sync::SyncEvent::PushComplete { synced, failed } => {
-                        if failed > 0 {
-                            warn!("[event-loop] Push complete: {synced} synced, {failed} failed");
-                        } else {
-                            debug!("[event-loop] Push complete: {synced} synced");
-                        }
-                        app.sync.in_flight = false;
-                        app.sync.status = if failed > 0 {
-                            SyncStatus::Failed
-                        } else {
-                            SyncStatus::Synced
-                        };
-                    }
-                }
+                apply_sync_event(app, store.as_ref(), event).await;
             }
         }
 
@@ -175,7 +133,7 @@ fn prepare_quit(app: &mut App) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoreReloadOutcome {
+pub(super) enum StoreReloadOutcome {
     Applied,
     Deferred,
     /// An earlier reload failed and its back-off hasn't elapsed.
@@ -193,7 +151,7 @@ fn reload_backoff(failures: u32) -> std::time::Duration {
     std::time::Duration::from_secs((1u64 << failures.min(6)).min(60))
 }
 
-async fn reconcile_server_data_update(
+pub(super) async fn reconcile_server_data_update(
     app: &mut App,
     store: Option<&Arc<Mutex<Store>>>,
 ) -> StoreReloadOutcome {
@@ -261,7 +219,7 @@ async fn reconcile_server_data_update(
         Err(e) => warn!("[event-loop] Failed to reload collections from store: {e}"),
     }
     app.rebuild_sidebar();
-    app.sync.status = SyncStatus::Synced;
+    app.sync.status = app.sync.settled_status();
     app.reorder.server_reload_pending = false;
     app.reorder.reload_failures = 0;
     app.reorder.reload_retry_at = None;

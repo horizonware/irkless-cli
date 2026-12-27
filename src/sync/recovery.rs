@@ -12,8 +12,12 @@ impl SyncService {
     /// Before pushing dirty plans: pull the delta and drop every local plan
     /// the server has tombstoned since. Only plan tombstones are applied here
     /// (the cursor does not move); the regular pull merges the rest. Errors
-    /// are logged — offline, the push fails anyway.
-    pub(super) async fn drop_remotely_deleted_plans(&self, event_tx: &mpsc::Sender<SyncEvent>) {
+    /// are logged — offline, the push fails anyway. Returns whether the
+    /// server didn't answer at all.
+    pub(super) async fn drop_remotely_deleted_plans(
+        &self,
+        event_tx: &mpsc::Sender<SyncEvent>,
+    ) -> bool {
         let dirty = {
             let store = self.store.lock().await;
             store
@@ -21,17 +25,17 @@ impl SyncService {
                 .is_ok_and(|d| !d.is_empty())
         };
         if !dirty {
-            return;
+            return false;
         }
         let since = self
             .last_sync_time
             .as_deref()
             .unwrap_or("1970-01-01T00:00:00Z");
-        let delta = match self.remote.fetch_changes_since(since).await {
+        let delta = match self.bounded(self.remote.fetch_changes_since(since)).await {
             Ok(delta) => delta,
             Err(e) => {
                 debug!("[sync] Plan tombstone check failed: {e}");
-                return;
+                return e.is::<super::push::Stalled>();
             }
         };
         let dead: Vec<Plan> = delta
@@ -48,6 +52,7 @@ impl SyncService {
             }
             Err(e) => warn!("[sync] Failed to drop deleted plans: {e}"),
         }
+        false
     }
 
     /// Replace the local plans with the server's (after a refused plan write

@@ -63,7 +63,14 @@ impl StoreHandler {
         .is_some()
     }
 
-    /// Whether an entity currently needs syncing (a push may be mid-flight).
+    /// Whether a running push pass may include this row: it took the row, or
+    /// the row is still dirty while the pass runs.
+    pub(super) fn push_may_include(store: &Store, kind: EntityKind, id: &str) -> bool {
+        let gate = store.push_gate();
+        gate.has_taken(kind, id) || (gate.is_up() && Self::kind_needs_sync(store, kind, id))
+    }
+
+    /// Whether an entity currently needs syncing.
     pub(super) fn kind_needs_sync(store: &Store, kind: EntityKind, id: &str) -> bool {
         fn dirty<T: StoredEntity>(store: &Store, id: &str) -> bool {
             store
@@ -84,8 +91,8 @@ impl StoreHandler {
     /// cascade restores parents before children); redo keeps original order.
     /// Replay writes snapshots directly and is therefore never re-recorded.
     /// Every op is attempted even after a failed write; the outcome says so.
-    pub(super) async fn replay(&self, entry: &crate::undo::UndoEntry, dir: Direction) -> Replay {
-        let store = self.store.lock().await;
+    /// Takes the locked store: the sync-race guard checked it under this lock.
+    pub(super) fn replay(store: &Store, entry: &crate::undo::UndoEntry, dir: Direction) -> Replay {
         let mut ok = true;
         let live = match store.load_workspace() {
             Ok(w) => w.tasks,
@@ -106,27 +113,27 @@ impl StoreHandler {
                     if let Some(title) = edited_follow_up(&live, after) {
                         kept.push(title);
                     } else {
-                        ok &= Self::remove(&store, after);
+                        ok &= Self::remove(store, after);
                     }
                 }
                 (UndoOp::Create { after }, Direction::Redo) => {
                     // A follow-up still live was kept by the undo: leave it.
                     if !(is_follow_up_snapshot(after) && live.iter().any(|t| t.id == after.id())) {
-                        ok &= Self::put(&store, after);
+                        ok &= Self::put(store, after);
                     }
                 }
-                (UndoOp::Update { before, .. }, Direction::Undo) => ok &= Self::put(&store, before),
-                (UndoOp::Update { after, .. }, Direction::Redo) => ok &= Self::put(&store, after),
-                (UndoOp::Delete { before }, Direction::Undo) => ok &= Self::put(&store, before),
-                (UndoOp::Delete { before }, Direction::Redo) => ok &= Self::remove(&store, before),
+                (UndoOp::Update { before, .. }, Direction::Undo) => ok &= Self::put(store, before),
+                (UndoOp::Update { after, .. }, Direction::Redo) => ok &= Self::put(store, after),
+                (UndoOp::Delete { before }, Direction::Undo) => ok &= Self::put(store, before),
+                (UndoOp::Delete { before }, Direction::Redo) => ok &= Self::remove(store, before),
                 (UndoOp::Reorder { before, .. }, Direction::Undo) => {
                     for s in before {
-                        ok &= Self::put(&store, s);
+                        ok &= Self::put(store, s);
                     }
                 }
                 (UndoOp::Reorder { after, .. }, Direction::Redo) => {
                     for s in after {
-                        ok &= Self::put(&store, s);
+                        ok &= Self::put(store, s);
                     }
                 }
                 (UndoOp::TagLinks { tag, task_ids }, Direction::Undo) => {

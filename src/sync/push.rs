@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use log::{debug, error, info, warn};
+use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 
 use super::payload::{
@@ -19,7 +20,7 @@ use crate::api::is_rejected_request;
 use crate::core::entity::{EntityKind, HasId};
 use crate::core::sync_metadata::{SyncState, WithSync};
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
-use crate::store::{AdoptOutcome, RefusedOutcome, StoredEntity};
+use crate::store::{AdoptOutcome, PushPass, RefusedOutcome, StoredEntity};
 
 /// Kinds whose push response is adopted into the store: the three rank
 /// sequences (spec "CLI Adopts Server Ranks").
@@ -70,7 +71,24 @@ pub(super) struct PushTally {
     /// Of `rejected`, the tag writes (`cli-tag-management`): the caller
     /// re-pulls the server's tags and shows the refusal.
     pub(super) rejected_tags: usize,
+    /// A request of this pass got no answer: the rest was not sent.
+    pub(super) stalled: bool,
 }
+
+/// How long one request of a push pass may take.
+pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A request that got no answer in time.
+#[derive(Debug)]
+pub(super) struct Stalled;
+
+impl std::fmt::Display for Stalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server did not answer in time")
+    }
+}
+
+impl std::error::Error for Stalled {}
 
 impl PushTally {
     /// Rows this pass left unsynced, whatever the reason.
@@ -87,6 +105,16 @@ impl SyncService {
         &self,
         event_tx: &mpsc::Sender<SyncEvent>,
     ) -> Result<PushTally> {
+        // Undo / redo wait for this pass, whatever started it. Raised before
+        // the first row is read, lowered however the pass ends.
+        let pass = self.store.lock().await.push_gate().begin();
+        let tally = self.run_pass(&pass, event_tx).await;
+        drop(pass);
+        self.report_push(event_tx, &tally);
+        Ok(tally)
+    }
+
+    async fn run_pass(&self, pass: &PushPass, event_tx: &mpsc::Sender<SyncEvent>) -> PushTally {
         // A lapsed account's writes answer 402: send nothing, keep every row
         // (counted as failed so a resync never snapshots over them).
         if !self.account.allows_writes() {
@@ -95,31 +123,37 @@ impl SyncService {
                 "[sync] Account {:?}: push held, {held} row(s) kept",
                 self.account
             );
-            return Ok(PushTally {
+            return PushTally {
                 failed: held,
                 ..PushTally::default()
-            });
+            };
         }
         let mut tally = PushTally::default();
 
         // Push areas
-        self.push_typed_entities::<Area>(&mut tally, area_to_api_json, validate_area)
+        self.push_typed_entities::<Area>(pass, &mut tally, area_to_api_json, validate_area)
             .await;
 
         // Push projects
-        self.push_typed_entities::<Project>(&mut tally, project_to_api_json, validate_project)
-            .await;
+        self.push_typed_entities::<Project>(
+            pass,
+            &mut tally,
+            project_to_api_json,
+            validate_project,
+        )
+        .await;
 
         // Push tags
-        self.push_typed_entities::<Tag>(&mut tally, tag_to_api_json, validate_tag)
+        self.push_typed_entities::<Tag>(pass, &mut tally, tag_to_api_json, validate_tag)
             .await;
 
         // Push tasks
-        self.push_typed_entities::<Task>(&mut tally, task_to_api_json, validate_task)
+        self.push_typed_entities::<Task>(pass, &mut tally, task_to_api_json, validate_task)
             .await;
 
         // Push collections
         self.push_typed_entities::<Collection>(
+            pass,
             &mut tally,
             collection_to_api_json,
             validate_collection,
@@ -130,53 +164,80 @@ impl SyncService {
         // a server tombstone, so plans deleted elsewhere since the last pull
         // are dropped first rather than pushed back to life.
         if self.plans_enabled {
-            self.drop_remotely_deleted_plans(event_tx).await;
-            self.push_typed_entities::<Plan>(&mut tally, plan_to_api_json, validate_plan)
+            tally.stalled |= self.drop_remotely_deleted_plans(event_tx).await;
+            self.push_typed_entities::<Plan>(pass, &mut tally, plan_to_api_json, validate_plan)
                 .await;
         }
+        tally
+    }
 
-        let total_synced = tally.synced;
-        let total_failed = tally.unsynced();
-        if total_failed > 0 {
-            warn!("Push complete: {total_synced} synced, {total_failed} failed");
-        } else if total_synced > 0 {
-            info!("Push complete: {total_synced} synced, {total_failed} failed");
-            let _ = event_tx
-                .send(SyncEvent::PushComplete {
-                    synced: total_synced,
-                    failed: total_failed,
-                })
-                .await;
+    /// Tell the TUI how the pass went: whenever it did something, something
+    /// is still unsynced, or that is no longer so. Never waits for room in
+    /// the channel; what couldn't be told is told after the next pass.
+    fn report_push(&self, event_tx: &mpsc::Sender<SyncEvent>, tally: &PushTally) {
+        let (synced, failed) = (tally.synced, tally.unsynced());
+        if failed > 0 {
+            warn!("Push complete: {synced} synced, {failed} failed");
+        } else if synced > 0 {
+            info!("Push complete: {synced} synced, {failed} failed");
         }
+        let quiet = synced + failed + tally.rejected == 0;
+        if quiet && !self.push_trouble.load(Ordering::Relaxed) {
+            return;
+        }
+        match event_tx.try_send(SyncEvent::PushComplete { synced, failed }) {
+            Ok(()) => self.push_trouble.store(failed > 0, Ordering::Relaxed),
+            Err(e) => {
+                debug!("[sync] PushComplete not delivered: {e}");
+                self.push_trouble.store(true, Ordering::Relaxed);
+            }
+        }
+    }
 
-        Ok(tally)
+    /// Await one request of a push pass, but not for ever: undo, later edits
+    /// and quitting wait for the pass. After a stall the pass stops; the
+    /// rows it didn't reach stay dirty for the next one.
+    pub(super) async fn bounded<R>(&self, request: impl Future<Output = Result<R>>) -> Result<R> {
+        tokio::time::timeout(self.request_timeout, request)
+            .await
+            .unwrap_or_else(|_| Err(Stalled.into()))
     }
 
     /// Push entities of a given type using a curated body builder function.
     /// The `to_api_json` closure produces the API body (id excluded).
     async fn push_typed_entities<T>(
         &self,
+        pass: &PushPass,
         tally: &mut PushTally,
         to_api_json: fn(&T) -> UpsertPayload,
         validate: fn(&T) -> Result<()>,
     ) where
         T: StoredEntity + std::fmt::Debug,
     {
-        let dirty: Vec<WithSync<T>> = match self.store.lock().await.get_needing_sync() {
-            Ok(d) => d,
-            Err(e) => {
-                error!(
-                    "Failed to get {} needing sync: {e}",
-                    T::KIND.as_store_name()
-                );
-                tally.failed += 1;
-                return;
+        let dirty: Vec<WithSync<T>> = {
+            let store = self.store.lock().await;
+            match store.get_needing_sync() {
+                Ok(dirty) => {
+                    let ids = dirty
+                        .iter()
+                        .map(|e: &WithSync<T>| e.entity.id().to_string());
+                    pass.take(T::KIND, ids);
+                    dirty
+                }
+                Err(e) => {
+                    error!(
+                        "Failed to get {} needing sync: {e}",
+                        T::KIND.as_store_name()
+                    );
+                    tally.failed += 1;
+                    return;
+                }
             }
         };
         for entry in &dirty {
-            // A 402 earlier in this pass: every write would get one. Keep the
-            // rest dirty and stop calling the server.
-            if self.push_refused_by_account() {
+            // A 402 or a stall earlier in this pass: every write would meet
+            // it. Keep the rest dirty and stop calling the server.
+            if tally.stalled || self.push_refused_by_account() {
                 tally.failed += 1;
                 continue;
             }
@@ -207,7 +268,7 @@ impl SyncService {
             tally.invalid += 1;
             return;
         }
-        match self.remote.delete_entity(T::KIND, id).await {
+        match self.bounded(self.remote.delete_entity(T::KIND, id)).await {
             Ok(()) => {
                 if let Err(e) = self.store.lock().await.remove_entity::<T>(id) {
                     warn!("Remote delete succeeded but failed to remove local {name} {id}: {e}");
@@ -232,7 +293,10 @@ impl SyncService {
         let kind = T::KIND;
         let (name, id) = (kind.as_store_name(), entity.id());
         debug!("[sync] Upserting {name} {id}");
-        match self.remote.upsert_entity(kind, id, body).await {
+        match self
+            .bounded(self.remote.upsert_entity(kind, id, body))
+            .await
+        {
             Ok(response) => match self.settle_upsert(entity, response).await {
                 Ok(()) => tally.synced += 1,
                 Err(e) => {
@@ -242,7 +306,7 @@ impl SyncService {
             },
             // A refused plan or tag write (a member deleted meanwhile, a
             // duplicate name) would be refused again: set it aside and let
-            // the re-pull restore the server's copy (D3). Other kinds stay
+            // the re-pull restore the server's copy. Other kinds stay
             // dirty.
             Err(e)
                 if matches!(kind, EntityKind::Plans | EntityKind::Tags)
@@ -304,6 +368,7 @@ impl SyncService {
     /// another try.
     fn count_unsent(&self, tally: &mut PushTally, err: &anyhow::Error) {
         self.note_if_account_refusal(err);
+        tally.stalled |= err.is::<Stalled>();
         if is_rejected_request(err) {
             tally.refused += 1;
         } else {
