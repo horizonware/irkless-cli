@@ -271,3 +271,130 @@ fn an_image_needs_a_few_empty_rows() {
     assert_eq!(free_space(&buf, pane), None);
     assert_eq!(free_space(&buf, Rect::new(2, 1, 5, 4)), None, "too narrow");
 }
+
+fn draw_at(app: &mut App, (width, height): (u16, u16)) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| app.ui(f)).unwrap();
+    let screen = terminal.backend().to_string();
+    screen.lines().map(str::to_string).collect()
+}
+
+/// `app` with notes of so many lines.
+fn with_notes(lines: usize) -> App {
+    let mut app = app(vec![
+        attachment("a1", Some("a.jpg"), None),
+        attachment("a2", Some("b.jpg"), None),
+    ]);
+    let notes: Vec<String> = (1..=lines).map(|n| format!("note {n}.")).collect();
+    app.data.tasks[0].notes = (lines > 0).then(|| notes.join("\n"));
+    app.update_info_items();
+    app.selected_column = 2;
+    app
+}
+
+const NORMAL: [(u16, u16); 2] = [(80, 24), (120, 40)];
+const SMALL: (u16, u16) = (60, 14);
+
+/// The rows with this text, from the top.
+fn rows_of(screen: &[String], text: &str) -> Vec<u16> {
+    let rows = (0u16..).zip(screen);
+    let found = rows.filter(|(_, line)| line.contains(text));
+    found.map(|(row, _)| row).collect()
+}
+
+#[test]
+fn short_notes_take_only_their_own_rows() {
+    for size in NORMAL {
+        let mut app = with_notes(2);
+        let screen = draw_at(&mut app, size);
+        let notes = rows_of(&screen, "note ");
+        assert_eq!(notes.len(), 2, "{size:?}");
+        // A divider between them.
+        assert_eq!(rows_of(&screen, "Attachments"), [notes[1] + 2], "{size:?}");
+        let list = app.rects.info_attachments.area;
+        assert_eq!(list.y, notes[1] + 2, "clicks follow");
+        assert!(!screen.iter().any(|line| line.contains("more")));
+    }
+
+    let room = |lines| {
+        let mut app = with_notes(lines);
+        draw_at(&mut app, (120, 40));
+        app.image_preview.progress.space.map(|space| space.height)
+    };
+    let (none, short, long) = (room(0).unwrap(), room(2).unwrap(), room(60));
+    assert_eq!(none - short, 4, "two notes, their header and a divider");
+    assert_eq!(long, None);
+
+    // The list has room there now, but an image doesn't yet.
+    let mut app = with_notes(2);
+    draw_at(&mut app, (80, 24));
+    assert!(app.rects.info_attachments.area.height > 0);
+    assert_eq!(app.image_preview.progress.space, None);
+}
+
+#[test]
+fn a_long_line_of_notes_takes_the_rows_it_wraps_to() {
+    let mut app = with_notes(1);
+    app.data.tasks[0].notes = Some("word ".repeat(20));
+    let screen = draw_at(&mut app, (120, 40));
+    let notes = rows_of(&screen, "word");
+    assert!(notes.len() > 2, "{notes:?}");
+    assert_eq!(
+        rows_of(&screen, "Attachments"),
+        [notes[0] + notes.len() as u16 + 1]
+    );
+}
+
+/// As before short ones shrank: 19 rows under the header, then scrolling.
+#[test]
+fn long_notes_keep_their_height_and_scroll() {
+    for lines in [19, 20, 21, 60] {
+        let mut app = with_notes(lines);
+        let screen = draw_at(&mut app, (120, 40));
+        let notes = rows_of(&screen, "note ");
+        assert_eq!(notes.len(), 19, "{lines}");
+        assert_eq!(app.rects.info_attachments.area.y, notes[18] + 2);
+        let hidden = u16::try_from(lines).unwrap().saturating_sub(20);
+        assert_eq!(app.info.notes_max_scroll, Some(hidden));
+        assert_eq!(rows_of(&screen, "▼ more").len(), usize::from(hidden > 0));
+
+        app.info.notes_scroll = 99;
+        let screen = draw_at(&mut app, (120, 40));
+        assert_eq!(app.info.notes_scroll, hidden);
+        let first = format!("note {}.", hidden + 1);
+        assert_eq!(rows_of(&screen, &first), [notes[0]]);
+        assert_eq!(app.rects.info_attachments.area.y, notes[18] + 2);
+    }
+}
+
+#[test]
+fn notes_and_images_never_break_a_small_window() {
+    for lines in [0, 2, 60] {
+        for size in [SMALL, (30, 8), (10, 3)] {
+            let mut app = with_notes(lines);
+            draw_at(&mut app, size);
+            assert_eq!(
+                app.image_preview.progress.space, None,
+                "{lines} at {size:?}"
+            );
+        }
+    }
+    let mut app = with_notes(60);
+    let screen = draw_at(&mut app, (80, 24));
+    assert!(!rows_of(&screen, "note 1.").is_empty());
+    assert_eq!(app.rects.info_attachments.area.height, 0, "no room left");
+}
+
+/// Nothing needs the room there: the row to attach a file stays put.
+#[test]
+fn a_task_without_attachments_keeps_the_height_of_its_notes() {
+    let row = |lines| {
+        let mut app = with_notes(lines);
+        app.data.tasks[0].attachments.clear();
+        app.update_info_items();
+        let screen = draw_at(&mut app, (120, 40));
+        let area = app.rects.info_attachments.area;
+        (rows_of(&screen, "Attachments"), area)
+    };
+    assert_eq!(row(2), row(60));
+}

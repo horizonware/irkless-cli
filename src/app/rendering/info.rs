@@ -28,7 +28,7 @@ use ratatui::{
 use super::super::{App, DisplayItem, RowHit};
 use crate::models::Task;
 
-/// Rows given to the scrollable notes body. The header above it is fixed.
+/// The most rows notes take, their fixed header included; longer ones scroll.
 const NOTES_DISPLAY_HEIGHT: u16 = 20;
 
 /// Everything the pane draws, built before any layout decisions are made.
@@ -45,6 +45,8 @@ struct InfoSections<'a> {
     notes_lines: Vec<Line<'a>>,
     /// Largest scroll offset the notes body can take, given its line count.
     notes_max_scroll: u16,
+    /// Rows for the notes body, without its header.
+    notes_rows: u16,
     attachment_lines: Vec<Line<'a>>,
 }
 
@@ -144,6 +146,15 @@ impl App {
             self.info.notes_scroll = notes_max_scroll;
         }
 
+        // Short notes leave room for the attachments and an image. Each line is
+        // one row: they are wrapped already.
+        let most = NOTES_DISPLAY_HEIGHT.saturating_sub(1);
+        let notes_rows = if task.attachments.is_empty() {
+            most
+        } else {
+            u16::try_from(notes_lines.len()).map_or(most, |rows| rows.min(most))
+        };
+
         InfoSections {
             status_label,
             status_style,
@@ -156,6 +167,7 @@ impl App {
             debug_lines,
             notes_lines,
             notes_max_scroll,
+            notes_rows,
             attachment_lines,
         }
     }
@@ -224,7 +236,7 @@ impl App {
         if has_notes {
             constraints.push(Constraint::Length(1));
             constraints.push(Constraint::Length(1)); // Notes header (fixed, never scrolls)
-            constraints.push(Constraint::Length(NOTES_DISPLAY_HEIGHT.saturating_sub(1)));
+            constraints.push(Constraint::Length(sections.notes_rows));
         }
         if has_attachments {
             constraints.push(Constraint::Length(1));
