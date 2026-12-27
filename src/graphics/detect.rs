@@ -126,7 +126,10 @@ fn decide(
     };
     let mut typed = typed_keys(&input);
     let late_reply = matches!(answer, Answer::NoGraphics | Answer::Silent).then(|| {
-        let mut late = LateReply::new();
+        let mut late = match answer {
+            Answer::Silent => LateReply::unanswered(),
+            _ => LateReply::new(),
+        };
         // What was read may end in the middle of a reply.
         let keys = std::mem::take(&mut typed.keys).into_iter();
         typed.keys = keys.flat_map(|key| late.filter(key)).collect();

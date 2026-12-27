@@ -132,3 +132,36 @@ fn a_slow_app_does_not_end_the_watch_but_a_silent_terminal_does() {
     late.nothing_arrived(end + WATCH);
     assert!(late.is_over());
 }
+
+/// Only the reply's own bytes come without a pause after its `ESC _`.
+#[test]
+fn an_underscore_typed_after_an_escape_is_held_only_briefly() {
+    let mut late = LateReply::new();
+    let acted = acted_on(&mut late, &[b"\x1b", b"_", b"Good"], HOLD);
+    assert_eq!(acted, [keys(b"\x1b"), keys(b"_Good")].concat());
+}
+
+/// A terminal that has said nothing yet is slow: its reply can be cut for
+/// longer. That ends with its first answer, or after a few seconds.
+#[test]
+fn an_escape_is_held_longer_while_a_slow_terminal_has_not_answered() {
+    let hold_escape = |late: &mut LateReply| {
+        assert!(late.filter(KeyCode::Esc.into()).is_empty());
+        let hold = late.hold().unwrap();
+        late.nothing_arrived(Instant::now());
+        hold
+    };
+    let mut late = LateReply::unanswered();
+    assert_eq!(hold_escape(&mut late), SLOW_HOLD);
+    for key in reply() {
+        assert!(late.filter(key).is_empty());
+    }
+    assert_eq!(hold_escape(&mut late), HOLD);
+
+    let mut late = LateReply::unanswered();
+    let start = Instant::now();
+    late.nothing_arrived(start);
+    late.nothing_arrived(start + SLOW_WATCH);
+    assert_eq!(hold_escape(&mut late), HOLD);
+    assert_eq!(hold_escape(&mut LateReply::new()), HOLD);
+}

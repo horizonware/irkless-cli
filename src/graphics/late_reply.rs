@@ -24,6 +24,12 @@ const REST: Duration = Duration::from_secs(3);
 /// follows. Short enough not to be noticed by whoever pressed it.
 const HOLD: Duration = Duration::from_millis(100);
 
+/// The same for a terminal that has said nothing yet, for its first seconds:
+/// on such a connection a reply can be cut for longer, and keys take a while
+/// anyway. An `Esc` that is really the start of a reply closes a form.
+const SLOW_HOLD: Duration = Duration::from_millis(500);
+const SLOW_WATCH: Duration = Duration::from_secs(3);
+
 /// No reply is longer, so a user whose keys look like the start of one loses
 /// at most this many.
 const LONGEST: usize = 100;
@@ -32,6 +38,8 @@ const LONGEST: usize = 100;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LateReply {
     state: State,
+    /// Whether the terminal has answered anything at all.
+    answered: bool,
     /// How long the terminal has been silent, in all and since the last key.
     watched: Duration,
     quiet: Duration,
@@ -63,6 +71,11 @@ enum Byte {
     Alt(char),
 }
 
+/// Whether an underscore alone is held, without its `Esc`.
+const fn is_plain(held: &[KeyEvent]) -> bool {
+    matches!(held, [key] if !key.modifiers.contains(KeyModifiers::ALT))
+}
+
 /// `None`: no byte of a reply is reported like this.
 fn as_byte(key: &KeyEvent) -> Option<Byte> {
     if key.kind != KeyEventKind::Press {
@@ -78,18 +91,29 @@ fn as_byte(key: &KeyEvent) -> Option<Byte> {
 }
 
 impl LateReply {
+    /// For a terminal that has answered something else.
     pub(crate) const fn new() -> Self {
         Self {
             state: State::Watching,
+            answered: true,
             watched: Duration::ZERO,
             quiet: Duration::ZERO,
             silent_at: None,
         }
     }
 
+    /// For a terminal that has said nothing yet.
+    pub(super) fn unanswered() -> Self {
+        Self {
+            answered: false,
+            ..Self::new()
+        }
+    }
+
     /// The start of a DA1 reply was read already.
     pub(super) fn expect_attributes(&mut self) {
         self.state = State::InAttributes;
+        self.answered = true;
     }
 
     /// `key` has arrived. Returns the keys to act on now, in order.
@@ -122,12 +146,13 @@ impl LateReply {
             (State::InAttributes, Byte::Plain('0'..='9' | ';')) => {}
             (State::InAttributes, Byte::Plain('c')) => self.state = State::Watching,
             (State::Graphics(_), Byte::Plain('G')) => {
+                self.answered = true;
                 self.state = State::InGraphics {
                     left: LONGEST,
                     escaped: false,
                 };
             }
-            (State::Attributes(_), Byte::Plain('?')) => self.state = State::InAttributes,
+            (State::Attributes(_), Byte::Plain('?')) => self.expect_attributes(),
             (State::Escape(held), Byte::Plain('_')) => {
                 self.state = State::Graphics(held.take().into_iter().chain([key]).collect());
             }
@@ -163,7 +188,7 @@ impl LateReply {
             // A `_` that comes later still belongs to it.
             return held.take().into_iter().collect();
         }
-        if matches!(self.state, State::Attributes(_)) {
+        if self.hold().is_some() {
             return self.let_go();
         }
         if self.quiet >= REST {
@@ -176,11 +201,22 @@ impl LateReply {
 
     /// How long to wait for the next key before calling
     /// [`Self::nothing_arrived`], while one is held back for it.
-    pub(crate) const fn hold(&self) -> Option<Duration> {
-        match self.state {
+    pub(crate) fn hold(&self) -> Option<Duration> {
+        match &self.state {
+            State::Escape(Some(_)) if !self.answered && self.watched < SLOW_WATCH => {
+                Some(SLOW_HOLD)
+            }
             State::Escape(Some(_)) | State::Attributes(_) => Some(HOLD),
+            // Its `Esc` is long out: more likely typed than cut twice.
+            State::Graphics(held) if is_plain(held) => Some(HOLD),
             _ => None,
         }
+    }
+
+    /// Something else than a key has arrived. Returns the keys held back, which
+    /// came before it.
+    pub(crate) fn interrupted(&mut self) -> Vec<KeyEvent> {
+        self.let_go()
     }
 
     /// Whether no reply is expected any more.

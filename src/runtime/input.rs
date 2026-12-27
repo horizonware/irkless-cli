@@ -57,7 +57,11 @@ impl Input {
                     self.ready
                         .extend(late.filter(key).into_iter().map(Event::Key));
                 }
-                Some(event) => return Ok(Some(event)),
+                Some(event) => {
+                    self.ready
+                        .extend(late.interrupted().into_iter().map(Event::Key));
+                    self.ready.push_back(event);
+                }
                 None => {
                     let keys = late.nothing_arrived(Instant::now());
                     if late.is_over() {
@@ -76,7 +80,7 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
     const WAIT: Duration = Duration::from_millis(100);
 
@@ -118,6 +122,29 @@ mod tests {
         assert_eq!(input.next(Duration::ZERO).unwrap(), escape());
         assert_eq!(input.next(WAIT).unwrap(), Some(Event::FocusGained));
         assert_eq!(input.next(WAIT).unwrap(), escape());
+    }
+
+    /// What the user did after the key must not come before it.
+    #[test]
+    fn a_held_key_comes_before_the_mouse_and_a_paste() {
+        let escape = || Some(Event::Key(KeyCode::Esc.into()));
+        let mouse = || {
+            Some(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: 1,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+        for other in [mouse(), Some(Event::Paste("t".into()))] {
+            for held in [escape(), alt('_'), plain("[").remove(0)] {
+                let mut input = input(vec![escape(), held.clone(), other.clone(), other.clone()]);
+                assert_eq!(input.next(WAIT).unwrap(), escape());
+                assert_eq!(input.next(WAIT).unwrap(), held);
+                assert_eq!(input.next(WAIT).unwrap(), other);
+                assert_eq!(input.next(WAIT).unwrap(), other);
+            }
+        }
     }
 
     #[test]
