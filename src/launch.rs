@@ -275,6 +275,7 @@ async fn run_tui_online(
             .with_environment(*env)
             .with_token_dir(profile.root_dir.clone()),
     );
+    let sync_client = sync_client_inner.clone();
     // Rank epoch resync gate: the sync service holds it while it replaces the
     // local rank sets; the TUI's rank-writing actions wait / refuse meanwhile.
     let rank_gate = crate::core::rank::epoch::RankGate::new();
@@ -349,9 +350,38 @@ async fn run_tui_online(
     // Shut the sync service down on the error path too, then report it.
     if let Some(sync_handle) = sync_handle {
         let _ = sync_cmd_tx.send(sync::SyncCommand::Shutdown).await;
-        let _ = sync_handle.await;
+        wait_for_sync(
+            sync_handle,
+            || sync_client.is_refreshing(),
+            |line| eprintln!("{line}"),
+        )
+        .await;
     }
     finished
+}
+
+/// Wait for the sync task to end after quitting; it limits itself. The shell
+/// gets a line when that takes a while. Ctrl-C ends the program: the terminal
+/// is back in its normal mode and nothing catches the signal.
+async fn wait_for_sync(
+    mut sync: tokio::task::JoinHandle<()>,
+    refreshing: impl Fn() -> bool,
+    mut say: impl FnMut(&str),
+) {
+    let mut said = Vec::new();
+    let mut patience = std::time::Duration::from_secs(1);
+    while tokio::time::timeout(patience, &mut sync).await.is_err() {
+        let line = if refreshing() {
+            "Finishing sign-in…"
+        } else {
+            "Sending your last changes…"
+        };
+        if !said.contains(&line) {
+            say(line);
+            said.push(line);
+        }
+        patience = std::time::Duration::from_millis(250);
+    }
 }
 
 /// The first status line: the account's standing and anything the start-up
@@ -634,5 +664,17 @@ mod tests {
         assert_eq!(launch_notice(some("a"), None), some("a"));
         assert_eq!(launch_notice(None, some("b")), some("b"));
         assert_eq!(launch_notice(some("a"), some("b")), some("a · b"));
+    }
+
+    /// Quitting says what it waits for, once, and only if it takes a while.
+    #[tokio::test]
+    async fn a_long_wait_for_the_sync_is_explained_in_the_shell() {
+        for (takes, lines) in [(1, vec![]), (1700, vec!["Finishing sign-in…"])] {
+            let takes = std::time::Duration::from_millis(takes);
+            let sync = tokio::spawn(tokio::time::sleep(takes));
+            let mut said = Vec::new();
+            wait_for_sync(sync, || true, |line| said.push(line.to_string())).await;
+            assert_eq!(said, lines);
+        }
     }
 }
