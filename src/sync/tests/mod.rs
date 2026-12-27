@@ -6,6 +6,7 @@ use crate::api::wire::SyncData;
 use crate::core::sync_metadata::{SyncState, WithSync};
 use crate::models::{Collection, Plan, Tag, Task};
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 
 mod account;
@@ -47,6 +48,8 @@ struct MockRemote {
     upsert_hangs_for: StdMutex<Vec<String>>,
     /// The id of every upsert request, whatever came of it.
     attempts: StdMutex<Vec<String>>,
+    /// A request is renewing the sign-in.
+    refreshing: AtomicBool,
     /// Upserts that never answered.
     upsert_hung: StdMutex<usize>,
     /// When set, the full snapshot fails as if offline.
@@ -85,6 +88,10 @@ const TASK_ID: &str = "11111111-1111-4111-8111-111111111111";
 
 #[async_trait::async_trait]
 impl RemoteSyncApi for MockRemote {
+    fn is_refreshing(&self) -> bool {
+        self.refreshing.load(Ordering::Relaxed)
+    }
+
     async fn check_sync_status(&self) -> Result<SyncStatusProbe> {
         *self.status_probes.lock().unwrap() += 1;
         if *self.status_payment_required.lock().unwrap() {

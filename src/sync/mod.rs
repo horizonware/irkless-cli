@@ -21,6 +21,7 @@ use anyhow::Result;
 use log::{debug, error, info, warn};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::task::Poll;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 
@@ -49,7 +50,8 @@ const SYNC_INTERVAL_SECS: u64 = 30;
 const MAX_RESYNCS_DEFERRED: u32 = 2;
 
 /// How long quitting may take: the sync cycle that is running, if any, and
-/// the final push together. What isn't sent by then goes the next time.
+/// the final push together, and the rest of a sign-in renewal at most. What
+/// isn't sent by then goes the next time.
 const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Messages from the sync task to the TUI.
@@ -128,10 +130,41 @@ pub(crate) trait RemoteSyncApi: Send + Sync {
         id: &str,
         data: UpsertPayload,
     ) -> Result<Option<serde_json::Value>>;
+    /// Whether a request is renewing the sign-in: see [`until`].
+    fn is_refreshing(&self) -> bool {
+        false
+    }
+}
+
+/// `work`, dropped at the deadline (`None`), but never while it renews the
+/// sign-in: the server may have replaced the refresh token already, and losing
+/// the new one signs the user out. That request has its own time limit.
+async fn until<T>(
+    deadline: tokio::time::Instant,
+    remote: &dyn RemoteSyncApi,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    if let Ok(done) = tokio::time::timeout_at(deadline, &mut work).await {
+        return Some(done);
+    }
+    if !remote.is_refreshing() {
+        return None;
+    }
+    std::future::poll_fn(|cx| match work.as_mut().poll(cx) {
+        Poll::Ready(done) => Poll::Ready(Some(done)),
+        Poll::Pending if remote.is_refreshing() => Poll::Pending,
+        Poll::Pending => Poll::Ready(None),
+    })
+    .await
 }
 
 #[async_trait::async_trait]
 impl RemoteSyncApi for Client {
+    fn is_refreshing(&self) -> bool {
+        Self::is_refreshing(self)
+    }
+
     async fn check_sync_status(&self) -> Result<SyncStatusProbe> {
         Self::check_sync_status(self).await
     }
@@ -620,6 +653,7 @@ impl SyncService {
         event_tx: &mpsc::Sender<SyncEvent>,
     ) -> CycleEnd {
         let quit_timeout = self.quit_timeout;
+        let remote = self.remote.clone();
         let mut changed = false;
         let cycle = self.sync_cycle(event_tx);
         tokio::pin!(cycle);
@@ -632,7 +666,7 @@ impl SyncService {
                         continue;
                     }
                     let deadline = tokio::time::Instant::now() + quit_timeout;
-                    if tokio::time::timeout_at(deadline, cycle).await.is_err() {
+                    if until(deadline, remote.as_ref(), cycle).await.is_none() {
                         warn!("[sync] Quit while a sync was running; it was cut off");
                     }
                     return CycleEnd::Quit { deadline };
@@ -647,10 +681,10 @@ impl SyncService {
         if tokio::time::Instant::now() >= deadline {
             return;
         }
-        match tokio::time::timeout_at(deadline, self.push_changes(event_tx)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => warn!("Final push failed: {e}"),
-            Err(_) => warn!("Final push cut off: the server is too slow"),
+        match until(deadline, self.remote.as_ref(), self.push_changes(event_tx)).await {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => warn!("Final push failed: {e}"),
+            None => warn!("Final push cut off: the server is too slow"),
         }
     }
 

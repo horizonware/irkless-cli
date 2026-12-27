@@ -1,6 +1,10 @@
 //! Quitting never waits long for a slow server, and loses nothing.
 
 use super::*;
+use crate::api::test_server::{client_for, serve_status_after};
+use crate::app::{App, PendingMutation};
+use crate::core::attachments::AttachParent;
+use crate::runtime::{Foreground, StoreHandler, Wish, process_next_mutation_in};
 use std::time::Duration;
 
 async fn unsent(remote: &Arc<MockRemote>, rows: usize) -> (SyncService, TempDir) {
@@ -104,4 +108,104 @@ async fn a_change_during_a_cycle_starts_another_one() {
 
     assert_eq!(remote.upserts.lock().unwrap().len(), 2);
     running.abort();
+}
+
+/// Asks to quit as soon as it is drawn.
+struct Quitter(bool);
+
+impl Foreground for Quitter {
+    fn tick(&mut self, _app: &mut App) -> Wish {
+        if std::mem::replace(&mut self.0, true) {
+            Wish::Continue
+        } else {
+            Wish::Quit
+        }
+    }
+}
+
+/// The app waits for the upload, then sends the edits made before it and the
+/// one queued behind it.
+#[tokio::test]
+async fn quitting_during_an_upload_still_sends_the_edits() {
+    let (base, received, answer) =
+        serve_status_after("201 Created", r#"{"id":"a1","filename":"report.pdf"}"#).await;
+    let remote = Arc::new(MockRemote::default());
+    let (service, tmp) = harness(remote.clone());
+    let store = service.store.clone();
+    // No pull: this server's rows know nothing of the upload.
+    *remote.full_offline.lock().unwrap() = true;
+    let synced = task(TASK_ID, "Synced");
+    store
+        .lock()
+        .await
+        .merge_snapshot(vec![synced.clone()])
+        .unwrap();
+    let file = tmp.path().join("report.pdf");
+    std::fs::write(&file, b"pdf").unwrap();
+    let (client, _tokens) = client_for(base);
+    let (cmd_tx, cmd_rx) = mpsc::channel(32);
+    let (tx, rx) = mpsc::channel(32);
+    let handler = StoreHandler {
+        store: store.clone(),
+        sync_cmd_tx: cmd_tx.clone(),
+        client: Some(client),
+    };
+    let mut app = App::new(vec![], vec![], vec![synced], vec![], None);
+    let parent = AttachParent::Task(TASK_ID.to_string());
+    app.enqueue_mutation(PendingMutation::UploadAttachment(parent, file));
+    app.enqueue_mutation(PendingMutation::UpdateNotes(
+        TASK_ID.to_string(),
+        "Last words".to_string(),
+    ));
+    let running = tokio::spawn(service.run(cmd_rx, tx));
+
+    let mut ui = Quitter(false);
+    let (_, ()) = tokio::join!(
+        process_next_mutation_in(&mut app, &handler, &mut ui),
+        async {
+            received.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            answer.send(()).unwrap();
+        }
+    );
+    assert!(app.loop_flags.should_quit);
+    while app.has_pending_mutations() {
+        process_next_mutation_in(&mut app, &handler, &mut ui).await;
+    }
+    drop(rx);
+    cmd_tx.send(SyncCommand::Shutdown).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("quits on its own")
+        .unwrap();
+
+    let body = {
+        let upserts = remote.upserts.lock().unwrap();
+        serde_json::to_value(&upserts.last().unwrap().2).unwrap()
+    };
+    assert_eq!(body["notes"], "Last words");
+    let store = store.lock().await;
+    assert_eq!(store.count_needing_sync(), 0);
+    let tasks = store.load_workspace().unwrap().tasks;
+    assert_eq!(tasks[0].attachments[0].id, "a1", "the upload is kept too");
+}
+
+/// Dropping a request that renews the sign-in could lose the new one.
+#[tokio::test]
+async fn quitting_waits_for_a_sign_in_being_renewed_and_no_longer() {
+    let remote = MockRemote::default();
+    remote.refreshing.store(true, Ordering::Relaxed);
+    let work = async {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        remote.refreshing.store(false, Ordering::Relaxed);
+        std::future::pending::<()>().await;
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(5);
+
+    let ended = tokio::time::timeout(Duration::from_secs(5), until(deadline, &remote, work))
+        .await
+        .expect("ends with the renewal");
+
+    assert!(ended.is_none());
+    assert!(!remote.refreshing.load(Ordering::Relaxed), "it finished");
 }
