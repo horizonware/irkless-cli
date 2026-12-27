@@ -526,8 +526,25 @@ async fn open_attachment(
         app.undo.feedback = Some("Opening attachments needs a connection".to_string());
         return;
     };
-    match client.fetch_attachment(&attachment.id).await {
-        Ok(bytes) => app.show_fetched_attachment(&attachment, Some(&bytes)),
+    // The download holds this loop (no key or redraw until it ends), so
+    // draw "Opening…" first: requeue once, download on the next tick. Reads
+    // are bounded: a size cap and a stall timeout.
+    if app.announce_download(&attachment) {
+        app.requeue_mutation_front(PendingMutation::OpenAttachment(parent, attachment));
+        return;
+    }
+    let limit = crate::app::attachments::viewer::download_limit(&attachment);
+    let stall = crate::app::attachments::viewer::DOWNLOAD_STALL;
+    match client
+        .download_attachment(&attachment.id, limit, stall)
+        .await
+    {
+        Ok(download) => {
+            if download.truncated {
+                log::debug!("download of {} stopped at the text cap", attachment.id);
+            }
+            app.show_fetched_attachment(&attachment, Some(&download.bytes));
+        }
         Err(e) if e.downcast_ref::<crate::api::AttachmentMissing>().is_some() => {
             app.apply_outcome(
                 handler

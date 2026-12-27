@@ -55,6 +55,8 @@ pub(crate) struct AttachUi {
     pub viewer: Option<viewer::ViewerState>,
     /// Files written for the system viewer; removed when the app exits.
     pub files: temp::ViewerFiles,
+    /// The attachment whose "Opening…" was drawn; its download runs next.
+    pub announced: Option<String>,
 }
 
 pub(crate) fn preview_cache_key(attachment_id: &str) -> String {

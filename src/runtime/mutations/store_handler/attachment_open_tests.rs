@@ -42,6 +42,11 @@ async fn a_downloaded_text_file_opens_in_the_viewer() {
         AttachParent::Task("t1".to_string()),
         attachment("a1", "plan.md"),
     ));
+    // First tick: only the "Opening…" line, drawn before the download.
+    assert!(process_next_mutation(&mut app, &h).await);
+    assert_eq!(app.undo.feedback.as_deref(), Some("Opening plan.md…"));
+    assert!(app.has_pending_mutations(), "requeued for the next tick");
+    // Next tick: the download.
     assert!(process_next_mutation(&mut app, &h).await);
 
     let request = server.await.unwrap();
@@ -72,6 +77,11 @@ async fn a_404_opens_nothing_and_writes_no_file() {
         AttachParent::Task("t1".to_string()),
         attachment("a1", "scan.pdf"),
     ));
+    assert!(process_next_mutation(&mut app, &h).await);
+    assert!(
+        app.has_pending_mutations(),
+        "requeued behind the Opening… line"
+    );
     assert!(process_next_mutation(&mut app, &h).await);
 
     assert!(matches!(app.input_mode, InputMode::Normal));

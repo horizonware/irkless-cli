@@ -19,11 +19,17 @@ const TEXT_EXTENSIONS: [&str; 13] = [
 
 /// Handed to the system viewer: documents, images, audio and video that the
 /// platform opens in a viewer, never formats that run code (no macro-enabled
-/// Office types, no HTML, no scripts, no installers).
-const SYSTEM_EXTENSIONS: [&str; 22] = [
+/// Office types, no HTML, no scripts, no installers). Left out on purpose:
+/// `rtf` and OpenDocument (`odt`/`ods`/`odp`), whose handlers have run
+/// embedded content, and `key`, which some Linux desktops hand to a PGP key
+/// importer. Files that go out are marked as downloaded (Mark of the Web).
+const SYSTEM_EXTENSIONS: [&str; 17] = [
     "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "mp3", "m4a", "wav", "mp4", "mov", "docx",
-    "xlsx", "pptx", "odt", "ods", "odp", "rtf", "pages", "numbers", "key",
+    "xlsx", "pptx", "pages", "numbers",
 ];
+
+/// The largest file handed to the system viewer: the server's upload cap.
+pub(crate) const SYSTEM_CAP_BYTES: usize = 100 * 1024 * 1024;
 
 /// The most text the viewer shows; longer files are cut with a note.
 pub(crate) const TEXT_CAP_BYTES: usize = 1024 * 1024;
@@ -196,7 +202,8 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
                 if c == '\n' {
                     return true;
                 }
-                if c == '\u{7}' {
+                // BEL, or C1 ST (U+009C), ends the string.
+                if c == '\u{7}' || c == '\u{9c}' {
                     break;
                 }
                 if c == '\u{1b}' && chars.peek() == Some(&'\\') {
@@ -212,14 +219,36 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
     false
 }
 
+/// Invisible marks that can reorder or hide what the eye sees: bidi
+/// embeddings, overrides, isolates and marks (LRM, RLM, ALM), and the
+/// zero-width space, joiners, word joiner and BOM. (A leading BOM is
+/// stripped before this; ZWJ emoji sequences show split.)
 const fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{061C}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Windows device names, which can't be a file's stem whatever follows.
+fn is_reserved_windows_stem(stem: &str) -> bool {
+    let upper = stem.trim().to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
 }
 
 /// The file name a downloaded attachment is written under: the stored
 /// name's last segment without its extension, reduced to ASCII letters,
 /// digits, `-`, `_` and spaces (anything else becomes `_`), at most 60
-/// chars, then `.` and the allowlisted `ext`. Never a path component.
+/// chars, then `.` and the allowlisted `ext`. Never a path component; a
+/// Windows device name (`CON`, `COM1`, …) becomes `attachment`.
 pub(crate) fn temp_file_name(filename: &str, ext: &str) -> String {
     let name = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
@@ -235,12 +264,39 @@ pub(crate) fn temp_file_name(filename: &str, ext: &str) -> String {
         .take(60)
         .collect();
     let cleaned = cleaned.trim_matches([' ', '_', '-']);
-    let stem = if cleaned.is_empty() {
+    let stem = if cleaned.is_empty() || is_reserved_windows_stem(cleaned) {
         "attachment"
     } else {
         cleaned
     };
     format!("{stem}.{ext}")
+}
+
+/// The macOS quarantine command for a downloaded file, as argv (no
+/// shell): `xattr -w com.apple.quarantine "0081;<hex time>;Irkless;" path`.
+/// Gatekeeper then treats the file as downloaded. Run on macOS only.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn quarantine_command(path: &str, unix_secs: u64) -> (&'static str, Vec<String>) {
+    (
+        "/usr/bin/xattr",
+        vec![
+            "-w".to_string(),
+            "com.apple.quarantine".to_string(),
+            format!("0081;{unix_secs:x};Irkless;"),
+            path.to_string(),
+        ],
+    )
+}
+
+/// The Windows Mark of the Web: the `Zone.Identifier` alternate data stream
+/// naming the Internet zone (3). Written on Windows only.
+#[cfg(any(windows, test))]
+pub(crate) const ZONE_IDENTIFIER: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// Where [`ZONE_IDENTIFIER`] is written for `path`: `<path>:Zone.Identifier`.
+#[cfg(any(windows, test))]
+pub(crate) fn zone_identifier_stream(path: &str) -> String {
+    format!("{path}:Zone.Identifier")
 }
 
 #[cfg(test)]
@@ -311,6 +367,9 @@ mod tests {
         assert_eq!(classify(Some("REPORT.PDF"), None), OpenKind::System("pdf"));
         assert_eq!(classify(Some("Notes.Md"), None), OpenKind::Text);
         assert_eq!(classify(Some("X.APP"), None), OpenKind::Blocked);
+        for name in ["a.rtf", "a.odt", "a.ods", "a.odp", "a.key", "a.KEY"] {
+            assert_eq!(classify(Some(name), None), OpenKind::Blocked, "{name}");
+        }
     }
 
     #[test]
@@ -446,6 +505,75 @@ mod tests {
         assert_eq!(sanitize("ab\u{202E}cd\u{2066}"), "ab\u{FFFD}cd\u{FFFD}");
         assert_eq!(sanitize("\tx"), "    x");
         assert_eq!(sanitize_line("two\nlines\u{1b}[1m"), "two lines");
+    }
+
+    #[test]
+    fn invisible_marks_and_zero_width_characters_are_shown() {
+        for c in [
+            '\u{200E}', '\u{200F}', '\u{061C}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}',
+            '\u{FEFF}',
+        ] {
+            assert_eq!(
+                sanitize(&format!("a{c}b")),
+                "a\u{FFFD}b",
+                "{:04X}",
+                c as u32
+            );
+        }
+        // Only a leading BOM is dropped silently.
+        assert_eq!(
+            prepare_text("\u{FEFF}a\u{FEFF}b".as_bytes()).unwrap().lines,
+            ["a\u{FFFD}b"]
+        );
+    }
+
+    #[test]
+    fn an_osc_ends_at_a_c1_string_terminator() {
+        assert_eq!(sanitize("a\u{1b}]0;title\u{9c}visible"), "avisible");
+        assert_eq!(sanitize("a\u{1b}P1$q\u{9c}b"), "ab");
+    }
+
+    #[test]
+    fn windows_device_names_never_become_file_names() {
+        for name in [
+            "CON.pdf",
+            "con.pdf",
+            "Prn.png",
+            "aux.docx",
+            "NUL.mp3",
+            "com1.pdf",
+            "COM9.pdf",
+            "lpt1.pdf",
+            "LPT9.xlsx",
+            "con .pdf",
+            "../nul.pdf",
+        ] {
+            assert_eq!(temp_file_name(name, "pdf"), "attachment.pdf", "{name}");
+        }
+        assert_eq!(temp_file_name("com10.pdf", "pdf"), "com10.pdf");
+        assert_eq!(temp_file_name("console.pdf", "pdf"), "console.pdf");
+        assert_eq!(temp_file_name("con.txt.pdf", "pdf"), "con_txt.pdf");
+        assert_eq!(temp_file_name("COM0.pdf", "pdf"), "COM0.pdf");
+    }
+
+    #[test]
+    fn the_mark_of_the_web_is_built_without_a_shell() {
+        let (program, args) = quarantine_command("/tmp/x y;rm.pdf", 0x6789_abcd);
+        assert_eq!(program, "/usr/bin/xattr");
+        assert_eq!(
+            args,
+            [
+                "-w",
+                "com.apple.quarantine",
+                "0081;6789abcd;Irkless;",
+                "/tmp/x y;rm.pdf"
+            ]
+        );
+        assert_eq!(ZONE_IDENTIFIER, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(
+            zone_identifier_stream(r"C:\t\a.pdf"),
+            r"C:\t\a.pdf:Zone.Identifier"
+        );
     }
 
     #[test]

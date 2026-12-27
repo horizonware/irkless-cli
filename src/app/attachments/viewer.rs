@@ -12,9 +12,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
 
 use super::{App, InfoItem, InputMode, preview_cache_key};
+use crate::api::DownloadLimit;
 use crate::app::AccountMode;
 use crate::core::attachment_open::{
-    OpenKind, TEXT_CAP_BYTES, TextDoc, classify, extension, prepare_text, sanitize_line,
+    OpenKind, SYSTEM_CAP_BYTES, TEXT_CAP_BYTES, TextDoc, classify, extension, prepare_text,
+    sanitize_line,
 };
 use crate::models::Attachment;
 
@@ -155,6 +157,22 @@ impl App {
             ));
             return true;
         }
+        let too_big = att
+            .size
+            .and_then(|n| usize::try_from(n).ok())
+            .is_some_and(|n| n > SYSTEM_CAP_BYTES);
+        if too_big
+            && matches!(
+                classify(att.filename.as_deref(), att.mime_type.as_deref()),
+                OpenKind::System(_)
+            )
+        {
+            self.undo.feedback = Some(format!(
+                "{name} is too large to open (over {} MiB)",
+                SYSTEM_CAP_BYTES / (1024 * 1024)
+            ));
+            return true;
+        }
         let have_bytes = self.attach.files.existing(&att.id).is_some()
             || self
                 .image_preview
@@ -166,6 +184,20 @@ impl App {
         }
         self.undo.feedback = Some(format!("Opening {name}…"));
         self.enqueue_mutation(crate::app::PendingMutation::OpenAttachment(parent, att));
+        true
+    }
+
+    /// Before a download, which holds the event loop: say "Opening…" and
+    /// return true the first time, so the caller requeues the open and the
+    /// screen is drawn with the message before the wait starts. False once
+    /// announced (the download goes ahead).
+    pub(crate) fn announce_download(&mut self, att: &Attachment) -> bool {
+        if self.attach.announced.as_deref() == Some(att.id.as_str()) {
+            self.attach.announced = None;
+            return false;
+        }
+        self.attach.announced = Some(att.id.clone());
+        self.undo.feedback = Some(format!("Opening {}…", display_name(att)));
         true
     }
 
@@ -192,6 +224,13 @@ impl App {
                     return;
                 };
                 match prepare_text(bytes) {
+                    // Another modal opened while it downloaded: don't take
+                    // its keys away.
+                    Ok(_) if !matches!(self.input_mode, InputMode::Normal) => {
+                        self.undo.feedback = Some(format!(
+                            "{name} is ready: press Enter on it again to read it"
+                        ));
+                    }
                     Ok(doc) => {
                         self.attach.viewer = Some(ViewerState::new(&name, doc));
                         self.input_mode = InputMode::AttachmentViewer;
@@ -271,6 +310,18 @@ impl App {
         }
     }
 }
+
+/// How much of `att` to download: the text viewer's cap (and a little more,
+/// to tell a cut file), or the system viewer's refusal limit.
+pub(crate) fn download_limit(att: &Attachment) -> DownloadLimit {
+    match classify(att.filename.as_deref(), att.mime_type.as_deref()) {
+        OpenKind::Text => DownloadLimit::Truncate(TEXT_CAP_BYTES + 4),
+        OpenKind::System(_) | OpenKind::Blocked => DownloadLimit::Refuse(SYSTEM_CAP_BYTES),
+    }
+}
+
+/// The longest a download may wait for the server, or between two chunks.
+pub(crate) const DOWNLOAD_STALL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The note under a cut file.
 pub(crate) fn truncated_note() -> String {

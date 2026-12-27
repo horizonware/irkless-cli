@@ -10,9 +10,15 @@
 //! The system viewer opens the file asynchronously, so nothing is deleted
 //! when the opener returns. The run's directory goes when [`ViewerFiles`] is
 //! dropped (the app exits, whichever way it boots); directories a crashed run
-//! left behind are swept at the next start once they are a day old
-//! ([`ViewerFiles::sweep_stale`]). Only directories with the prefix are ever
-//! touched. A viewer still reading a file when the app quits may lose it.
+//! left behind are swept at the next start once they are two days old
+//! ([`ViewerFiles::sweep_stale`]). A run marks its directory alive (the
+//! `.alive` file's mtime) on every open, so another instance's sweep spares
+//! a long-running one. Only directories with the prefix are ever touched. A
+//! viewer still reading a file when the app quits may lose it.
+//!
+//! Before the system viewer gets a file it is marked as downloaded (Mark of
+//! the Web): the quarantine xattr on macOS, the `Zone.Identifier` stream on
+//! Windows. A failed mark is logged and the file still opens.
 
 use std::collections::HashMap;
 use std::fs;
@@ -27,8 +33,12 @@ use crate::core::attachment_open::temp_file_name;
 /// Names every directory this feature creates, and nothing else.
 pub(crate) const TEMP_PREFIX: &str = "irkless-attachments-";
 
-/// How old a left-behind directory must be before a later start removes it.
-pub(crate) const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a left-behind directory must have been idle (neither it nor its
+/// `.alive` mark changed) before a later start removes it.
+pub(crate) const STALE_AFTER: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+
+/// The file whose mtime says a run still uses its directory.
+const ALIVE_MARK: &str = ".alive";
 
 /// Opens a written file with the system handler. Injected so tests never
 /// launch a real viewer.
@@ -107,9 +117,31 @@ impl ViewerFiles {
         Ok(path)
     }
 
-    /// Hand `path` to the system viewer.
+    /// Hand `path` to the system viewer, marking the run dir alive first.
     pub(crate) fn open(&self, path: &Path) -> std::io::Result<()> {
+        self.touch();
         (self.opener)(path)
+    }
+
+    /// Set the run dir's `.alive` mark to now, so no other instance sweeps it.
+    fn touch(&self) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let mark = dir.join(ALIVE_MARK);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Err(e) = options
+            .open(&mark)
+            .and_then(|f| f.set_modified(SystemTime::now()))
+        {
+            log::warn!("mark attachment temp dir {} alive: {e}", dir.display());
+        }
     }
 
     /// Remove directories under the root that carry [`TEMP_PREFIX`], are real
@@ -132,9 +164,14 @@ impl ViewerFiles {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
+            // Idle since the later of the dir's and its `.alive` mark's mtime.
+            let alive = fs::symlink_metadata(path.join(ALIVE_MARK))
+                .ok()
+                .and_then(|m| m.modified().ok());
             let stale = meta
                 .modified()
                 .ok()
+                .max(alive)
                 .and_then(|m| now.duration_since(m).ok())
                 .is_some_and(|age| age > max_age);
             if !meta.is_dir() || !stale {
@@ -168,6 +205,7 @@ impl ViewerFiles {
             .join(format!("{TEMP_PREFIX}{}", uuid::Uuid::new_v4().simple()));
         create_private_dir(&dir)?;
         self.dir = Some(dir.clone());
+        self.touch();
         Ok(dir)
     }
 }
@@ -217,6 +255,7 @@ fn spawn_system_opener(path: &Path) -> std::io::Result<()> {
     let target = path
         .to_str()
         .ok_or_else(|| std::io::Error::other("temp path is not UTF-8"))?;
+    mark_downloaded(target);
     let (program, args) = crate::core::links::opener_command(target);
     let mut child = std::process::Command::new(program)
         .args(&args)
@@ -226,6 +265,39 @@ fn spawn_system_opener(path: &Path) -> std::io::Result<()> {
         .spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// Mark `path` as downloaded from the internet so the platform treats it
+/// with caution. Best effort: a failure is logged, never blocks the open.
+#[cfg(not(test))]
+fn mark_downloaded(path: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let secs = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let (program, args) = crate::core::attachment_open::quarantine_command(path, secs);
+        match std::process::Command::new(program)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => log::warn!("quarantine {path}: xattr exited {status}"),
+            Err(e) => log::warn!("quarantine {path}: {e}"),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use crate::core::attachment_open::{ZONE_IDENTIFIER, zone_identifier_stream};
+        if let Err(e) = fs::write(zone_identifier_stream(path), ZONE_IDENTIFIER) {
+            log::warn!("mark {path} as downloaded: {e}");
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = path;
 }
 
 #[cfg(test)]
@@ -356,6 +428,44 @@ mod tests {
             fs::symlink_metadata(&link).is_ok(),
             "symlinks are left alone"
         );
+    }
+
+    #[test]
+    fn a_fresh_alive_mark_spares_an_old_directory() {
+        let root = TempDir::new().unwrap();
+        let busy = root.path().join(format!("{TEMP_PREFIX}busy"));
+        fs::create_dir(&busy).unwrap();
+        let later = SystemTime::now() + STALE_AFTER + Duration::from_secs(60);
+        // Another long-running instance touched its mark just before `later`.
+        fs::File::create(busy.join(ALIVE_MARK))
+            .unwrap()
+            .set_modified(later - Duration::from_secs(5))
+            .unwrap();
+        let files = files(&root);
+        assert_eq!(files.sweep_stale(STALE_AFTER, later), 0);
+        assert!(busy.exists());
+        // A day idle is no longer enough to sweep.
+        let a_day = SystemTime::now() + Duration::from_secs(25 * 60 * 60);
+        fs::remove_file(busy.join(ALIVE_MARK)).unwrap();
+        assert_eq!(files.sweep_stale(STALE_AFTER, a_day), 0);
+        assert_eq!(files.sweep_stale(STALE_AFTER, later), 1);
+    }
+
+    #[test]
+    fn opening_marks_the_run_dir_alive() {
+        let root = TempDir::new().unwrap();
+        let mut files = ViewerFiles::new(root.path().to_path_buf(), Box::new(|_| Ok(())));
+        let path = files.write("a1", "r.pdf", "pdf", b"x").unwrap();
+        let mark = files.dir().unwrap().join(ALIVE_MARK);
+        fs::File::options()
+            .write(true)
+            .open(&mark)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        files.open(&path).unwrap();
+        let touched = fs::metadata(&mark).unwrap().modified().unwrap();
+        assert!(touched > SystemTime::UNIX_EPOCH + Duration::from_secs(1));
     }
 
     #[test]

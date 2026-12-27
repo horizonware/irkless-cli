@@ -253,3 +253,59 @@ fn the_keymap_documents_the_viewer() {
         && b.label() == "Enter"
         && b.desc.contains("open the attachment")));
 }
+
+#[test]
+fn a_file_over_the_system_cap_is_refused_before_downloading() {
+    let mut big = att("a1", "film.mov");
+    big.size = Some(101 * 1024 * 1024);
+    let mut app = app_on(big);
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        feedback(&app),
+        "film.mov is too large to open (over 100 MiB)"
+    );
+    assert!(app.take_next_mutation().is_none());
+
+    // A large text file is fine: only its first 1 MiB is ever read.
+    let mut log = att("a2", "huge.log");
+    log.size = Some(2 * 1024 * 1024 * 1024);
+    let mut app = app_on(log);
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.take_next_mutation().is_some());
+    assert_eq!(
+        super::viewer::download_limit(&att("a2", "huge.log")),
+        crate::api::DownloadLimit::Truncate(crate::core::attachment_open::TEXT_CAP_BYTES + 4)
+    );
+    assert_eq!(
+        super::viewer::download_limit(&att("a1", "film.mov")),
+        crate::api::DownloadLimit::Refuse(crate::core::attachment_open::SYSTEM_CAP_BYTES)
+    );
+}
+
+#[test]
+fn a_download_is_announced_once_before_it_runs() {
+    let mut app = app_on(att("a1", "plan.md"));
+    assert!(app.announce_download(&att("a1", "plan.md")));
+    assert_eq!(feedback(&app), "Opening plan.md…");
+    assert!(
+        !app.announce_download(&att("a1", "plan.md")),
+        "then it runs"
+    );
+    assert!(
+        app.announce_download(&att("a1", "plan.md")),
+        "a reopen announces again"
+    );
+}
+
+#[test]
+fn a_text_file_landing_under_another_modal_does_not_take_over() {
+    let mut app = app_on(att("a1", "notes.md"));
+    app.input_mode = InputMode::EditingNotes;
+    app.show_fetched_attachment(&att("a1", "notes.md"), Some(b"hello"));
+    assert!(matches!(app.input_mode, InputMode::EditingNotes));
+    assert!(app.attach.viewer.is_none());
+    assert_eq!(
+        feedback(&app),
+        "notes.md is ready: press Enter on it again to read it"
+    );
+}

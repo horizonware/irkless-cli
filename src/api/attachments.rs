@@ -29,6 +29,31 @@ impl std::fmt::Display for AttachmentMissing {
 
 impl std::error::Error for AttachmentMissing {}
 
+/// How much of a download to keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DownloadLimit {
+    /// Keep the first this-many bytes and stop reading.
+    Truncate(usize),
+    /// Fail if the file is longer than this.
+    Refuse(usize),
+}
+
+impl DownloadLimit {
+    const fn bytes(self) -> usize {
+        match self {
+            Self::Truncate(n) | Self::Refuse(n) => n,
+        }
+    }
+}
+
+/// A download read under a [`DownloadLimit`].
+#[derive(Debug)]
+pub(crate) struct CappedDownload {
+    pub bytes: Vec<u8>,
+    /// More followed `bytes` and was never read.
+    pub truncated: bool,
+}
+
 /// Uploads get their own timeout: the shared client has none.
 pub(super) const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -90,6 +115,68 @@ impl Client {
             return Err(anyhow::anyhow!(server_error_text("Upload", status, &body)));
         }
         serde_json::from_str(&body).context("Upload succeeded but the reply was unreadable")
+    }
+
+    /// `GET /api/attachments/{id}/download`, read in chunks: at most
+    /// `limit` bytes are kept, and each wait (the response, every chunk) is
+    /// bounded by `stall`. [`DownloadLimit::Truncate`] stops reading past the
+    /// limit and marks the result cut; [`DownloadLimit::Refuse`] fails
+    /// instead. A 404 is [`AttachmentMissing`].
+    pub(crate) async fn download_attachment(
+        &self,
+        attachment_id: &str,
+        limit: DownloadLimit,
+        stall: Duration,
+    ) -> Result<CappedDownload> {
+        let url = format!("{}/attachments/{attachment_id}/download", self.base_url);
+        let request = self
+            .authed_request_builder(reqwest::Method::GET, &url)
+            .await?
+            .send();
+        let mut resp = tokio::time::timeout(stall, request)
+            .await
+            .map_err(|_| anyhow::anyhow!("Download stalled: no answer from the server"))?
+            .map_err(|e| anyhow::anyhow!(describe_send_error("Download", &e)))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(AttachmentMissing.into());
+        }
+        if !status.is_success() {
+            let body = tokio::time::timeout(stall, resp.text())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            return Err(anyhow::anyhow!(server_error_text(
+                "Download", status, &body
+            )));
+        }
+        let cap = limit.bytes();
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = tokio::time::timeout(stall, resp.chunk())
+                .await
+                .map_err(|_| anyhow::anyhow!("Download stalled"))?
+                .context("Download was cut short")?;
+            let Some(chunk) = chunk else {
+                return Ok(CappedDownload {
+                    bytes,
+                    truncated: false,
+                });
+            };
+            let room = cap.saturating_sub(bytes.len());
+            if chunk.len() > room {
+                if let DownloadLimit::Refuse(_) = limit {
+                    anyhow::bail!("The file is larger than {} MiB", cap / (1024 * 1024));
+                }
+                bytes.extend_from_slice(&chunk[..room]);
+                return Ok(CappedDownload {
+                    bytes,
+                    truncated: true,
+                });
+            }
+            bytes.extend_from_slice(&chunk);
+        }
     }
 
     /// `GET /api/attachments/{id}/download`: the file's bytes. A 404 is
@@ -333,5 +420,101 @@ mod tests {
     #[test]
     fn uploads_have_a_two_minute_timeout() {
         assert_eq!(UPLOAD_TIMEOUT, Duration::from_secs(120));
+    }
+
+    fn ok_response(body: &[u8]) -> Vec<u8> {
+        let mut r = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        r.extend_from_slice(body);
+        r
+    }
+
+    const STALL: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn a_capped_download_stops_reading_past_the_limit() {
+        let body = vec![b'a'; 3 * 1024 * 1024];
+        let (base, _server) = crate::api::test_server::serve_raw(ok_response(&body)).await;
+        let (client, _tokens) = client_for(base);
+        let got = client
+            .download_attachment("a1", DownloadLimit::Truncate(1024 * 1024 + 8), STALL)
+            .await
+            .unwrap();
+        assert!(got.truncated);
+        assert_eq!(got.bytes.len(), 1024 * 1024 + 8);
+    }
+
+    #[tokio::test]
+    async fn a_small_download_is_whole() {
+        let (base, server) = crate::api::test_server::serve_raw(ok_response(b"hello")).await;
+        let (client, _tokens) = client_for(base);
+        let got = client
+            .download_attachment("a1", DownloadLimit::Refuse(1024), STALL)
+            .await
+            .unwrap();
+        assert!(!got.truncated);
+        assert_eq!(got.bytes, b"hello");
+        assert!(
+            server
+                .await
+                .unwrap()
+                .starts_with("GET /attachments/a1/download")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_download_over_a_refusing_limit_fails() {
+        let body = vec![b'x'; 4096];
+        let (base, _server) = crate::api::test_server::serve_raw(ok_response(&body)).await;
+        let (client, _tokens) = client_for(base);
+        let err = client
+            .download_attachment("a1", DownloadLimit::Refuse(1024), STALL)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("larger than"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn a_download_that_stops_sending_is_abandoned() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nfirst";
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            // Never send the rest.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        let (client, _tokens) = client_for(format!("http://{addr}"));
+        let started = std::time::Instant::now();
+        let err = client
+            .download_attachment(
+                "a1",
+                DownloadLimit::Refuse(1024),
+                Duration::from_millis(300),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("stalled"), "{err:#}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_404_capped_download_is_attachment_missing() {
+        let (base, _server) = serve_once("404 Not Found", r#"{"detail":"gone"}"#).await;
+        let (client, _tokens) = client_for(base);
+        let err = client
+            .download_attachment("a1", DownloadLimit::Truncate(10), STALL)
+            .await
+            .unwrap_err();
+        assert!(err.downcast_ref::<AttachmentMissing>().is_some(), "{err:#}");
     }
 }
