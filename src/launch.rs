@@ -303,15 +303,15 @@ async fn run_tui_online(
         Some(store),
     )
     .await;
-    finish_tui(looped)?;
+    let finished = finish_tui(looped);
 
-    // Shutdown sync service
+    // Shut the sync service down on the error path too, then report it.
     if let Some(sync_handle) = sync_handle {
         let _ = sync_cmd_tx.send(sync::SyncCommand::Shutdown).await;
         let _ = sync_handle.await;
     }
 
-    Ok(())
+    finished
 }
 
 /// Run TUI with mock data (no API connection needed)

@@ -1,7 +1,7 @@
 //! Terminal setup and the shared TUI event loop.
 
 use anyhow::Result;
-use log::{debug, warn};
+use log::{debug, error, warn};
 use ratatui::crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -45,6 +45,7 @@ pub(crate) async fn run_event_loop(
     let no_color = crate::theme::no_color::no_color_from_env();
 
     loop {
+        note_background_panic(app);
         // --- Periodic full redraw to clear visual artifacts ---
         if last_full_redraw.elapsed() >= REDRAW_INTERVAL {
             app.loop_flags.needs_clear = true;
@@ -272,21 +273,60 @@ static PANIC_HOOK: Once = Once::new();
 /// only then (a terminal that refused it would fail the disable too).
 static BRACKETED_PASTE: AtomicBool = AtomicBool::new(false);
 
-/// Install, once, a panic hook that hands the terminal back before the panic
-/// message prints, then chains to the hook that was there before. Without it
-/// a panic leaves the shell in raw mode on the alternate screen.
+/// Set by the panic hook when a thread other than the UI one (the sync task
+/// on a tokio worker) panics while the TUI is up; the event loop reports it.
+static BACKGROUND_PANIC: AtomicBool = AtomicBool::new(false);
+
+/// Status line after a background panic. The only background task is the
+/// sync service, so that is what stopped.
+const SYNC_STOPPED: &str = "Sync stopped unexpectedly; restart Irkless (details in irkless.log)";
+
+/// Install, once, a panic hook. On the UI thread it hands the terminal back
+/// before the panic message prints, then chains to the previous hook —
+/// without it a panic leaves the shell in raw mode on the alternate screen.
+/// On any other thread while the TUI is up, printing would scribble over the
+/// UI, so the panic goes to the log and the event loop is told instead.
 fn install_panic_hook() {
     PANIC_HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            let tui_active = TUI_ACTIVE.load(Ordering::Relaxed);
             let on_tui_thread = TUI_THREAD.get() == Some(&std::thread::current().id());
-            if on_tui_thread && TUI_ACTIVE.load(Ordering::Relaxed) {
+            if tui_active && !on_tui_thread {
+                let thread = std::thread::current();
+                let payload = info.payload();
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("(non-string panic payload)");
+                let location = info
+                    .location()
+                    .map_or_else(|| "unknown location".to_string(), ToString::to_string);
+                error!(
+                    "[panic] thread {} panicked at {location}: {message}",
+                    thread.name().unwrap_or("<unnamed>")
+                );
+                BACKGROUND_PANIC.store(true, Ordering::Relaxed);
+                return;
+            }
+            if on_tui_thread && tui_active {
                 // Best effort: nothing more can be done about a failure here.
                 let _ = restore_terminal();
             }
             previous(info);
         }));
     });
+}
+
+/// Report a background panic once: redraw from scratch (in case anything
+/// reached the screen) and say on the status line that sync stopped.
+fn note_background_panic(app: &mut App) {
+    if BACKGROUND_PANIC.swap(false, Ordering::Relaxed) {
+        app.loop_flags.needs_clear = true;
+        app.sync.status = SyncStatus::Failed;
+        app.undo.feedback = Some(SYNC_STOPPED.to_string());
+    }
 }
 
 /// Setup terminal for TUI mode.
@@ -447,6 +487,20 @@ mod tests {
 
     /// The protocol starts reporting releases; dispatching them would fire
     /// every binding twice.
+    #[test]
+    fn a_background_panic_clears_the_screen_and_says_sync_stopped() {
+        let mut app = blank_app();
+        note_background_panic(&mut app);
+        assert!(app.undo.feedback.is_none(), "nothing to report yet");
+
+        BACKGROUND_PANIC.store(true, Ordering::Relaxed);
+        note_background_panic(&mut app);
+        assert!(app.loop_flags.needs_clear, "the stray panic text is wiped");
+        assert_eq!(app.undo.feedback.as_deref(), Some(SYNC_STOPPED));
+        assert_eq!(app.sync.status, SyncStatus::Failed);
+        assert!(!BACKGROUND_PANIC.load(Ordering::Relaxed), "reported once");
+    }
+
     #[test]
     fn release_events_are_not_dispatched() {
         let mut app = blank_app();
