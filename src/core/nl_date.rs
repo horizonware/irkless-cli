@@ -33,6 +33,12 @@
 
 use chrono::{Datelike, NaiveDate, TimeZone, Utc, Weekday};
 
+use crate::core::month::{add_days, is_storable};
+
+/// Longest run of digits handed to the fallback: enough for any date or
+/// time, too short to overflow its arithmetic.
+const MAX_FALLBACK_DIGITS: usize = 6;
+
 /// What a date field's raw text means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateInput {
@@ -65,7 +71,8 @@ pub(crate) fn interpret(input: &str, today: NaiveDate) -> DateInput {
         .or_else(|| keyword(&text, today))
         .or_else(|| weekday(&text, today))
         .or_else(|| offset(&text, today))
-        .or_else(|| fallback(raw, today));
+        .or_else(|| fallback(raw, today))
+        .filter(|date| is_storable(*date));
     match resolved {
         Some(date) => DateInput::Resolved(date),
         None => DateInput::Unparsed,
@@ -253,13 +260,13 @@ fn offset(text: &str, today: NaiveDate) -> Option<NaiveDate> {
         "a" | "an" | "one" => 1,
         n => n.parse().ok()?,
     };
-    let count = if back { -count } else { count };
+    let count = if back { count.checked_neg()? } else { count };
     match unit.trim_end_matches('s') {
-        "day" => Some(today + chrono::Duration::days(count)),
-        "week" => Some(today + chrono::Duration::days(count * 7)),
-        "fortnight" => Some(today + chrono::Duration::days(count * 14)),
+        "day" => add_days(today, count),
+        "week" => add_days(today, count.checked_mul(7)?),
+        "fortnight" => add_days(today, count.checked_mul(14)?),
         "month" => add_months(today, count),
-        "year" => add_months(today, count * 12),
+        "year" => add_months(today, count.checked_mul(12)?),
         _ => None,
     }
 }
@@ -268,7 +275,10 @@ fn offset(text: &str, today: NaiveDate) -> Option<NaiveDate> {
 /// `DateTime` for "now"; midday UTC keeps the arithmetic clear of any
 /// day-boundary rounding.
 fn fallback(raw: &str, today: NaiveDate) -> Option<NaiveDate> {
-    if mentions_month(&raw.to_lowercase()) {
+    // `interim` does unchecked arithmetic on the numbers it reads.
+    let too_long = |run: &str| run.len() > MAX_FALLBACK_DIGITS;
+    if mentions_month(&raw.to_lowercase()) || raw.split(|c: char| !c.is_ascii_digit()).any(too_long)
+    {
         return None;
     }
     let noon = today.and_hms_opt(12, 0, 0)?;
@@ -282,7 +292,8 @@ fn fallback(raw: &str, today: NaiveDate) -> Option<NaiveDate> {
 /// long enough and clamping to its last day where it isn't (31 Jan + 1 month
 /// = 28/29 Feb).
 pub(crate) fn add_months(date: NaiveDate, months: i64) -> Option<NaiveDate> {
-    let zero_based = i64::from(date.year()) * 12 + i64::from(date.month0()) + months;
+    let zero_based =
+        (i64::from(date.year()) * 12 + i64::from(date.month0())).checked_add(months)?;
     let year = i32::try_from(zero_based.div_euclid(12)).ok()?;
     let month = u32::try_from(zero_based.rem_euclid(12)).ok()? + 1;
     let day = date.day().min(days_in_month(year, month)?);
@@ -290,14 +301,8 @@ pub(crate) fn add_months(date: NaiveDate, months: i64) -> Option<NaiveDate> {
 }
 
 pub(crate) fn days_in_month(year: i32, month: u32) -> Option<u32> {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
     let first = NaiveDate::from_ymd_opt(year, month, 1)?;
-    let next_first = NaiveDate::from_ymd_opt(next_year, next_month, 1)?;
-    u32::try_from((next_first - first).num_days()).ok()
+    Some(u32::from(first.num_days_in_month()))
 }
 
 #[cfg(test)]
@@ -327,6 +332,37 @@ mod tests {
     fn blank_input_is_empty_not_unparsed() {
         assert_eq!(on(""), DateInput::Empty);
         assert_eq!(on("   "), DateInput::Empty);
+    }
+
+    #[test]
+    fn a_date_outside_years_1_to_9999_is_unparsed() {
+        for text in [
+            "in 9999999999999 days",
+            "9999999999999 days ago",
+            "in 999999999 weeks",
+            "in 9223372036854775807 weeks",
+            "in 9223372036854775807 fortnights",
+            "-9223372036854775808 days ago",
+            "in 9223372036854775807 months",
+            "in 9223372036854775807 years",
+            "in 25769803776 months",
+            "in 300000 years",
+            "in 9000 years",
+            "3000 years ago",
+            "99999999999999999999 days",
+            "9999999999999999 hours",
+            "in 9999999999999 mins",
+            "in 999999 centuries",
+            "0000-01-01",
+            "+10000-01-01",
+            "-0001-01-01",
+            "1 jan 99999999999",
+        ] {
+            assert_eq!(on(text), DateInput::Unparsed, "{text}");
+        }
+        assert_eq!(date("9999-12-31"), ymd(9999, 12, 31));
+        assert_eq!(date("0001-01-01"), ymd(1, 1, 1));
+        assert_eq!(date("in 5000 weeks"), ymd(2122, 5, 31));
     }
 
     #[test]

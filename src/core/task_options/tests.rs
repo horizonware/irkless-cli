@@ -226,6 +226,19 @@ fn due_offset_counts_local_calendar_days() {
     assert_eq!(f.due_date.as_deref(), Some("2026-09-24T00:00:00Z"));
 }
 
+#[test]
+fn a_due_offset_past_the_calendar_gives_no_due_date() {
+    for days in [u32::MAX, 4_000_000] {
+        let action = CreateTaskAction {
+            due_offset_days: Some(days),
+            ..chase()
+        };
+        let source = with_action("s", &action);
+        let f = build_follow_up(&source, &action, &ws(vec![]), AT, "0|i".into());
+        assert_eq!(f.due_date, None, "{days}");
+    }
+}
+
 use chrono::TimeZone;
 
 // ─── 1.4 unmodified ─────────────────────────────────────────────────────────

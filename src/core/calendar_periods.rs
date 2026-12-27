@@ -51,6 +51,7 @@ pub(crate) fn completion_day<Tz: TimeZone>(value: &str, tz: &Tz) -> Option<Naive
         .map(|at| at.with_timezone(tz).date_naive())
         .ok()
         .or_else(|| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        .filter(|day| crate::core::month::is_storable(*day))
 }
 
 /// The first day of the week holding `day`.
@@ -274,6 +275,7 @@ mod tests {
         // A bare date is that day, in any zone.
         assert_eq!(completion_day("2026-09-30", &la), Some(d(2026, 9, 30)));
         assert_eq!(completion_day("not a date", &la), None);
+        assert_eq!(completion_day("+262142-12-31", &la), None, "past 9999");
     }
 
     // ── cumulative starts (web calendarPeriods.test.ts) ──────────────────

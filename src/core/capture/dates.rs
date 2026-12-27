@@ -11,6 +11,7 @@
 use chrono::{Datelike, NaiveDate, Weekday};
 
 use super::{Piece, Scan, Span};
+use crate::core::month::{add_days, is_storable};
 use crate::core::nl_date::add_months;
 
 /// The longest date phrase the scanner will consider, in words
@@ -138,7 +139,7 @@ fn split_marker(words: &[Word]) -> Option<(bool, Vec<&str>)> {
 /// `in` is required), and `now` / `tom` / `tod`, which are a word and two
 /// names. `nl_date` accepts all of those because there it is the whole field.
 fn resolve(words: &[&str], today: NaiveDate) -> Option<NaiveDate> {
-    match words {
+    let date = match words {
         [one] => iso(one)
             .or_else(|| slashed(one, today))
             .or_else(|| keyword(one, today))
@@ -149,7 +150,8 @@ fn resolve(words: &[&str], today: NaiveDate) -> Option<NaiveDate> {
         [a, b, c] => offset(a, b, c, today).or_else(|| day_month(a, b, Some(c), today)),
         [a, b, c, "time"] => offset(a, b, c, today),
         _ => None,
-    }
+    };
+    date.filter(|date| is_storable(*date))
 }
 
 fn iso(text: &str) -> Option<NaiveDate> {
@@ -225,11 +227,11 @@ fn offset(first: &str, count: &str, unit: &str, today: NaiveDate) -> Option<Naiv
         number => number.parse().ok()?,
     };
     match unit.trim_end_matches('s') {
-        "day" => Some(today + chrono::Duration::days(count)),
-        "week" => Some(today + chrono::Duration::days(count * 7)),
-        "fortnight" => Some(today + chrono::Duration::days(count * 14)),
+        "day" => add_days(today, count),
+        "week" => add_days(today, count.checked_mul(7)?),
+        "fortnight" => add_days(today, count.checked_mul(14)?),
         "month" => add_months(today, count),
-        "year" => add_months(today, count * 12),
+        "year" => add_months(today, count.checked_mul(12)?),
         _ => None,
     }
 }
@@ -391,6 +393,29 @@ mod tests {
         let targets = vec![CaptureTarget::new("Inbox", TargetKind::Location)];
         parse(line, today(), &[], &targets)
     }
+
+    #[test]
+    fn a_date_outside_years_1_to_9999_stays_in_the_title() {
+        for text in [
+            "in 9999999999999 days",
+            "in 999999999 weeks",
+            "in 9223372036854775807 weeks",
+            "in 9223372036854775807 fortnights",
+            "in 9223372036854775807 months",
+            "in 9223372036854775807 years",
+            "in 9000 years",
+            "0000-01-01",
+            "+10000-01-01",
+            "1/1/0000",
+        ] {
+            let line = format!("buy milk {text}");
+            let parsed = on(&line);
+            assert_eq!(parsed.title, line);
+            assert_eq!((parsed.due, parsed.defer), (None, None), "{text}");
+        }
+        assert_eq!(on("x 9999-12-31").due, Some(ymd_on(9999, 12, 31)));
+    }
+
     // -- dates: recognition -------------------------------------------------
 
     #[test]
