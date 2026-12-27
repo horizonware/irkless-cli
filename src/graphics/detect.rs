@@ -9,7 +9,11 @@
 use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
+use ratatui::crossterm::event::KeyEvent;
+
 use super::Protocol;
+use super::late_reply::LateReply;
+use super::typed::typed_keys;
 
 /// Set to anything but an empty value to never show images.
 const OPT_OUT: &str = "IRKLESS_NO_IMAGES";
@@ -22,7 +26,9 @@ pub(super) const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b
 pub(crate) enum Answer {
     /// It takes kitty graphics.
     Graphics,
-    /// It answered DA1 only, or refused the query.
+    /// It said no.
+    Refused,
+    /// It answered DA1 only. Some answer that at once and the query later.
     NoGraphics,
     /// No DA1 in time. A late reply can still arrive.
     Silent,
@@ -30,20 +36,30 @@ pub(crate) enum Answer {
     NotAsked,
 }
 
-/// The outcome of [`detect`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Detected {
-    pub protocol: Option<Protocol>,
-    /// The terminal was asked and hasn't finished answering: guard the
-    /// keyboard with [`super::late_reply::LateReply`].
-    pub reply_pending: bool,
+/// What was read while asking.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Heard {
+    pub answer: Answer,
+    /// Everything that arrived: the replies and what was typed meanwhile.
+    pub input: Vec<u8>,
 }
 
-impl Detected {
-    const NOTHING: Self = Self {
-        protocol: None,
-        reply_pending: false,
+impl Heard {
+    pub(super) const NOT_ASKED: Self = Self {
+        answer: Answer::NotAsked,
+        input: Vec::new(),
     };
+}
+
+/// The outcome of [`detect`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Detected {
+    pub protocol: Option<Protocol>,
+    /// Guards the keyboard while the terminal, having been asked, may still
+    /// answer.
+    pub late_reply: Option<LateReply>,
+    /// Keys pressed while the terminal was asked.
+    pub typed: Vec<KeyEvent>,
 }
 
 /// How crossterm's own start-up query went.
@@ -65,19 +81,19 @@ pub(crate) fn detect(is_terminal: bool, probe: KeyboardProbe) -> Detected {
     decide(
         is_terminal,
         |name| std::env::var_os(name),
-        || patience(probe).map_or(Answer::NotAsked, ask),
+        || patience(probe).map_or(Heard::NOT_ASKED, ask),
     )
 }
 
 #[cfg(unix)]
-fn ask(patience: Duration) -> Answer {
+fn ask(patience: Duration) -> Heard {
     super::tty::ask(patience)
 }
 
 /// The Windows console has no way to read a reply without `unsafe`.
 #[cfg(not(unix))]
-fn ask(_patience: Duration) -> Answer {
-    Answer::NotAsked
+fn ask(_patience: Duration) -> Heard {
+    Heard::NOT_ASKED
 }
 
 /// How long to wait for the reply; `None`: don't ask. Terminals answer within milliseconds; a
@@ -95,20 +111,34 @@ fn patience(probe: KeyboardProbe) -> Option<Duration> {
 fn decide(
     is_terminal: bool,
     env: impl Fn(&str) -> Option<OsString>,
-    ask: impl FnOnce() -> Answer,
+    ask: impl FnOnce() -> Heard,
 ) -> Detected {
     if !is_terminal || !may_ask(&env) {
-        return Detected::NOTHING;
+        return Detected::default();
     }
-    let answer = ask();
+    let Heard { answer, input } = ask();
     let protocol = match answer {
         Answer::Graphics => Some(Protocol::Kitty),
-        Answer::NoGraphics | Answer::NotAsked if is_iterm2(&env) => Some(Protocol::Iterm2),
+        Answer::Refused | Answer::NoGraphics | Answer::NotAsked if is_iterm2(&env) => {
+            Some(Protocol::Iterm2)
+        }
         _ => None,
     };
+    let mut typed = typed_keys(&input);
+    let late_reply = matches!(answer, Answer::NoGraphics | Answer::Silent).then(|| {
+        let mut late = LateReply::new();
+        // What was read may end in the middle of a reply.
+        let keys = std::mem::take(&mut typed.keys).into_iter();
+        typed.keys = keys.flat_map(|key| late.filter(key)).collect();
+        if typed.in_attributes {
+            late.expect_attributes();
+        }
+        late
+    });
     Detected {
         protocol,
-        reply_pending: answer == Answer::Silent,
+        late_reply,
+        typed: typed.keys,
     }
 }
 
@@ -144,21 +174,23 @@ fn is_iterm2(env: &impl Fn(&str) -> Option<OsString>) -> bool {
 /// meanwhile. `None` until DA1 has arrived.
 pub(super) fn parse(input: &[u8]) -> Option<Answer> {
     let end = da1_end(input)?;
-    let graphics = find(&input[..end], b"\x1b_G").is_some_and(|start| {
-        let reply = &input[start + 3..end];
-        find(reply, b"\x1b\\").is_some_and(|stop| {
-            let mut parts = reply[..stop].splitn(2, |b| *b == b';');
-            let ours = parts
-                .next()
-                .is_some_and(|keys| keys.split(|b| *b == b',').any(|key| key == b"i=31"));
-            ours && parts.next() == Some(b"OK")
-        })
-    });
-    Some(if graphics {
-        Answer::Graphics
-    } else {
-        Answer::NoGraphics
+    Some(match graphics_reply(&input[..end]) {
+        Some(b"OK") => Answer::Graphics,
+        Some(_) => Answer::Refused,
+        None => Answer::NoGraphics,
     })
+}
+
+/// What the terminal said to our query, `OK` or an error.
+fn graphics_reply(input: &[u8]) -> Option<&[u8]> {
+    let reply = &input[find(input, b"\x1b_G")? + 3..];
+    let reply = &reply[..find(reply, b"\x1b\\")?];
+    let mut parts = reply.splitn(2, |b| *b == b';');
+    let ours = parts
+        .next()?
+        .split(|b| *b == b',')
+        .any(|key| key == b"i=31");
+    ours.then(|| parts.next().unwrap_or_default())
 }
 
 /// Where the DA1 reply (`ESC [ ? digits ; … c`) ends.
@@ -194,7 +226,8 @@ mod tests {
             let found = vars.iter().find(|(key, _)| *key == name);
             found.map(|(_, value)| OsString::from(value))
         };
-        decide(true, env, || answer)
+        let input = Vec::new();
+        decide(true, env, || Heard { answer, input })
     }
 
     /// With the terminal's own `TERM`, which it must not be asked without.
@@ -212,7 +245,7 @@ mod tests {
             // An error, another query's reply, or one cut short is not a yes.
             (
                 b"\x1b_Gi=31;ENOTSUPPORTED:x\x1b\\\x1b[?62c",
-                Some(Answer::NoGraphics),
+                Some(Answer::Refused),
             ),
             (b"\x1b_Gi=7;OK\x1b\\\x1b[?62c", Some(Answer::NoGraphics)),
             (b"\x1b_Gi=31;OK\x1b[?62c", Some(Answer::NoGraphics)),
@@ -253,7 +286,7 @@ mod tests {
         let here = [("TERM_PROGRAM", "iTerm.app")];
         let over_ssh = [("LC_TERMINAL", "iTerm2")];
         let leaked = [("TERM_PROGRAM", "ghostty"), ("LC_TERMINAL", "iTerm2")];
-        for answer in [Answer::NoGraphics, Answer::NotAsked] {
+        for answer in [Answer::Refused, Answer::NoGraphics, Answer::NotAsked] {
             assert_eq!(protocol(&here, answer), Some(Protocol::Iterm2));
             assert_eq!(protocol(&over_ssh, answer), Some(Protocol::Iterm2));
             assert_eq!(protocol(&leaked, answer), None);
@@ -280,10 +313,10 @@ mod tests {
                 let found = vars.iter().find(|(key, _)| *key == name);
                 found.map(|(_, value)| OsString::from(value))
             };
-            assert_eq!(decide(true, env, never), Detected::NOTHING, "{vars:?}");
+            assert_eq!(decide(true, env, never), Detected::default(), "{vars:?}");
         }
         let kitty = |name: &str| (name == "TERM").then(|| OsString::from("xterm-kitty"));
-        assert_eq!(decide(false, kitty, never), Detected::NOTHING, "a pipe");
+        assert_eq!(decide(false, kitty, never), Detected::default(), "a pipe");
     }
 
     #[test]
@@ -295,11 +328,39 @@ mod tests {
     }
 
     #[test]
-    fn only_a_silent_terminal_may_still_reply() {
+    fn the_keyboard_is_guarded_until_the_terminal_has_answered_the_query() {
         let term = [("TERM", "xterm")];
-        assert!(decided(&term, Answer::Silent).reply_pending);
-        for answer in [Answer::Graphics, Answer::NoGraphics, Answer::NotAsked] {
-            assert!(!decided(&term, answer).reply_pending);
+        for (answer, guarded) in [
+            (Answer::Silent, true),
+            (Answer::NoGraphics, true),
+            (Answer::Graphics, false),
+            (Answer::Refused, false),
+            (Answer::NotAsked, false),
+        ] {
+            let late_reply = decided(&term, answer).late_reply;
+            assert_eq!(late_reply.is_some(), guarded, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn typed_keys_are_kept_and_the_rest_of_a_cut_reply_is_expected() {
+        let xterm = |name: &str| (name == "TERM").then(|| OsString::from("xterm"));
+        for (input, typed, rest) in [
+            (&b"2\x1b_Gi=31;O"[..], "2", &b"K\x1b\\"[..]),
+            (b"2j\x1b[?6", "2j", b"2;c"),
+        ] {
+            let heard = Heard {
+                answer: Answer::Silent,
+                input: input.to_vec(),
+            };
+            let found = decide(true, xterm, || heard);
+            assert_eq!(found.typed, typed_keys(typed.as_bytes()).keys);
+            let mut late = found.late_reply.unwrap();
+            for key in typed_keys(rest).keys {
+                assert!(late.filter(key).is_empty(), "{key:?}");
+            }
+            let key = typed_keys(b"c").keys[0];
+            assert_eq!(late.filter(key), [key]);
         }
     }
 

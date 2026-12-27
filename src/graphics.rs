@@ -18,6 +18,7 @@ pub(crate) mod encode;
 pub(crate) mod late_reply;
 #[cfg(unix)]
 mod tty;
+mod typed;
 
 /// How a terminal shows images.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

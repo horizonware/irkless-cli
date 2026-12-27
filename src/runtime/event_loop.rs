@@ -4,7 +4,7 @@ use anyhow::Result;
 use log::{debug, error, warn};
 use ratatui::crossterm::{
     event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
         ModifierKeyCode, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
@@ -21,11 +21,12 @@ use std::sync::{Arc, Once, OnceLock};
 use std::thread::ThreadId;
 use tokio::sync::{Mutex, mpsc};
 
+use super::input::Input;
 use super::mutations::{
     MutationHandler, leave_exit_note, process_next_mutation_in, take_exit_note,
 };
-use super::screen::{Screen, cell_pixels, detect_images, take_down_image, use_image_support};
-use super::transfer_ui::{TransferUi, TypedAhead, next_event};
+use super::screen::{Screen, cell_pixels, detect_images, image_protocol, take_down_image};
+use super::transfer_ui::{TransferUi, TypedAhead};
 use crate::app::{App, DECODE_THREAD, PendingMutation, SyncStatus};
 use crate::core::keymap::Mod as KeyMod;
 use crate::graphics::detect::KeyboardProbe;
@@ -37,11 +38,12 @@ use crate::sync;
 pub(crate) async fn run_event_loop<W: io::Write>(
     app: &mut App,
     terminal: &mut Terminal<CrosstermBackend<W>>,
+    input: &mut Input,
     handler: &dyn MutationHandler,
     sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
     store: Option<Arc<Mutex<Store>>>,
 ) -> Result<()> {
-    let result = run_until_quit(app, terminal, handler, sync_event_rx, store).await;
+    let result = run_until_quit(app, terminal, input, handler, sync_event_rx, store).await;
     wind_down(app, handler).await;
     result
 }
@@ -55,10 +57,11 @@ async fn wind_down(app: &mut App, handler: &dyn MutationHandler) {
     }
 }
 
-/// Inlines the crossterm event poll so sync events are checked each cycle.
+/// Waits for input inline, so sync events are checked each cycle.
 async fn run_until_quit<W: io::Write>(
     app: &mut App,
     terminal: &mut Terminal<CrosstermBackend<W>>,
+    input: &mut Input,
     handler: &dyn MutationHandler,
     mut sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
     store: Option<Arc<Mutex<Store>>>,
@@ -72,7 +75,7 @@ async fn run_until_quit<W: io::Write>(
     let no_color = crate::theme::no_color::no_color_from_env();
     sweep_stale_attachments(app);
 
-    let mut late_reply = use_image_support(app);
+    app.image_preview.protocol = image_protocol();
     let mut screen = Screen::new(terminal, no_color);
     let mut typed_ahead = TypedAhead::default();
     loop {
@@ -110,20 +113,14 @@ async fn run_until_quit<W: io::Write>(
         app.maybe_queue_auto_logbook(std::time::Instant::now(), chrono::Utc::now());
 
         // --- Poll crossterm events (100ms timeout) ---
-        if event::poll(std::time::Duration::from_millis(100))? {
-            match event::read()? {
-                Event::Key(key)
-                    if late_reply
-                        .as_mut()
-                        .is_some_and(|late| late.swallows(&key, std::time::Instant::now())) => {}
-                event => apply_input(app, &mut typed_ahead, event),
-            }
+        if let Some(event) = input.next(std::time::Duration::from_millis(100))? {
+            apply_input(app, &mut typed_ahead, event);
         }
 
         prepare_quit(app);
         if app.loop_flags.dispatcher_wakeup || app.has_pending_mutations() {
             let mut redraw = |app: &mut App| screen.draw(app);
-            let mut next = next_event;
+            let mut next = || input.next(std::time::Duration::ZERO);
             let mut ui = TransferUi::new(&mut redraw, &mut next, &mut typed_ahead);
             let _ = process_next_mutation_in(app, handler, &mut ui).await;
             // Catch tasks that just left the Inbox — handlers may edit
@@ -411,8 +408,8 @@ fn note_background_panic(app: &mut App) {
     }
 }
 
-/// Setup terminal for TUI mode.
-pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
+/// Setup terminal for TUI mode. Read events from the [`Input`] only.
+pub(crate) fn setup_terminal() -> Result<(Terminal<CrosstermBackend<io::Stdout>>, Input)> {
     let _ = TUI_THREAD.set(std::thread::current().id());
     install_panic_hook();
     enable_raw_mode()?;
@@ -449,19 +446,19 @@ pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>>
         Some(Ok(_)) => KeyboardProbe::Answered(asked.elapsed()),
         Some(Err(_)) => KeyboardProbe::Unanswered,
     };
+    // Before the protocol is on: what is typed meanwhile is plain text then.
+    let input = detect_images(probe);
     if matches!(answer, Some(Ok(true))) {
         match execute!(stdout, PushKeyboardEnhancementFlags(KEYBOARD_FLAGS)) {
             Ok(()) => KEYBOARD_ENHANCED.store(true, Ordering::Relaxed),
             Err(e) => warn!("[event-loop] Keyboard enhancement push failed: {e}"),
         }
     }
-    detect_images(probe);
 
-    let backend = CrosstermBackend::new(stdout);
-    Terminal::new(backend).map_err(|e| {
+    let terminal = Terminal::new(CrosstermBackend::new(stdout)).inspect_err(|_| {
         let _ = restore_terminal();
-        e.into()
-    })
+    })?;
+    Ok((terminal, input))
 }
 
 /// Restore terminal after TUI mode. Best effort: every step runs even when
@@ -633,7 +630,15 @@ mod tests {
             viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
         };
         let mut terminal = Terminal::with_options(CrosstermBackend::new(Gone), options).unwrap();
-        let ended = run_event_loop(&mut blank_app(), &mut terminal, &handler, None, None).await;
+        let ended = run_event_loop(
+            &mut blank_app(),
+            &mut terminal,
+            &mut Input::new(None, []),
+            &handler,
+            None,
+            None,
+        )
+        .await;
 
         assert!(ended.is_err(), "the terminal is gone");
         assert_eq!(token_of(&client).as_deref(), Some("fresh"));

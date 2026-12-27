@@ -11,7 +11,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
-use super::detect::{Answer, QUERY, parse};
+use super::detect::{Answer, Heard, QUERY, parse};
 
 /// `O_NONBLOCK`, which the standard library doesn't name. `None` where it
 /// isn't known: the terminal is then not asked.
@@ -46,13 +46,13 @@ const PAUSE: Duration = Duration::from_millis(2);
 const MOST: usize = 4096;
 
 /// Send [`QUERY`] to the controlling terminal and wait at most `patience`.
-pub(super) fn ask(patience: Duration) -> Answer {
+pub(super) fn ask(patience: Duration) -> Heard {
     let Some((mut reader, mut writer)) = open() else {
-        return Answer::NotAsked;
+        return Heard::NOT_ASKED;
     };
     if let Err(e) = writer.write_all(QUERY) {
         log::debug!("graphics query not sent: {e}");
-        return Answer::NotAsked;
+        return Heard::NOT_ASKED;
     }
     let deadline = Instant::now() + patience;
     read_answer(&mut reader, || {
@@ -71,7 +71,7 @@ fn open() -> Option<(File, File)> {
 
 /// Read until the answer is complete. `wait` is called when nothing has
 /// arrived; it returns false once time is up.
-fn read_answer(reader: &mut impl Read, mut wait: impl FnMut() -> bool) -> Answer {
+fn read_answer(reader: &mut impl Read, mut wait: impl FnMut() -> bool) -> Heard {
     let mut input = Vec::new();
     let mut buffer = [0; 256];
     loop {
@@ -79,19 +79,25 @@ fn read_answer(reader: &mut impl Read, mut wait: impl FnMut() -> bool) -> Answer
             Ok(n) if n > 0 => {
                 input.extend_from_slice(&buffer[..n]);
                 if let Some(answer) = parse(&input) {
-                    return answer;
+                    return Heard { answer, input };
                 }
                 if input.len() > MOST {
-                    return Answer::Silent;
+                    log::debug!("no graphics reply in {} bytes; dropped", input.len());
+                    input.clear();
+                    break;
                 }
             }
             Err(e) if !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
                 log::debug!("graphics reply not read: {e}");
-                return Answer::Silent;
+                break;
             }
             _ if wait() => {}
-            _ => return Answer::Silent,
+            _ => break,
         }
+    }
+    Heard {
+        answer: Answer::Silent,
+        input,
     }
 }
 
@@ -115,12 +121,16 @@ mod tests {
         }
     }
 
-    fn answer(pieces: &[&'static [u8]], waits: usize) -> Answer {
+    fn heard(pieces: &[&'static [u8]], waits: usize) -> Heard {
         let mut left = waits;
         read_answer(&mut Pieces(pieces.iter().copied().collect()), || {
             left = left.saturating_sub(1);
             left > 0
         })
+    }
+
+    fn answer(pieces: &[&'static [u8]], waits: usize) -> Answer {
+        heard(pieces, waits).answer
     }
 
     #[test]
@@ -134,8 +144,16 @@ mod tests {
     fn a_terminal_that_never_finishes_is_given_up_on() {
         assert_eq!(answer(&[], 5), Answer::Silent);
         assert_eq!(answer(&[b"\x1b_Gi=31;OK\x1b\\"], 5), Answer::Silent);
-        let flood = [&[b'x'; 200][..]; 40];
-        assert_eq!(answer(&flood, 5), Answer::Silent);
+        let flood = heard(&[&[b'x'; 200][..]; 40], 5);
+        assert_eq!(flood.answer, Answer::Silent);
+        assert!(flood.input.is_empty(), "no one typed that");
+    }
+
+    #[test]
+    fn what_was_typed_meanwhile_is_handed_back() {
+        let pieces: &[&[u8]] = &[b"2", b"\x1b_Gi=31;OK\x1b\\", b"j\x1b[?62c"];
+        assert_eq!(heard(pieces, 10).input, pieces.concat());
+        assert_eq!(heard(&[b"2j"], 5).input, b"2j");
     }
 
     /// Run by hand in a real terminal:
@@ -146,7 +164,7 @@ mod tests {
         use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
         enable_raw_mode().unwrap();
         let start = Instant::now();
-        let answer = ask(Duration::from_millis(200));
+        let answer = ask(Duration::from_millis(200)).answer;
         let took = start.elapsed();
         disable_raw_mode().unwrap();
         println!("answer: {answer:?} in {took:?}");

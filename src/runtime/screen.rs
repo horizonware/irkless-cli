@@ -8,7 +8,6 @@
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -17,9 +16,9 @@ use ratatui::crossterm::terminal::{Clear, ClearType, window_size};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
+use super::input::Input;
 use crate::app::{App, Fitted};
-use crate::graphics::detect::{Detected, KeyboardProbe, detect};
-use crate::graphics::late_reply::LateReply;
+use crate::graphics::detect::{KeyboardProbe, detect};
 use crate::graphics::{Protocol, encode};
 
 /// Whether a kitty image may be on screen. [`take_down_image`] reads it where
@@ -156,29 +155,28 @@ pub(super) fn take_down_image(out: &mut impl Write) {
     }
 }
 
-/// What [`detect_images`] found.
-static IMAGES: OnceLock<Detected> = OnceLock::new();
+/// How the terminal shows images, once [`detect_images`] has asked.
+static IMAGES: OnceLock<Option<Protocol>> = OnceLock::new();
 
 /// Find out, once, whether the terminal shows images. Call it before anything
 /// is drawn or reads an event: the reply can't be taken for keys then, and a
 /// terminal that printed the question is wiped without ratatui noticing.
-pub(super) fn detect_images(probe: KeyboardProbe) {
+/// Returns the input to read from now on.
+pub(super) fn detect_images(probe: KeyboardProbe) -> Input {
     let mut stdout = io::stdout();
     let is_terminal = stdout.is_terminal() && io::stdin().is_terminal();
     let found = detect(is_terminal, probe);
-    log::info!("Image previews: {found:?}");
+    log::info!("Image previews: {:?}", found.protocol);
     if is_terminal && let Err(e) = execute!(stdout, Clear(ClearType::All)) {
         log::warn!("Clearing the screen failed: {e}");
     }
-    let _ = IMAGES.set(found);
+    let _ = IMAGES.set(found.protocol);
+    Input::new(found.late_reply, found.typed)
 }
 
-/// Tell the app what [`detect_images`] found. Returns the guard for a reply
-/// that is still on its way.
-pub(super) fn use_image_support(app: &mut App) -> Option<LateReply> {
-    let found = IMAGES.get()?;
-    app.image_preview.protocol = found.protocol;
-    found.reply_pending.then(|| LateReply::new(Instant::now()))
+/// What [`detect_images`] found.
+pub(super) fn image_protocol() -> Option<Protocol> {
+    IMAGES.get().copied().flatten()
 }
 
 /// A cell's width and height in pixels.

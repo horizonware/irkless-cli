@@ -4,19 +4,10 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use log::warn;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::mutations::{Foreground, Wish};
 use crate::app::App;
-
-/// The next input that has already arrived.
-pub(super) fn next_event() -> io::Result<Option<Event>> {
-    if event::poll(Duration::ZERO)? {
-        event::read().map(Some)
-    } else {
-        Ok(None)
-    }
-}
 
 /// How long the keyboard must rest after typing during a transfer before
 /// keys are commands again.
@@ -91,6 +82,7 @@ fn is_no_typing(key: &KeyEvent) -> bool {
 /// The screen and keyboard while an upload or download runs.
 pub(super) struct TransferUi<'a> {
     draw: &'a mut dyn FnMut(&mut App) -> io::Result<()>,
+    /// The next input that has already arrived.
     next_event: &'a mut dyn FnMut() -> io::Result<Option<Event>>,
     typed: &'a mut TypedAhead,
 }

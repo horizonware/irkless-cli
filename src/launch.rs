@@ -100,9 +100,10 @@ async fn run_tui_offline(
         client: None,
     };
 
-    let mut terminal = setup_terminal()?;
+    let (mut terminal, mut input) = setup_terminal()?;
     let _ = welcome::show_first_run(
         &mut terminal,
+        &mut input,
         &data_dir,
         env,
         true,
@@ -121,7 +122,15 @@ async fn run_tui_offline(
     app.set_plans_enabled(plans_enabled);
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
 
-    let looped = run_event_loop(&mut app, &mut terminal, &handler, None, Some(store.clone())).await;
+    let looped = run_event_loop(
+        &mut app,
+        &mut terminal,
+        &mut input,
+        &handler,
+        None,
+        Some(store.clone()),
+    )
+    .await;
     finish_tui(looped)?;
     Ok(())
 }
@@ -286,9 +295,10 @@ async fn run_tui_online(
         client: Some(Arc::new(client)),
     };
 
-    let mut terminal = setup_terminal()?;
+    let (mut terminal, mut input) = setup_terminal()?;
     let _ = welcome::show_first_run(
         &mut terminal,
+        &mut input,
         &data_dir,
         env,
         false,
@@ -313,6 +323,7 @@ async fn run_tui_online(
     let looped = run_event_loop(
         &mut app,
         &mut terminal,
+        &mut input,
         &handler,
         sync_event_rx,
         Some(store),
@@ -353,11 +364,11 @@ pub(crate) async fn run_tui_with_mock(file: Option<String>) -> Result<()> {
     };
     normalize_workspace_for_terminal(&mut workspace);
 
-    let mut terminal = setup_terminal()?;
+    let (mut terminal, mut input) = setup_terminal()?;
     let mut app = App::new_with_profile(workspace, None, ProfileUiState::mock(), SyncStatus::Mock);
     let handler = MockHandler;
 
-    let looped = run_event_loop(&mut app, &mut terminal, &handler, None, None).await;
+    let looped = run_event_loop(&mut app, &mut terminal, &mut input, &handler, None, None).await;
     finish_tui(looped)?;
 
     Ok(())
