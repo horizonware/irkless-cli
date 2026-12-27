@@ -348,3 +348,59 @@ fn search_key_moves_selection_with_down_and_up() {
     app.handle_search_key(key(KeyCode::Up));
     assert_eq!(app.search.selected, 0);
 }
+
+/// Type `é☕`, step left onto the emoji, delete the `é`, type again — drawing
+/// after each step, so both the editing and the cursor rendering meet a
+/// multi-byte char under (and before) the cursor.
+fn edit_multibyte_and_draw(app: &mut App) {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    for code in [
+        KeyCode::Char('é'),
+        KeyCode::Char('☕'),
+        KeyCode::Left,
+        KeyCode::Backspace,
+        KeyCode::Char('ü'),
+        KeyCode::Right,
+        KeyCode::Left,
+    ] {
+        app.handle_key(key(code));
+        terminal.draw(|f| app.ui(f)).unwrap();
+    }
+}
+
+#[test]
+fn search_edits_multibyte_text_without_panicking() {
+    let mut app = App::new(vec![], vec![], vec![], vec![], None);
+    app.input_mode = InputMode::Search;
+    edit_multibyte_and_draw(&mut app);
+    assert_eq!(app.search.query, "ü☕");
+    assert_eq!(app.search.cursor, "ü".len());
+}
+
+#[test]
+fn create_entity_name_edits_multibyte_text_without_panicking() {
+    let mut app = App::new(vec![], vec![], vec![], vec![], None);
+    app.input_mode = InputMode::CreateArea;
+    app.modals.create_entity = Some(CreateEntityState {
+        name: String::new(),
+        name_cursor: 0,
+        active_field: CreateEntityField::Name,
+        options: vec![("__top__".to_string(), "Top".to_string())],
+        selected_option: 0,
+    });
+    edit_multibyte_and_draw(&mut app);
+    let form = app.modals.create_entity.as_ref().unwrap();
+    assert_eq!(form.name, "ü☕");
+    assert_eq!(form.name_cursor, "ü".len());
+}
+
+#[test]
+fn collection_form_name_edits_and_draws_multibyte_text() {
+    let mut app = App::new(vec![], vec![], vec![], vec![], None);
+    app.open_collection_create_form();
+    edit_multibyte_and_draw(&mut app);
+    let form = app.modals.collection_form.as_ref().unwrap();
+    assert_eq!(form.name, "ü☕");
+    assert_eq!(form.name_cursor, "ü".len());
+}
