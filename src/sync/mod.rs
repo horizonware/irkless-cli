@@ -44,6 +44,10 @@ use payload::UpsertPayload;
 /// Interval between sync cycles in seconds.
 const SYNC_INTERVAL_SECS: u64 = 30;
 
+/// How long quitting may take: the sync cycle that is running, if any, and
+/// the final push together. What isn't sent by then goes the next time.
+const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Messages from the sync task to the TUI.
 #[derive(Debug)]
 pub(crate) enum SyncEvent {
@@ -86,6 +90,14 @@ pub(crate) enum SyncCommand {
     EntityChanged,
     /// Shutdown the sync loop.
     Shutdown,
+}
+
+/// How a cycle that listened for commands ended.
+enum CycleEnd {
+    /// Ran to its end; `changed`: a local change came in meanwhile.
+    Done { changed: bool },
+    /// The app is quitting; everything must be over by `deadline`.
+    Quit { deadline: tokio::time::Instant },
 }
 
 #[async_trait::async_trait]
@@ -179,6 +191,8 @@ pub(crate) struct SyncService {
     late_rows: std::sync::Mutex<queue::LateRows>,
     /// How long one request of a push pass may take.
     request_timeout: std::time::Duration,
+    /// [`QUIT_TIMEOUT`], shorter in tests.
+    quit_timeout: std::time::Duration,
 }
 
 impl SyncService {
@@ -202,6 +216,7 @@ impl SyncService {
             push_trouble: AtomicBool::new(false),
             late_rows: std::sync::Mutex::default(),
             request_timeout: push::REQUEST_TIMEOUT,
+            quit_timeout: QUIT_TIMEOUT,
         }
     }
 
@@ -550,27 +565,68 @@ impl SyncService {
             warn!("Failed to load sync state: {e}");
         }
 
+        let mut changed = false;
         loop {
-            tokio::select! {
-                () = tokio::time::sleep(tokio::time::Duration::from_secs(SYNC_INTERVAL_SECS)) => {
-                }
-                cmd = cmd_rx.recv() => {
-                    match cmd {
-                        Some(SyncCommand::Shutdown) | None => {
-                            info!("Sync service shutting down");
-                            if let Err(e) = self.push_changes(&event_tx).await {
-                                warn!("Final push failed: {e}");
-                            }
-                            break;
+            // A change made during the last cycle starts the next at once.
+            if !changed {
+                let interval = tokio::time::Duration::from_secs(SYNC_INTERVAL_SECS);
+                tokio::select! {
+                    () = tokio::time::sleep(interval) => {}
+                    cmd = cmd_rx.recv() => {
+                        if !matches!(cmd, Some(SyncCommand::EntityChanged)) {
+                            let deadline = tokio::time::Instant::now() + self.quit_timeout;
+                            return self.final_push(&event_tx, deadline).await;
                         }
-                        Some(SyncCommand::EntityChanged) => {
-                            debug!("Entity changed, pushing...");
-                        }
+                        debug!("Entity changed, pushing...");
                     }
                 }
             }
+            changed = match self.cycle_until_quit(&mut cmd_rx, &event_tx).await {
+                CycleEnd::Done { changed } => changed,
+                CycleEnd::Quit { deadline } => return self.final_push(&event_tx, deadline).await,
+            };
+        }
+    }
 
-            self.sync_cycle(&event_tx).await;
+    /// Run a sync cycle while listening for commands. Quitting gives it until
+    /// the deadline, then drops it: like a crash, that loses nothing.
+    async fn cycle_until_quit(
+        &mut self,
+        cmd_rx: &mut mpsc::Receiver<SyncCommand>,
+        event_tx: &mpsc::Sender<SyncEvent>,
+    ) -> CycleEnd {
+        let quit_timeout = self.quit_timeout;
+        let mut changed = false;
+        let cycle = self.sync_cycle(event_tx);
+        tokio::pin!(cycle);
+        loop {
+            tokio::select! {
+                () = &mut cycle => return CycleEnd::Done { changed },
+                cmd = cmd_rx.recv() => {
+                    if matches!(cmd, Some(SyncCommand::EntityChanged)) {
+                        changed = true;
+                        continue;
+                    }
+                    let deadline = tokio::time::Instant::now() + quit_timeout;
+                    if tokio::time::timeout_at(deadline, cycle).await.is_err() {
+                        warn!("[sync] Quit while a sync was running; it was cut off");
+                    }
+                    return CycleEnd::Quit { deadline };
+                }
+            }
+        }
+    }
+
+    /// The push on quit, cut off at the deadline.
+    async fn final_push(&self, event_tx: &mpsc::Sender<SyncEvent>, deadline: tokio::time::Instant) {
+        info!("Sync service shutting down");
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        match tokio::time::timeout_at(deadline, self.push_changes(event_tx)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => warn!("Final push failed: {e}"),
+            Err(_) => warn!("Final push cut off: the server is too slow"),
         }
     }
 

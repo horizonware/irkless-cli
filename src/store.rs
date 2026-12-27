@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use crate::core::entity::EntityKind;
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
 use crate::fs_security::{ensure_private_dir, set_private_file_permissions};
-use crate::models::{Area, Collection, Plan, Tag, Task};
+use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 use crate::query::trash;
 
 pub(crate) use crate::core::entity::HasId;
@@ -393,6 +393,27 @@ impl Store {
             .collect();
         dirty.sort_by_key(|e| e.sync.write_seq);
         Ok(dirty)
+    }
+
+    /// How many rows, of every kind the server takes, still need syncing. A
+    /// file that can't be read counts as one, so it never looks all synced.
+    pub(crate) fn count_needing_sync(&self) -> usize {
+        fn count<T: StoredEntity>(store: &Store) -> usize {
+            store
+                .get_needing_sync::<T>()
+                .map_or(1, |rows: Vec<_>| rows.len())
+        }
+        let plans = if self.plans_enabled() {
+            count::<Plan>(self)
+        } else {
+            0
+        };
+        count::<Area>(self)
+            + count::<Project>(self)
+            + count::<Tag>(self)
+            + count::<Task>(self)
+            + count::<Collection>(self)
+            + plans
     }
 
     /// Mark an entity as synced by ID. Returns whether the entity existed.

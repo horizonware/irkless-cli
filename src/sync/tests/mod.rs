@@ -12,6 +12,7 @@ mod account;
 mod data_generation;
 mod outages;
 mod push_gate;
+mod quitting;
 mod recovery;
 mod refused;
 mod store_current;

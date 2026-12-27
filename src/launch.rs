@@ -49,10 +49,26 @@ pub(crate) async fn run_tui(
     let ran = run_tui_online(profile, &store, client, simulate_first_run, account).await;
     // Whatever the TUI didn't get to show: set aside by the final push, or
     // while it was already closing, or it never came up.
-    if let Some(notice) = store.lock().await.take_set_aside_notice() {
+    let store = store.lock().await;
+    if let Some(notice) = store.take_set_aside_notice() {
+        eprintln!("{notice}");
+    }
+    if let Some(notice) = unsynced_notice(store.count_needing_sync()) {
         eprintln!("{notice}");
     }
     ran
+}
+
+/// What to say on exit about changes the final push didn't get through.
+fn unsynced_notice(unsynced: usize) -> Option<String> {
+    let what = match unsynced {
+        0 => return None,
+        1 => "1 change isn't synced yet. It is".to_string(),
+        n => format!("{n} changes aren't synced yet. They are"),
+    };
+    Some(format!(
+        "{what} saved on this computer and will be sent the next time you start irkless."
+    ))
 }
 
 /// The standing the billing summary reports at launch. Best-effort: an error
@@ -444,6 +460,13 @@ mod tests {
         assert!(message.contains("/tmp/irkless-profile"));
         assert!(message.contains("qa environment"));
         assert!(message.contains("upstream 401"));
+    }
+
+    #[test]
+    fn the_exit_counts_what_is_not_synced() {
+        assert_eq!(unsynced_notice(0), None);
+        assert!(unsynced_notice(1).unwrap().starts_with("1 change isn't"));
+        assert!(unsynced_notice(3).unwrap().starts_with("3 changes aren't"));
     }
 
     #[test]
