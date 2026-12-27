@@ -62,7 +62,6 @@ pub(crate) async fn run_event_loop(
         }
 
         app.sync.look_at_owner_again();
-
         // --- Check for sync events (non-blocking) ---
         // Before the draw: what an event says is on screen before a key can
         // quit the app.
@@ -186,9 +185,7 @@ pub(super) async fn reconcile_server_data_update(
         return StoreReloadOutcome::Deferred;
     }
 
-    app.sync.look_at_owner();
-    // What is in the store now isn't this window's to show.
-    let Some(store) = store.filter(|_| !app.sync.is_stopped()) else {
+    let Some(store) = store.filter(|_| app.sync.look_at_owner()) else {
         app.reorder.server_reload_pending = false;
         return StoreReloadOutcome::NoStore;
     };

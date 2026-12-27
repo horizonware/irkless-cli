@@ -16,8 +16,7 @@ pub(super) fn refused(app: &mut App, mutation: &PendingMutation) -> bool {
     }
     // Another account's data comes first: it would get this write. A lost
     // sign-in to the same account is no reason to refuse one.
-    app.sync.look_at_owner();
-    let notice = if app.sync.is_stopped() {
+    let notice = if !app.sync.look_at_owner() {
         OTHER_ACCOUNT.to_string()
     } else if let Some(notice) = app.sync.account.notice() {
         // A lapsed account (`billing-entitlement-guide`, "Client notes").

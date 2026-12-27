@@ -203,11 +203,13 @@ impl SyncUi {
         }
     }
 
-    /// Notice that the store holds another account's data now.
-    pub(crate) fn look_at_owner(&mut self) {
+    /// Notice that the store holds another account's data now. `false`: what
+    /// is in it isn't this window's to show or change.
+    pub(crate) fn look_at_owner(&mut self) -> bool {
         if !self.store_is_ours() {
             self.session_loss = Some(SessionLoss::OtherAccount);
         }
+        !self.is_stopped()
     }
 
     /// The same for a window nobody is using, every two seconds.
