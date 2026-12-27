@@ -51,7 +51,10 @@ fn zip_response(disposition: Option<&str>, body: &[u8], declared_len: usize) -> 
     out
 }
 
-const ZIP_BODY: &[u8] = b"PK\x03\x04binary\x00\xffzip";
+/// A local-file header start, some bytes, then an end-of-central-directory
+/// record (22 bytes, empty comment).
+const ZIP_BODY: &[u8] =
+    b"PK\x03\x04binary\x00\xffzipPK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 
 // ---- pure parts ----
 
@@ -387,5 +390,137 @@ async fn non_zip_body_leaves_no_file() {
     .await
     .unwrap_err();
     assert!(err.to_string().contains("not a zip"), "{err}");
+    assert!(entries(dir.path()).is_empty());
+}
+
+// ---- review hardening ----
+
+#[test]
+fn zip_body_fixture_is_22_bytes_of_eocd() {
+    assert!(ends_with_eocd(ZIP_BODY));
+}
+
+#[test]
+fn eocd_must_reach_the_end() {
+    let mut with_comment = ZIP_BODY[..ZIP_BODY.len() - 2].to_vec();
+    with_comment.extend_from_slice(&[3, 0]);
+    with_comment.extend_from_slice(b"abc");
+    assert!(ends_with_eocd(&with_comment), "a zip comment is allowed");
+    // Cut mid-record, or a stray signature with bytes after it: not complete.
+    assert!(!ends_with_eocd(&ZIP_BODY[..ZIP_BODY.len() - 1]));
+    let mut trailing = ZIP_BODY.to_vec();
+    trailing.extend_from_slice(b"junk");
+    assert!(!ends_with_eocd(&trailing));
+    assert!(!ends_with_eocd(b"PK\x03\x04no end record"));
+}
+
+#[test]
+fn json_puts_export_info_first_even_past_64_kib() {
+    let big = "x".repeat(70 * 1024);
+    let value = serde_json::json!({
+        "areas": [{"title": big}],
+        "attachments": [{"name": "a\nb \"q\""}],
+        "collections": [],
+        "exportInfo": {"format": "irkless", "version": 1},
+        "tasks": [{"title": "t", "nested": {"deep": [1, 2, {}]}}],
+    });
+    let bytes = json_file_bytes(&value).unwrap();
+    let pos = bytes
+        .windows(12)
+        .position(|w| w == b"\"exportInfo\"")
+        .expect("exportInfo written");
+    assert!(pos < 65536, "exportInfo at byte {pos}");
+    assert!(bytes.starts_with(b"{\n  \"exportInfo\": {"));
+    let back: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(back, value);
+    assert!(bytes.ends_with(b"}\n"));
+}
+
+#[test]
+fn json_without_export_info_matches_plain_pretty() {
+    for value in [
+        serde_json::json!({"b": [1, {"c": "d"}], "a": {}, "e": []}),
+        serde_json::json!({}),
+        serde_json::json!([1, 2]),
+    ] {
+        let mut expected = serde_json::to_vec_pretty(&value).unwrap();
+        expected.push(b'\n');
+        assert_eq!(json_file_bytes(&value).unwrap(), expected, "{value}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn part_file_is_private_from_creation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let part = PartFile::create(&dir.path().join("out.json")).unwrap();
+    let mode = fs::metadata(&part.path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn commit_never_clobbers_a_file_that_appeared_meanwhile() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let target = dir.path().join("out.json");
+    let mut part = PartFile::create(&target).unwrap();
+    part.write(b"new").unwrap();
+    fs::write(&target, "theirs").unwrap(); // appears mid-download
+    let err = part.commit(&target, false).unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
+    assert_eq!(entries(dir.path()), ["out.json"]);
+}
+
+#[test]
+fn commit_links_into_place_and_force_replaces() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let target = dir.path().join("out.json");
+    let mut part = PartFile::create(&target).unwrap();
+    part.write(b"one").unwrap();
+    part.commit(&target, false).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "one");
+    assert_eq!(entries(dir.path()), ["out.json"], "part name removed");
+    let mut part = PartFile::create(&target).unwrap();
+    part.write(b"two").unwrap();
+    part.commit(&target, true).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "two");
+    assert_eq!(entries(dir.path()), ["out.json"]);
+}
+
+#[tokio::test]
+async fn zip_missing_its_end_record_leaves_no_file() {
+    let dir = tempfile::TempDir::new().unwrap();
+    // Complete as HTTP (length matches), but the archive stops short.
+    let cut = &ZIP_BODY[..ZIP_BODY.len() - 10];
+    let (base, _seen) = serve_raw(zip_response(
+        Some("attachment; filename=x.zip"),
+        cut,
+        cut.len(),
+    ))
+    .await;
+    let (client, _t) = client_for(base);
+    let err = export_with(
+        &client,
+        &args(ExportFormat::Json, true, Some(dir.path().into()), false),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("not a complete zip"), "{err}");
+    assert!(entries(dir.path()).is_empty());
+}
+
+#[tokio::test]
+async fn expired_sign_in_points_at_login() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (base, _seen) = serve_once("401 Unauthorized", r#"{"message":"Expired JWT Token"}"#).await;
+    let (client, _t) = client_for(base);
+    let err = export_with(
+        &client,
+        &args(ExportFormat::Json, false, Some(dir.path().into()), false),
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("irkless login"), "{err:#}");
     assert!(entries(dir.path()).is_empty());
 }

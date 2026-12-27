@@ -217,7 +217,8 @@ expired (read-only) account can still export.
 
 The file goes in the current directory under the server's file name unless -o
 names a file or a directory; -o - writes to standard output. An existing file
-is never replaced without --force, and a failed download leaves no partial file.
+is never replaced without --force, and the file only appears once complete (an
+interrupted run may leave a hidden .<name>.part-<pid> file to delete).
 
   irkless export                       Everything, as JSON
   irkless export --format csv          Tasks as a spreadsheet

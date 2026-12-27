@@ -6,9 +6,11 @@
 //! locked — so nothing here checks the account's standing first; a locked
 //! account's 402 is turned into a plain message instead.
 //!
-//! Every file is written to a private temp file beside the target and renamed
-//! into place only once complete, so a failed download never leaves a partial
-//! file where the export should be.
+//! Every file is written to a private temp file beside the target and moved
+//! into place only once complete, so the target is never a partial file. A
+//! failed download removes the temp file; one killed mid-way (Ctrl-C) can
+//! leave the hidden `.<name>.part-<pid>` beside it (tokio's `signal` feature
+//! isn't enabled, so there's no handler to tidy up).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{IsTerminal, Write};
@@ -204,19 +206,62 @@ pub(crate) async fn export_with(client: &Client, args: &ExportArgs) -> Result<Wr
         let target = spec.target(payload.filename.as_deref(), &fallback);
         let bytes = match payload.body {
             ExportBody::Text(text) => text.into_bytes(),
-            ExportBody::Json(value) => {
-                let mut out =
-                    serde_json::to_vec_pretty(&value).context("Failed to encode the export")?;
-                out.push(b'\n');
-                out
-            }
+            ExportBody::Json(value) => json_file_bytes(&value)?,
         };
         write_bytes(&bytes, target, args.force)
     }
 }
 
-/// A locked account's 402, said plainly; every other error unchanged.
+/// The key the importer sniffs for to recognise a backup. It reads only the
+/// file's first 64 KiB, so this key must come first.
+const EXPORT_INFO_KEY: &str = "exportInfo";
+
+/// Pretty JSON (two-space indent, trailing newline) with `exportInfo` as the
+/// first top-level key. serde_json here sorts object keys, and a backup whose
+/// `areas` / `attachments` / `collections` run past 64 KiB would otherwise push
+/// `exportInfo` beyond what the importer reads. Applied to every JSON format.
+fn json_file_bytes(value: &serde_json::Value) -> Result<Vec<u8>> {
+    let encode = |v: &serde_json::Value| {
+        serde_json::to_string_pretty(v).context("Failed to encode the export")
+    };
+    let serde_json::Value::Object(map) = value else {
+        let mut out = encode(value)?.into_bytes();
+        out.push(b'\n');
+        return Ok(out);
+    };
+    let entries: Vec<(&String, &serde_json::Value)> = map
+        .iter()
+        .filter(|(k, _)| k.as_str() == EXPORT_INFO_KEY)
+        .chain(map.iter().filter(|(k, _)| k.as_str() != EXPORT_INFO_KEY))
+        .collect();
+    if entries.is_empty() {
+        return Ok(b"{}\n".to_vec());
+    }
+    let mut out = String::from("{\n");
+    for (i, (key, val)) in entries.iter().enumerate() {
+        out.push_str("  ");
+        out.push_str(&encode(&serde_json::Value::String((*key).clone()))?);
+        out.push_str(": ");
+        // Pretty output never holds a raw newline inside a string (they are
+        // escaped), so re-indenting every line nests the value correctly.
+        out.push_str(&encode(val)?.replace('\n', "\n  "));
+        out.push_str(if i + 1 < entries.len() { ",\n" } else { "\n" });
+    }
+    out.push_str("}\n");
+    Ok(out.into_bytes())
+}
+
+/// A locked account's 402 and an expired sign-in's 401, said plainly; every
+/// other error unchanged.
 fn explain_refusal(err: anyhow::Error) -> anyhow::Error {
+    if err
+        .downcast_ref::<api::HttpStatusError>()
+        .is_some_and(|e| e.status == reqwest::StatusCode::UNAUTHORIZED)
+    {
+        return err.context(
+            "export refused: your sign-in has expired; run `irkless login` and try again",
+        );
+    }
     match api::account_refusal(&err, false) {
         Some(AccountStanding::Locked) => anyhow::anyhow!(
             "export refused: this account is locked. Subscribe in the Irkless web app to export your data again."
@@ -244,8 +289,9 @@ fn write_bytes(bytes: &[u8], target: Option<PathBuf>, force: bool) -> Result<Wri
 }
 
 /// Streams the archive chunk by chunk. A 200 can still be a failed export
-/// (the server builds the zip while streaming), so an empty body or one not
-/// starting with the zip signature is an error, not a file.
+/// (the server builds the zip while streaming), so a body that doesn't start
+/// with the zip signature, or doesn't end with a zip's end-of-central-directory
+/// record, is an error, not a file.
 async fn write_zip(
     resp: &mut reqwest::Response,
     target: Option<PathBuf>,
@@ -278,6 +324,7 @@ async fn copy_zip(
 ) -> Result<u64> {
     let mut total: u64 = 0;
     let mut head: Vec<u8> = Vec::with_capacity(2);
+    let mut tail: Vec<u8> = Vec::new();
     while let Some(chunk) = resp
         .chunk()
         .await
@@ -291,11 +338,36 @@ async fn copy_zip(
         }
         sink(&chunk)?;
         total += chunk.len() as u64;
+        tail.extend_from_slice(&chunk);
+        if tail.len() > EOCD_SEARCH {
+            tail.drain(..tail.len() - EOCD_SEARCH);
+        }
     }
     if head.len() < 2 {
         anyhow::bail!("the server sent an empty export");
     }
+    if !ends_with_eocd(&tail) {
+        anyhow::bail!("the server's export is not a complete zip archive");
+    }
     Ok(total)
+}
+
+/// End-of-central-directory record: 22 bytes, then a comment of up to 64 KiB.
+const EOCD_LEN: usize = 22;
+const EOCD_SEARCH: usize = EOCD_LEN + 0xFFFF;
+
+/// Whether `tail` (a zip's last bytes) ends with an EOCD record: its
+/// signature `PK\x05\x06`, with a comment length that reaches exactly to the
+/// end — so a body cut short mid-archive, or after a stray signature, fails.
+fn ends_with_eocd(tail: &[u8]) -> bool {
+    if tail.len() < EOCD_LEN {
+        return false;
+    }
+    (0..=tail.len() - EOCD_LEN).rev().any(|p| {
+        tail[p..p + 4] == *b"PK\x05\x06"
+            && usize::from(u16::from_le_bytes([tail[p + 20], tail[p + 21]]))
+                == tail.len() - p - EOCD_LEN
+    })
 }
 
 fn check_overwrite(path: &Path, force: bool) -> Result<()> {
@@ -381,9 +453,12 @@ impl PartFile {
             .and_then(|n| n.to_str())
             .unwrap_or("export");
         let path = dir.join(format!(".{name}.part-{}", std::process::id()));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // Private from the first byte, not after a chmod.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options
             .open(&path)
             .with_context(|| format!("Failed to create {}", path.display()))?;
         let part = Self {
@@ -407,16 +482,37 @@ impl PartFile {
         Ok(())
     }
 
-    /// Flush, then rename onto `target` — re-checking it first, since the
-    /// download may have taken a while.
+    /// Flush, then move onto `target`. With `force`, a rename (replaces).
+    /// Without, a hard link, which fails if the target exists — no window for
+    /// a file that appeared during the download to be clobbered; drop then
+    /// removes the part name. A filesystem without hard links falls back to
+    /// check-then-rename (that narrow window comes back there).
     fn commit(mut self, target: &Path, force: bool) -> Result<Written> {
         if let Some(file) = self.file.take() {
             file.sync_all()
                 .with_context(|| format!("Failed to save {}", self.path.display()))?;
         }
-        check_overwrite(target, force)?;
-        fs::rename(&self.path, target)
-            .with_context(|| format!("Failed to move the export to {}", target.display()))?;
+        if force {
+            self.rename_onto(target)?;
+        } else {
+            match fs::hard_link(&self.path, target) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    anyhow::bail!(
+                        "{} already exists; pass --force to replace it",
+                        target.display()
+                    );
+                }
+                Err(e) => {
+                    log::warn!(
+                        "hard link to {} failed ({e}); falling back to check-then-rename",
+                        target.display()
+                    );
+                    check_overwrite(target, false)?;
+                    self.rename_onto(target)?;
+                }
+            }
+        }
         Ok(Written {
             path: Some(target.to_path_buf()),
             bytes: self.bytes,
@@ -424,9 +520,17 @@ impl PartFile {
     }
 }
 
+impl PartFile {
+    fn rename_onto(&self, target: &Path) -> Result<()> {
+        fs::rename(&self.path, target)
+            .with_context(|| format!("Failed to move the export to {}", target.display()))
+    }
+}
+
 impl Drop for PartFile {
     fn drop(&mut self) {
-        // After a successful rename the temp path is gone: nothing to remove.
+        // After a rename the part name is gone; after a hard link this drops
+        // the extra name, leaving the target.
         let _ = fs::remove_file(&self.path);
     }
 }
