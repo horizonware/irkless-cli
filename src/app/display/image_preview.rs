@@ -193,6 +193,7 @@ impl App {
     /// Once the info pane is drawn in `pane` and nothing is over it yet: find
     /// the room under its last line, and mark the image's cells there.
     pub(crate) fn find_image_space(&mut self, f: &mut Frame, pane: Rect) {
+        let selected = self.selected_attachment().map(|(_, a)| a.id.clone());
         let progress = &mut self.image_preview.progress;
         progress.space = None;
         progress.cells = None;
@@ -204,6 +205,10 @@ impl App {
             return;
         };
         progress.space = Some(space);
+        // The cursor may have moved since the last poll.
+        if progress.target.as_ref().map(|t| &t.id) != selected.as_ref() {
+            return;
+        }
         match &progress.stage {
             Stage::Ready(fitted) => {
                 let (columns, rows) = fitted.cells;

@@ -211,6 +211,29 @@ async fn what_cannot_be_shown_says_why_and_is_not_fetched() {
     assert!(text.contains(NOT_LOADED) && !text.contains(TOO_LARGE));
 }
 
+/// The very next frame, before anything has looked at the new row.
+#[tokio::test]
+async fn neither_an_image_nor_a_message_stays_under_another_row() {
+    let mut app = app(vec![
+        attachment("a1", Some("a.jpg"), None),
+        attachment("a2", Some("b.jpg"), None),
+    ]);
+    cached(&mut app, "a1");
+    let key = preview_cache_key("a2");
+    app.image_preview.cache.insert(key, b"no image".to_vec());
+    settle(&mut app, None).await;
+    assert!(app.image_on_screen().is_some());
+
+    app.move_info_selection(1);
+    draw(&mut app);
+    assert!(app.image_on_screen().is_none());
+
+    settle(&mut app, None).await;
+    assert!(draw(&mut app).contains(NOT_LOADED));
+    app.move_info_selection(-1);
+    assert!(!draw(&mut app).contains(NOT_LOADED));
+}
+
 #[tokio::test]
 async fn an_expired_attachment_has_no_preview() {
     let mut expired = attachment("a1", Some("a.jpg"), None);
