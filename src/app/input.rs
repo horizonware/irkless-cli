@@ -194,6 +194,7 @@ impl App {
             InputMode::RepeatForm => KeyMode::RepeatForm,
             InputMode::PlanPicker => KeyMode::PlanPicker,
             InputMode::PlanCreate => KeyMode::PlanCreate,
+            InputMode::TagJump => KeyMode::TagJump,
         }
     }
 
@@ -226,10 +227,11 @@ impl App {
     fn dispatch_key(&mut self, key: KeyEvent) {
         // Any keypress clears a transient undo/redo status message.
         self.undo.feedback = None;
-        if self.handle_theme_picker_key(key) {
-            return;
-        }
-        if self.handle_global_key(key) {
+        // A key taken here never reaches a chord's second-key check, so it
+        // cancels any pending prefix (else a stale `g` would turn a later `t`
+        // into `g t`). No global key is a chord's second key.
+        if self.handle_theme_picker_key(key) || self.handle_global_key(key) {
+            self.chord.clear();
             return;
         }
         if self.handle_emoji_picker_key(key) {
@@ -259,6 +261,7 @@ impl App {
             InputMode::RepeatForm => self.handle_repeat_form_key(key),
             InputMode::PlanPicker => self.handle_plan_picker_key(key),
             InputMode::PlanCreate => self.handle_plan_create_key(key),
+            InputMode::TagJump => self.handle_tag_jump_key(key),
             InputMode::EditingNotes => self.handle_editing_notes_key(key),
             InputMode::Search => self.handle_search_key(key),
             InputMode::CreateTask => self.handle_create_task_key(key),

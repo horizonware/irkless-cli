@@ -409,6 +409,7 @@ fn command_only_modes_drop_a_paste() {
         InputMode::CompleteParent,
         InputMode::CompleteProject,
         InputMode::PlanPicker,
+        InputMode::TagJump,
     ] {
         let mut app = fixture();
         let before = tasks_json(&app);

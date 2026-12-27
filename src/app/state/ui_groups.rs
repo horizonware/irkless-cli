@@ -83,9 +83,19 @@ pub(crate) struct ChordState {
 }
 
 impl ChordState {
+    /// Drop every pending prefix: arming one chord cancels the others, and a
+    /// key or click handled outside the chord path cancels them all.
+    pub(crate) const fn clear(&mut self) {
+        self.g = false;
+        self.m = false;
+        self.z = false;
+        self.c = false;
+    }
+
     /// The armed prefix as the character the user pressed, for the which-key
     /// panel and the keymap registry. Only one chord is ever armed at a time —
-    /// each handler clears the others — so the order here is arbitrary.
+    /// arming one [`clear`](Self::clear)s the others — so the order here is
+    /// arbitrary.
     pub(crate) const fn armed_prefix(&self) -> Option<char> {
         if self.c {
             Some('C')

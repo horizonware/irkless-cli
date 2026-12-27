@@ -8,5 +8,6 @@ mod inline_tags;
 mod leap;
 mod notes;
 mod search;
+mod tag_jump;
 mod theme_picker;
 mod which_key;

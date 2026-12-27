@@ -32,6 +32,7 @@ impl App {
             }
             KeyCode::Char('C') => {
                 // C prefix for create shortcuts: CA = area, CP = project
+                self.chord.clear();
                 self.chord.c = true;
             }
             KeyCode::Char('+') => {
