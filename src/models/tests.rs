@@ -407,3 +407,62 @@ fn reminder_reads_the_presenter_shape_and_keeps_unknown_keys() {
     );
     assert!(reminders[0].extra.is_empty());
 }
+
+/// `cli-forecast-ghosts`: the slot and the rule's skips / stop come from the
+/// server, are kept in the store, and are never pushed.
+#[test]
+fn recurrence_slot_fields_are_kept_read_only() {
+    let template: Task = serde_json::from_value(serde_json::json!({
+        "id": "tpl", "title": "T", "projectId": null, "areaId": null, "isTemplate": true,
+        "recurrence": {"repeatMode": "schedule", "rruleString": "FREQ=DAILY",
+            "exdates": ["2027-01-05"], "stoppedAt": "2027-01-06T10:00:00+00:00"},
+    }))
+    .unwrap();
+    let rule = template.recurrence.as_ref().unwrap();
+    assert_eq!(
+        rule.exdates.as_deref(),
+        Some(&["2027-01-05".to_string()][..])
+    );
+    assert_eq!(
+        rule.stopped_at.as_deref(),
+        Some("2027-01-06T10:00:00+00:00")
+    );
+    let stored = serde_json::to_value(&template).unwrap();
+    assert_eq!(
+        stored["recurrence"]["exdates"],
+        serde_json::json!(["2027-01-05"])
+    );
+
+    let empty: RecurrenceRule = serde_json::from_value(serde_json::json!({"exdates": []})).unwrap();
+    assert_eq!(empty.exdates, Some(vec![]), "known: nothing skipped");
+    let stale: RecurrenceRule = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(stale.exdates, None, "unknown");
+    assert!(
+        serde_json::to_value(&stale)
+            .unwrap()
+            .get("exdates")
+            .is_none()
+    );
+
+    let instance: Task = serde_json::from_value(serde_json::json!({
+        "id": "i", "title": "I", "projectId": null, "areaId": null,
+        "templateId": "tpl", "occurrenceDate": "2027-01-04",
+    }))
+    .unwrap();
+    assert_eq!(instance.occurrence_date.as_deref(), Some("2027-01-04"));
+    assert_eq!(
+        serde_json::to_value(&instance).unwrap()["occurrenceDate"],
+        "2027-01-04"
+    );
+    for task in [&template, &instance] {
+        let crate::sync::payload::UpsertPayload::Task(payload) =
+            crate::sync::payload::task_to_api_json(task)
+        else {
+            panic!("a task payload");
+        };
+        let body = serde_json::to_value(payload).unwrap();
+        for key in ["occurrenceDate", "exdates", "stoppedAt", "recurrence"] {
+            assert!(body.get(key).is_none(), "{key} is never pushed");
+        }
+    }
+}

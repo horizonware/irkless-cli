@@ -13,7 +13,9 @@ use std::collections::{HashMap, HashSet};
 use chrono::{Days, Months, NaiveDate};
 
 use super::Anchor;
-use super::engine::{Rule, Window, dates_for, lead_days, occurrences, parse_iso, parse_rule};
+use super::engine::{
+    Rule, Window, dates_for, format_iso, lead_days, occurrences, parse_iso, parse_rule,
+};
 use crate::models::{RecurrenceRule, RepeatMode, Task};
 
 /// Ghosts per series in one window (web `MAX_PROJECTED_PER_SERIES`).
@@ -114,9 +116,9 @@ fn ghost_as_task(template: &Task, ghost: &Ghost) -> Task {
     task.is_template = false;
     task.is_recurring = true;
     task.template_id = Some(ghost.template_id.clone());
-    task.occurrence_date = Some(iso(ghost.slot));
-    task.start_date = ghost.start.map(iso);
-    task.due_date = ghost.due.map(iso);
+    task.occurrence_date = Some(format_iso(ghost.slot));
+    task.start_date = ghost.start.map(format_iso);
+    task.due_date = ghost.due.map(format_iso);
     task.is_completed = false;
     task.completion = None;
     task.completed_at = None;
@@ -236,10 +238,6 @@ fn rule_of(r: &RecurrenceRule) -> Option<Rule> {
 /// The calendar date of a stored `YYYY-MM-DD` (or datetime) string.
 fn day(text: &str) -> Option<NaiveDate> {
     parse_iso(text.get(..10)?).ok()
-}
-
-fn iso(date: NaiveDate) -> String {
-    date.format("%Y-%m-%d").to_string()
 }
 
 #[cfg(test)]

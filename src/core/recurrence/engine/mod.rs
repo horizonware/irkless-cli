@@ -16,8 +16,9 @@
 //! contract string. Dates are [`chrono::NaiveDate`] limited to years
 //! 1..=9999; arithmetic runs on day numbers (`date.rs`).
 
-// future: only the repeat preview calls the engine so far; the Forecast
-// recurrence ghosts will use occurrences / next_projected_slot.
+// future: Forecast ghosts use `occurrences`, `dates_for` and `lead_days`;
+// materialise / rebase / after-completion / format are ported for the
+// conformance fixtures and wait on client-side Skip / Move (ghost actions).
 #![cfg_attr(not(test), allow(dead_code, unused_imports))]
 
 mod date;

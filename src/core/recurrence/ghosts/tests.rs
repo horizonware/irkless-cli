@@ -52,7 +52,7 @@ fn window(from: &str, to: &str) -> GhostWindow {
 fn dues(tasks: &[Task], w: &GhostWindow) -> Vec<String> {
     project_forecast(tasks, w, |_| true)
         .into_iter()
-        .map(|(g, _)| iso(g.due.unwrap()))
+        .map(|(g, _)| format_iso(g.due.unwrap()))
         .collect()
 }
 
@@ -247,7 +247,7 @@ fn ghosts_sort_by_due_then_slot_then_series() {
     let out = project_forecast(&tasks, &window("2027-01-11", "2027-01-12"), |_| true);
     let keys: Vec<(String, String)> = out
         .iter()
-        .map(|(g, _)| (iso(g.due.unwrap()), g.template_id.clone()))
+        .map(|(g, _)| (format_iso(g.due.unwrap()), g.template_id.clone()))
         .collect();
     assert_eq!(
         keys,

@@ -1,10 +1,12 @@
 //! Forecast view: interval date-range arithmetic, the fixed forecast
 //! sidebar item list, and the due-date-bucketed task list for the current
 //! forecast mode (interval / single date / past / future). Past and Future
-//! group by wide period (`core::wide_periods`).
+//! group by wide period (`core::wide_periods`). Projected repeats
+//! (`cli-forecast-ghosts`) follow the real rows of each group.
 
 use super::super::{App, DisplayItem, ForecastInterval, ForecastMode, SidebarItem};
 use crate::core::month;
+use crate::core::recurrence::ghosts::{self, GhostWindow};
 use crate::core::wide_periods::{WideDirection, wide_period};
 use crate::models::Task;
 
@@ -77,7 +79,6 @@ impl App {
     pub(crate) fn get_forecast_tasks(&self) -> Vec<DisplayItem> {
         use chrono::Local;
         let today = Local::now().date_naive();
-        let mut items = Vec::new();
 
         let parse_due = |t: &Task| -> Option<chrono::NaiveDate> {
             t.due_date.as_ref().and_then(|d| {
@@ -141,6 +142,15 @@ impl App {
         };
 
         due_tasks.sort_by_key(|(_t, d)| *d);
+        let reals: Vec<(chrono::NaiveDate, DisplayItem)> = due_tasks
+            .into_iter()
+            .map(|(t, d)| (d, DisplayItem::Task(Box::new(t.clone()))))
+            .collect();
+        let ghosts: Vec<(chrono::NaiveDate, DisplayItem)> = self
+            .forecast_ghosts(today)
+            .into_iter()
+            .map(|(d, t)| (d, DisplayItem::Ghost(Box::new(t))))
+            .collect();
 
         // Past / Future: wide periods (months, rest of year, years).
         let wide = match self.forecast.mode {
@@ -153,83 +163,107 @@ impl App {
             ForecastMode::Interval => None,
         };
         if let Some((direction, first)) = wide {
-            return Self::wide_period_items(&due_tasks, first, direction);
+            return grouped_rows(reals, ghosts, |date| {
+                let period = wide_period(date, first, direction);
+                (period.order, period.label)
+            });
         }
-
-        // Group by date using Upcoming-style buckets:
-        // Today → Tomorrow → day names (within 7 days) → Next Week → month names → Later
-        let end_of_this_week = today + chrono::Duration::days(7);
-        let end_of_next_week = today + chrono::Duration::days(14);
-        // Calculate end of next month for "Later" boundary
-        let end_of_next_month = month::month_end(month::next_month_start(today));
-
-        let mut current_group: Option<String> = None;
-        for (task, date) in &due_tasks {
-            // Determine which group this task belongs to
-            let group = if *date < today {
-                // Overdue — show with full date
-                date.format("%A, %b %-d").to_string().to_uppercase()
-            } else if *date == today {
-                "TODAY".to_string()
-            } else if *date == today + chrono::Duration::days(1) {
-                "TOMORROW".to_string()
-            } else if *date < end_of_this_week {
-                // Within this week — show day name + date
-                date.format("%A, %b %-d").to_string()
-            } else if *date < end_of_next_week {
-                "Next Week".to_string()
-            } else if *date <= end_of_next_month {
-                // Group by month name
-                date.format("%B").to_string()
-            } else {
-                "Later".to_string()
-            };
-
-            if current_group.as_ref() != Some(&group) {
-                if current_group.is_some() {
-                    items.push(DisplayItem::Spacer);
-                }
-                items.push(DisplayItem::DateHeader(group.clone()));
-                current_group = Some(group);
-            }
-            items.push(DisplayItem::Task(Box::new((*task).clone())));
-        }
-
-        items
+        grouped_rows(reals, ghosts, |date| interval_bucket(date, today))
     }
 
-    /// Past / Future rows: a header per wide period, groups in display order,
-    /// tasks by date inside each group.
-    fn wide_period_items(
-        due_tasks: &[(&Task, chrono::NaiveDate)],
-        first: chrono::NaiveDate,
-        direction: WideDirection,
-    ) -> Vec<DisplayItem> {
-        let mut groups: std::collections::BTreeMap<i64, (String, Vec<&Task>)> =
-            std::collections::BTreeMap::new();
-        for (task, date) in due_tasks {
-            let period = wide_period(*date, first, direction);
-            groups
-                .entry(period.order)
-                .or_insert_with(|| (period.label, Vec::new()))
-                .1
-                .push(task);
+    /// The repeats the current Forecast window projects, by due date, each as
+    /// the display-only occurrence it would become (`cli-forecast-ghosts`):
+    /// none in Past or when `z r` hides them; the interval (or the selected
+    /// day); Future from the day after the interval to today + 2 years. Only
+    /// those whose occurrence passes the view's filter, as real rows.
+    fn forecast_ghosts(&self, today: chrono::NaiveDate) -> Vec<(chrono::NaiveDate, Task)> {
+        if !self.forecast.show_repeats {
+            return Vec::new();
         }
-        let mut items = Vec::new();
-        for (label, tasks) in groups.into_values() {
-            if !items.is_empty() {
-                items.push(DisplayItem::Spacer);
-            }
-            items.push(DisplayItem::DateHeader(label));
-            items.extend(
-                tasks
-                    .into_iter()
-                    .map(|t| DisplayItem::Task(Box::new(t.clone()))),
-            );
-        }
-        items
+        let (start, end) =
+            Self::interval_date_range(&self.forecast.interval, self.forecast.extend_weeks);
+        let (from, to) = match self.forecast.mode {
+            ForecastMode::Past => return Vec::new(),
+            ForecastMode::Future => (end + chrono::Duration::days(1), ghosts::horizon(today)),
+            ForecastMode::Interval => self
+                .forecast
+                .selected_date
+                .map_or((start, end), |day| (day, day)),
+        };
+        let window = GhostWindow { from, to, today };
+        let rows = self.data.tasks.iter().chain(&self.data.trashed_tasks);
+        ghosts::project_forecast(rows, &window, |t| self.task_passes_filter(t))
+            .into_iter()
+            .filter_map(|(ghost, task)| ghost.due.map(|due| (due, task)))
+            .collect()
     }
 }
+
+/// The interval view's date buckets — Today → Tomorrow → day names (within 7
+/// days) → Next Week → month names → Later; an overdue day keeps its full
+/// date — as `(order, label)`.
+fn interval_bucket(date: chrono::NaiveDate, today: chrono::NaiveDate) -> (i64, String) {
+    use chrono::Datelike;
+    let days = (date - today).num_days();
+    let end_of_next_month = month::month_end(month::next_month_start(today));
+    if date < today {
+        (days, date.format("%A, %b %-d").to_string().to_uppercase())
+    } else if days == 0 {
+        (0, "TODAY".to_string())
+    } else if days == 1 {
+        (1, "TOMORROW".to_string())
+    } else if days < 7 {
+        (days, date.format("%A, %b %-d").to_string())
+    } else if days < 14 {
+        (7, "Next Week".to_string())
+    } else if date <= end_of_next_month {
+        let months = (i64::from(date.year()) * 12 + i64::from(date.month0()))
+            - (i64::from(today.year()) * 12 + i64::from(today.month0()));
+        (100 + months, date.format("%B").to_string())
+    } else {
+        (i64::MAX, "Later".to_string())
+    }
+}
+
+/// Rows under one header per `bucket` (ordered by its key), real rows first
+/// and then the repeats, each in date order — web lists a group's ghosts
+/// after its real rows, and a group holding only ghosts still shows.
+fn grouped_rows(
+    reals: Vec<(chrono::NaiveDate, DisplayItem)>,
+    ghosts: Vec<(chrono::NaiveDate, DisplayItem)>,
+    bucket: impl Fn(chrono::NaiveDate) -> (i64, String),
+) -> Vec<DisplayItem> {
+    type Group = (String, Vec<DisplayItem>, Vec<DisplayItem>);
+    let mut groups: std::collections::BTreeMap<i64, Group> = std::collections::BTreeMap::new();
+    for (is_ghost, (date, item)) in reals
+        .into_iter()
+        .map(|row| (false, row))
+        .chain(ghosts.into_iter().map(|row| (true, row)))
+    {
+        let (order, label) = bucket(date);
+        let group = groups
+            .entry(order)
+            .or_insert_with(|| (label, Vec::new(), Vec::new()));
+        if is_ghost {
+            group.2.push(item);
+        } else {
+            group.1.push(item);
+        }
+    }
+    let mut items = Vec::new();
+    for (label, real_rows, ghost_rows) in groups.into_values() {
+        if !items.is_empty() {
+            items.push(DisplayItem::Spacer);
+        }
+        items.push(DisplayItem::DateHeader(label));
+        items.extend(real_rows);
+        items.extend(ghost_rows);
+    }
+    items
+}
+
+#[cfg(test)]
+mod ghost_tests;
 
 #[cfg(test)]
 mod tests {

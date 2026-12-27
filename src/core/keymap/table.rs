@@ -716,6 +716,15 @@ pub(crate) const BINDINGS: &[Binding] = &[
         desc: "Focus Area / clear focus",
         section: Section::Fold,
     },
+    Binding {
+        modes: NORMAL,
+        trigger: Trigger::Chord {
+            prefix: 'z',
+            key: "r",
+        },
+        desc: "Show / hide repeats (Forecast)",
+        section: Section::Fold,
+    },
     // ── Filtering ─────────────────────────────────────────────────────────
     Binding {
         modes: NORMAL,

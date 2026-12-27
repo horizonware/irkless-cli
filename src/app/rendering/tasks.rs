@@ -7,12 +7,14 @@
 //! - `rows`            — one `DisplayItem` → one `ListItem` (the bulk of it)
 //! - `header`          — area/project/review/collection context header
 //! - `forecast_strip`  — the Forecast view's date strip
+//! - `ghost_row`       — a Forecast repeat projection (display-only row)
 //! - `chrome`          — pane title, filter indicator, bottom shortcut bar
 //! - `empty_state`     — centred copy when the list has no rows
 
 mod chrome;
 mod empty_state;
 mod forecast_strip;
+mod ghost_row;
 mod header;
 mod rows;
 

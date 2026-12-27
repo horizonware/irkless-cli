@@ -205,6 +205,9 @@ pub(crate) struct ForecastUi {
     pub calendar_month: NaiveDate,
     pub extend_weeks: u32,                   // extra weeks added via Extend
     pub strip_rects: Vec<(NaiveDate, Rect)>, // hit-test rects for date strip columns
+    /// Projected repeats shown (`z r`, `cli-forecast-ghosts`). Per device in
+    /// `workspace.json`; default shown, as web.
+    pub show_repeats: bool,
 }
 
 impl Default for ForecastUi {
@@ -216,6 +219,7 @@ impl Default for ForecastUi {
             calendar_month: chrono::Local::now().date_naive(),
             extend_weeks: 0,
             strip_rects: Vec::new(),
+            show_repeats: true,
         }
     }
 }

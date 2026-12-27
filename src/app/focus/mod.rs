@@ -61,6 +61,8 @@ const fn is_row(item: &DisplayItem) -> bool {
             | DisplayItem::TrashedProject(_)
             | DisplayItem::LoggedProject(_)
             | DisplayItem::SomedayProject(_)
+            // A date group of repeats only still shows (web).
+            | DisplayItem::Ghost(_)
     )
 }
 
@@ -134,7 +136,7 @@ impl App {
         let kept: Vec<DisplayItem> = items
             .into_iter()
             .filter(|item| match item {
-                DisplayItem::Task(t) => self.task_in_focus_area(t, area),
+                DisplayItem::Task(t) | DisplayItem::Ghost(t) => self.task_in_focus_area(t, area),
                 DisplayItem::LoggedProject(p) | DisplayItem::SomedayProject(p) => {
                     focus::project_in_focus(p, area)
                 }

@@ -52,7 +52,7 @@ fn chord_lookup_returns_each_prefix_second_keys() {
     assert_eq!(keys('g'), "g g,g x,g t");
     assert_eq!(keys('m'), "m t,m i,m s,m w,m d");
     assert_eq!(keys('C'), "C A,C P,C H,C T,C C");
-    assert_eq!(keys('z'), "z a,z A,z S,z f");
+    assert_eq!(keys('z'), "z a,z A,z S,z f,z r");
 }
 
 /// `m u` looks like a mark combo but isn't: `u` clears the chord and
