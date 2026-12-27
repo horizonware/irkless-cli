@@ -3,6 +3,9 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app::display::text_cursor::{
+    delete_char_before, floor_char_boundary, next_char_boundary, prev_char_boundary,
+};
 use crate::app::{App, CreateEntityField, InputMode};
 
 impl App {
@@ -69,26 +72,26 @@ impl App {
                     }
                     KeyCode::Char(c) => {
                         if form.active_field == CreateEntityField::Name {
-                            form.name.insert(form.name_cursor, c);
-                            form.name_cursor += 1;
+                            // Byte cursor on a char boundary (`text_cursor`).
+                            let at = floor_char_boundary(&form.name, form.name_cursor);
+                            form.name.insert(at, c);
+                            form.name_cursor = at + c.len_utf8();
                         }
                     }
                     KeyCode::Backspace => {
                         if form.active_field == CreateEntityField::Name && form.name_cursor > 0 {
-                            form.name_cursor -= 1;
-                            form.name.remove(form.name_cursor);
+                            let at = floor_char_boundary(&form.name, form.name_cursor);
+                            form.name_cursor = delete_char_before(&mut form.name, at);
                         }
                     }
                     KeyCode::Left => {
-                        if form.active_field == CreateEntityField::Name && form.name_cursor > 0 {
-                            form.name_cursor -= 1;
+                        if form.active_field == CreateEntityField::Name {
+                            form.name_cursor = prev_char_boundary(&form.name, form.name_cursor);
                         }
                     }
                     KeyCode::Right => {
-                        if form.active_field == CreateEntityField::Name
-                            && form.name_cursor < form.name.len()
-                        {
-                            form.name_cursor += 1;
+                        if form.active_field == CreateEntityField::Name {
+                            form.name_cursor = next_char_boundary(&form.name, form.name_cursor);
                         }
                     }
                     KeyCode::Home => {

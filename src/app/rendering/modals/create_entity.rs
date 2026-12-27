@@ -9,6 +9,7 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
 };
 
+use crate::app::display::text_cursor::byte_cursor_to_char_index;
 use crate::app::{App, CreateEntityField, InputMode};
 use crate::emoji::normalize_emoji_for_display;
 
@@ -85,7 +86,8 @@ impl App {
         // Name field (with cursor)
         let name_active = form.active_field == CreateEntityField::Name;
         let name_inner_w = chunks[0].width.saturating_sub(2) as usize;
-        let cursor_pos = form.name_cursor;
+        // Byte cursor → char index for the char walk below.
+        let cursor_pos = byte_cursor_to_char_index(&form.name, form.name_cursor);
         let scroll_offset = (cursor_pos + 1).saturating_sub(name_inner_w);
         let visible_name: String = form.name.chars().skip(scroll_offset).collect();
         let name_line = if name_active {

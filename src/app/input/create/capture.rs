@@ -170,6 +170,18 @@ impl App {
         self.refresh_capture();
     }
 
+    /// Insert pasted text at the cursor, re-parsing (and refreshing the
+    /// `@` / `#` picker) once (`app::input::paste`).
+    pub(in crate::app::input) fn capture_insert_str(&mut self, text: &str) {
+        if let Some(state) = self.modals.capture.as_mut() {
+            let at =
+                crate::app::display::text_cursor::floor_char_boundary(&state.line, state.cursor);
+            state.line.insert_str(at, text);
+            state.cursor = at + text.len();
+        }
+        self.refresh_capture();
+    }
+
     fn capture_backspace(&mut self) {
         if let Some(state) = self.modals.capture.as_mut() {
             let Some(previous) = state.line[..state.cursor]

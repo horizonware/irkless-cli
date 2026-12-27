@@ -181,6 +181,27 @@ impl PathPromptState {
         input.push(c);
         self.set_input(input, home);
     }
+
+    /// A pasted (or dropped) path: the same rule as typing it, applied once.
+    /// When the prefill is untouched and the text starts with `/`, `~` or a
+    /// quote, it replaces the prefill; otherwise it appends. One `set_input`,
+    /// so the folder is read once.
+    /// Leading whitespace is ignored for that test (and dropped when the
+    /// path replaces the prefill). An empty paste changes nothing.
+    pub(crate) fn paste_str(&mut self, text: &str, home: Option<&Path>) {
+        let trimmed = text.trim_start();
+        if trimmed.is_empty() {
+            return;
+        }
+        let input = if self.pristine && trimmed.starts_with(['/', '~', '"', '\'']) {
+            trimmed.to_string()
+        } else {
+            let mut input = std::mem::take(&mut self.input);
+            input.push_str(text);
+            input
+        };
+        self.set_input(input, home);
+    }
 }
 
 /// What `Enter` does with the picker as it stands.
