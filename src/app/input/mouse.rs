@@ -16,6 +16,15 @@ use super::super::{
 
 impl App {
     pub(crate) fn handle_mouse_event(&mut self, mouse: MouseEvent) {
+        // Moves and scrolling change nothing, and come in floods.
+        if matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) {
+            self.with_forms_stopped(None, |app| app.dispatch_mouse(mouse));
+        } else {
+            self.dispatch_mouse(mouse);
+        }
+    }
+
+    fn dispatch_mouse(&mut self, mouse: MouseEvent) {
         // A click or scroll cancels any pending key chord; a bare move doesn't.
         if !matches!(mouse.kind, MouseEventKind::Moved) {
             self.chord.clear();

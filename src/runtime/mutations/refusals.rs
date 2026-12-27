@@ -2,22 +2,21 @@
 //! data isn't this window's any more.
 
 use crate::app::mutation_outcome::MutationOutcome;
-use crate::app::{App, PendingMutation};
-
-const OTHER_ACCOUNT: &str = "Not saved: another account signed in on this profile, so this \
-     window has stopped. Restart irkless";
+use crate::app::{App, PendingMutation, STOPPED};
 
 /// Whether `mutation` was refused. Nothing is written then, what is on screen
 /// is kept, and the status line says why. An automatic sweep the user never
 /// asked for is dropped without the notice. Reads still run.
 pub(super) fn refused(app: &mut App, mutation: &PendingMutation) -> bool {
-    if mutation.is_read() {
+    // The fetch opens the Repeat editor, and no form opens in a stopped window.
+    let only_reads = mutation.is_read() && !matches!(mutation, PendingMutation::FetchTemplateOf(_));
+    if only_reads || (mutation.is_read() && app.sync.look_at_owner()) {
         return false;
     }
     // Another account's data comes first: it would get this write. A lost
     // sign-in to the same account is no reason to refuse one.
     let notice = if !app.sync.look_at_owner() {
-        OTHER_ACCOUNT.to_string()
+        STOPPED.to_string()
     } else if let Some(notice) = app.sync.account.notice() {
         // A lapsed account (`billing-entitlement-guide`, "Client notes").
         notice

@@ -74,3 +74,13 @@ async fn a_lost_sign_in_to_the_same_account_does_not_stop_local_work() {
     assert!(!flag(&h, &mut app).await.contains("Not saved"));
     assert!(store_task(&h).unwrap().is_flagged);
 }
+
+/// A read, but it ends in an open form.
+#[tokio::test]
+async fn a_stopped_window_does_not_fetch_a_template_to_edit() {
+    let (h, mut app, tmp) = anns_window();
+    name_owner(tmp.path(), "bob");
+    app.enqueue_mutation(PendingMutation::FetchTemplateOf("t1".to_string()));
+    assert!(process_next_mutation(&mut app, &h).await);
+    assert!(app.undo.feedback.unwrap().contains("Not saved"));
+}
