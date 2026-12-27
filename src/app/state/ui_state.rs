@@ -273,6 +273,8 @@ pub(crate) struct Modals {
     pub plan_picker: Option<crate::app::plans::PlanPickerState>,
     /// `InputMode::PlanCreate`.
     pub plan_create: Option<crate::app::plans::PlanCreateState>,
+    /// The `g t` picker of a task's tags (`InputMode::TagJump`).
+    pub tag_jump: Option<crate::app::nav::tag_jump::TagJumpState>,
     /// Inline tag picker, opened from within another form.
     pub inline_tag_picker: Option<InlineTagPickerState>,
     pub emoji_picker: Option<EmojiPickerState>,

@@ -292,6 +292,8 @@ impl App {
             self.render_plan_picker(f);
         } else if matches!(self.input_mode, InputMode::PlanCreate) {
             self.render_plan_create(f);
+        } else if matches!(self.input_mode, InputMode::TagJump) {
+            self.render_tag_jump(f);
         }
     }
 }

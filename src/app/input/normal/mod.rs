@@ -37,10 +37,11 @@ impl App {
             _ => {}
         }
 
-        // `g` arms a chord whose second key is `g` (top) or `x` (open notes
-        // link). Any other key disarms it, so a stray `g` never turns a later
-        // `x` (mark) into `g x`, or a later `g` into `g g`.
-        if self.chord.g && !matches!(key.code, KeyCode::Char('g' | 'x')) {
+        // `g` arms a chord whose second key is `g` (top), `x` (open notes
+        // link) or `t` (go to the task's tag). Any other key disarms it, so a
+        // stray `g` never turns a later `x` (mark) into `g x`, a later `t`
+        // (Today) into `g t`, or a later `g` into `g g`.
+        if self.chord.g && !matches!(key.code, KeyCode::Char('g' | 'x' | 't')) {
             self.chord.g = false;
         }
 

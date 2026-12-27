@@ -49,6 +49,15 @@ pub(crate) const BINDINGS: &[Binding] = &[
     },
     Binding {
         modes: NORMAL,
+        trigger: Trigger::Chord {
+            prefix: 'g',
+            key: "t",
+        },
+        desc: "Go to the task's tag",
+        section: Section::Tasks,
+    },
+    Binding {
+        modes: NORMAL,
         trigger: Trigger::Key("G"),
         desc: "Jump to last",
         section: Section::Unlisted,
@@ -199,6 +208,24 @@ pub(crate) const BINDINGS: &[Binding] = &[
         modes: &[Mode::PlanPicker],
         trigger: Trigger::Key("Esc"),
         desc: "Close, write nothing",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::TagJump],
+        trigger: Trigger::Key("j / k"),
+        desc: "Move",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::TagJump],
+        trigger: Trigger::Key("Enter"),
+        desc: "Open the tag's view",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::TagJump],
+        trigger: Trigger::Key("Esc"),
+        desc: "Close, stay put",
         section: Section::Unlisted,
     },
     Binding {
