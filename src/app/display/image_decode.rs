@@ -21,7 +21,11 @@ const MAX_PREVIEW_IMAGE_PIXELS: u64 = 40_000_000;
 
 /// The most scans a JPEG may have. Each can revisit every pixel, so a small
 /// file with thousands takes minutes; normal progressive files have about 10.
-const MAX_JPEG_SCANS: usize = 32;
+const MAX_JPEG_SCANS: u64 = 32;
+
+/// The most pixels all scans of a JPEG may visit together: 10 scans of the
+/// largest image allowed, about four seconds of work.
+const MAX_JPEG_SCAN_PIXELS: u64 = 10 * MAX_PREVIEW_IMAGE_PIXELS;
 
 /// How long a preview may take before it is given up.
 const DECODE_LIMIT: Duration = Duration::from_secs(5);
@@ -45,12 +49,11 @@ fn decode_preview_image(data: &[u8]) -> ImageResult<DynamicImage> {
     }
     let reader = || Reader::new(Cursor::new(data)).with_guessed_format();
     let header = reader()?;
-    if header.format() == Some(ImageFormat::Jpeg) && jpeg_scan_count(data) > MAX_JPEG_SCANS {
-        return Err(limit_error(LimitErrorKind::Unsupported {
-            limits: image::io::Limits::default(),
-            supported: image::io::LimitSupport::default(),
-        }));
-    }
+    let scans = if header.format() == Some(ImageFormat::Jpeg) {
+        jpeg_scan_count(data)
+    } else {
+        1
+    };
     // Asking the crate for a WebP's size would decode it.
     let pixels = if header.format() == Some(ImageFormat::WebP) {
         largest_frame(data)
@@ -61,13 +64,19 @@ fn decode_preview_image(data: &[u8]) -> ImageResult<DynamicImage> {
     if pixels > MAX_PREVIEW_IMAGE_PIXELS {
         return Err(limit_error(LimitErrorKind::DimensionError));
     }
+    if scans > MAX_JPEG_SCANS || scans * pixels > MAX_JPEG_SCAN_PIXELS {
+        return Err(limit_error(LimitErrorKind::Unsupported {
+            limits: image::io::Limits::default(),
+            supported: image::io::LimitSupport::default(),
+        }));
+    }
     reader()?.decode()
 }
 
 /// How many scans (SOS segments) a JPEG has up to its end marker. Walks the
 /// segments as the decoder does, so an embedded thumbnail or data after the
 /// image doesn't count.
-fn jpeg_scan_count(data: &[u8]) -> usize {
+fn jpeg_scan_count(data: &[u8]) -> u64 {
     const SOS: u8 = 0xDA;
     const EOI: u8 = 0xD9;
     let mut scans = 0;
@@ -275,6 +284,33 @@ mod tests {
         let jpeg = with_extra_scans(200);
         assert_eq!(jpeg_scan_count(&jpeg), jpeg_scan_count(PROGRESSIVE) + 200);
         assert_eq!(preview_lines(&jpeg), [TOO_LARGE]);
+    }
+
+    /// The start of a `width` x `height` JPEG with `scans` empty scans: enough
+    /// for the checks, which come before any pixel is decoded.
+    fn jpeg_claiming(width: u16, height: u16, scans: usize) -> Vec<u8> {
+        let ([h1, h0], [w1, w0]) = (height.to_be_bytes(), width.to_be_bytes());
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 8, h1, h0, w1, w0];
+        jpeg.extend_from_slice(&[1, 1, 0x11, 0]);
+        for _ in 0..scans {
+            jpeg.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0]);
+        }
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[test]
+    fn a_large_jpeg_may_have_fewer_scans_than_a_small_one() {
+        let refused = |width, height, scans| {
+            let jpeg = jpeg_claiming(width, height, scans);
+            assert_eq!(jpeg_scan_count(&jpeg), scans as u64);
+            matches!(decode_preview_image(&jpeg), Err(ImageError::Limits(_)))
+        };
+        assert!(!refused(8_000, 5_000, 10), "10 scans at 40 MP");
+        assert!(refused(8_000, 5_000, 11));
+        assert!(refused(8_000, 5_000, 32));
+        assert!(!refused(4_000, 3_000, 32), "32 scans at 12 MP");
+        assert!(refused(4_000, 3_000, 33));
     }
 
     #[test]
