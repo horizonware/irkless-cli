@@ -27,6 +27,11 @@ const MAX_JPEG_SCANS: u64 = 32;
 /// largest image allowed, about four seconds of work.
 const MAX_JPEG_SCAN_PIXELS: u64 = 10 * MAX_PREVIEW_IMAGE_PIXELS;
 
+/// The most memory a decoder may ask for: the largest image allowed at 16 bits
+/// a channel (305 MiB). The size check sees a GIF's declared screen, not its
+/// first frame, which can be far larger; this is what stops that one.
+const MAX_DECODE_ALLOC: u64 = 320 * 1024 * 1024;
+
 /// How long a preview may take before it is given up.
 const DECODE_LIMIT: Duration = Duration::from_secs(5);
 
@@ -70,7 +75,11 @@ fn decode_preview_image(data: &[u8]) -> ImageResult<DynamicImage> {
             supported: image::io::LimitSupport::default(),
         }));
     }
-    reader()?.decode()
+    let mut limits = image::io::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    let mut reader = reader()?;
+    reader.limits(limits);
+    reader.decode()
 }
 
 /// How many scans (SOS segments) a JPEG has up to its end marker. Walks the
@@ -350,6 +359,39 @@ mod tests {
             Err(ImageError::Limits(_))
         ));
         assert_eq!(preview_lines(&bmp), [TOO_LARGE]);
+    }
+
+    /// A GIF with a 1 x 1 screen and a first frame of `width` x `height` that
+    /// holds no pixels.
+    fn gif_with_frame(width: u16, height: u16) -> Vec<u8> {
+        let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+        gif.extend_from_slice(&[0x2C, 0, 0, 0, 0]);
+        gif.extend_from_slice(&width.to_le_bytes());
+        gif.extend_from_slice(&height.to_le_bytes());
+        gif.extend_from_slice(&[0, 2, 2, 0x4C, 0x01, 0, 0x3B]);
+        gif
+    }
+
+    #[test]
+    fn a_gif_frame_far_larger_than_its_screen_is_refused() {
+        assert!(decode_preview_image(&gif_with_frame(1, 1)).is_ok());
+        for (width, height) in [(11_000, 11_000), (u16::MAX, u16::MAX)] {
+            let refused = decode_preview_image(&gif_with_frame(width, height));
+            assert!(matches!(refused, Err(ImageError::Limits(_))));
+        }
+    }
+
+    /// Slow without optimisation and needs over 600 MB, so by hand:
+    /// `cargo test --release largest_16_bit -- --ignored`.
+    #[test]
+    #[ignore = "slow and needs a lot of memory"]
+    fn the_largest_16_bit_image_fits_the_memory_limit() {
+        let image = image::ImageBuffer::from_pixel(8_000, 5_000, image::Rgba([u16::MAX; 4]));
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba16(image)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        assert!(decode_preview_image(png.get_ref()).is_ok());
     }
 
     #[test]
