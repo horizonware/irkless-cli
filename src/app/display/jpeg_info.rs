@@ -12,6 +12,7 @@ pub(super) struct JpegInfo {
     /// colour is stored at a lower resolution.
     samples: u64,
     components: u64,
+    progressive: bool,
     /// Whether it can be scaled while it is decoded.
     pub can_scale: bool,
     pub orientation: Orientation,
@@ -71,17 +72,20 @@ impl JpegInfo {
         let groups = width.div_ceil(8 * most_h) * height.div_ceil(8 * most_v);
         self.samples = sampling().map(|(h, v)| groups * h * v * 64).sum();
         self.components = sampling().count() as u64;
+        self.progressive = matches!(marker, 0xC2 | 0xC6 | 0xCA | 0xCE);
         self.can_scale = matches!(marker, 0xC0..=0xC2);
     }
 
     /// The most bytes decoding takes when the image is scaled from `stored` to
-    /// `decoded` meanwhile. Two bytes for each stored value: a progressive
-    /// image keeps all of them, and others can pile up waiting for a busy
-    /// thread. Then the scaled planes, the pixels made of them, and a copy.
+    /// `decoded` meanwhile. Two bytes for each stored value, as they can pile up
+    /// waiting for a busy thread, and two more in a progressive image, which
+    /// also keeps all of them to the end. Then the scaled planes, the pixels
+    /// made of them, and a copy.
     pub(super) fn memory(&self, stored: (u32, u32), decoded: (u32, u32)) -> u64 {
         let pixels = |(width, height)| u64::from(width) * u64::from(height);
         let planes = self.samples * pixels(decoded) / pixels(stored).max(1);
-        self.samples * 2 + planes + pixels(decoded) * self.components * 2
+        let kept = if self.progressive { 4 } else { 2 };
+        self.samples * kept + planes + pixels(decoded) * self.components * 2
     }
 }
 
@@ -309,16 +313,19 @@ pub(super) mod tests {
     #[test]
     fn the_memory_estimate_follows_the_frame_header() {
         const MB: u64 = 1_000_000;
-        let memory = |sampling: &[u8], decoded| {
-            let info = read_frame(&frame(0xC2, 8_000, 5_000, sampling));
+        let memory = |marker, sampling: &[u8], decoded| {
+            let info = read_frame(&frame(marker, 8_000, 5_000, sampling));
             assert!(info.can_scale);
             info.memory((8_000, 5_000), decoded) / MB
         };
         // Unscaled, colour at full and at a quarter of the resolution.
-        assert_eq!(memory(&[0x11, 0x11, 0x11], (8_000, 5_000)), 600);
-        assert_eq!(memory(&[0x22, 0x11, 0x11], (8_000, 5_000)), 420);
-        assert_eq!(memory(&[0x11, 0x11, 0x11], (1_000, 625)), 245);
-        assert_eq!(memory(&[0x11], (8_000, 5_000)), 200);
+        assert_eq!(memory(0xC0, &[0x11, 0x11, 0x11], (8_000, 5_000)), 600);
+        assert_eq!(memory(0xC0, &[0x22, 0x11, 0x11], (8_000, 5_000)), 420);
+        assert_eq!(memory(0xC0, &[0x11, 0x11, 0x11], (1_000, 625)), 245);
+        assert_eq!(memory(0xC0, &[0x11], (8_000, 5_000)), 200);
+        // Progressive.
+        assert_eq!(memory(0xC2, &[0x11, 0x11, 0x11], (8_000, 5_000)), 840);
+        assert_eq!(memory(0xC2, &[0x22, 0x11, 0x11], (1_000, 625)), 245);
 
         let info = |marker| read_frame(&frame(marker, 80, 80, &[0x11]));
         assert!(!info(0xC3).can_scale, "lossless");

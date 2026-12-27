@@ -459,8 +459,9 @@ mod tests {
                 assert!(!refused(0xC0, 4_032, 3_024, sampling, fit), "12 MP");
                 assert!(!refused(0xC2, 4_032, 3_024, sampling, fit));
                 assert!(!refused(0xC0, 8_064, 6_048, sampling, fit), "48 MP");
-                assert!(!refused(0xC2, 6_048, 8_064, sampling, fit));
             }
+            // Progressive ones take twice as much.
+            assert!(refused(0xC2, 6_048, 8_064, FULL, fit));
             // Four full components: as much as the largest 16-bit image.
             let four = [0x11; 4];
             assert!(refused(0xC2, 7_000, 7_000, &four, fit));
@@ -468,6 +469,7 @@ mod tests {
             // Lossless ones can't be scaled.
             assert!(refused(0xC3, 8_000, 5_000, FULL, fit));
         }
+        assert!(!refused(0xC2, 6_048, 8_064, HALF, FIT));
     }
 
     #[test]
