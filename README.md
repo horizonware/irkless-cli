@@ -187,6 +187,8 @@ panel of the keys that work where you are.
 8. **Attach a file.** `Tab` to the info pane, choose "Attach file…" and press
    `Enter`. `Tab` completes the path as you type. Files are kept on our servers,
    so this needs the [synced version](#sync); mock and local profiles tell you so.
+   `Enter` on an attachment opens it: text files (`.txt`, `.md`, `.csv`, `.json`, …)
+   in the app, PDFs, images, audio, video and office documents in your system viewer.
 9. **Search.** `/` finds tasks, projects, areas, tags and lists as you type. `↑`
    and `↓` choose a result and `Enter` goes to it. `;` followed by the two letters
    shown beside a row jumps straight to it.

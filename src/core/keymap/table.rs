@@ -451,7 +451,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         modes: NORMAL,
         trigger: Trigger::Key("Enter"),
-        desc: "Info pane: Attach file… row · sidebar project: open its info",
+        desc: "Info pane: open the attachment / Attach file… row · sidebar project: open its info",
         section: Section::Unlisted,
     },
     Binding {
@@ -542,6 +542,48 @@ pub(crate) const BINDINGS: &[Binding] = &[
         modes: &[Mode::AttachPrompt],
         trigger: Trigger::Key("Esc"),
         desc: "Cancel",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::AttachmentViewer],
+        trigger: Trigger::Key("j / k"),
+        desc: "Scroll down / up a line (also ↓ / ↑, mouse wheel)",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::AttachmentViewer],
+        trigger: Trigger::Key("PgDn / PgUp"),
+        desc: "Scroll a page (also Space)",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::AttachmentViewer],
+        trigger: Trigger::Mod {
+            modifier: Mod::Ctrl,
+            key: "d",
+        },
+        desc: "Scroll half a page down",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::AttachmentViewer],
+        trigger: Trigger::Mod {
+            modifier: Mod::Ctrl,
+            key: "u",
+        },
+        desc: "Scroll half a page up",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::AttachmentViewer],
+        trigger: Trigger::Key("g / G"),
+        desc: "Top / bottom (also Home / End)",
+        section: Section::Unlisted,
+    },
+    Binding {
+        modes: &[Mode::AttachmentViewer],
+        trigger: Trigger::Key("Esc / q"),
+        desc: "Close the viewer",
         section: Section::Unlisted,
     },
     Binding {

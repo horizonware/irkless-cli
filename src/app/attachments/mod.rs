@@ -11,6 +11,8 @@
 pub(crate) mod browser;
 pub(crate) mod path;
 mod prompt;
+pub(crate) mod temp;
+pub(crate) mod viewer;
 
 use super::{
     AccountMode, App, ConfirmDeleteState, DeleteTarget, DisplayItem, InfoItem, InputMode,
@@ -49,6 +51,12 @@ pub(crate) struct AttachUi {
     /// The folder the last upload came from, as typed (`~/…`); the picker
     /// opens there. Persisted per profile in `workspace.json`.
     pub last_dir: Option<String>,
+    /// The text viewer overlay (`InputMode::AttachmentViewer`).
+    pub viewer: Option<viewer::ViewerState>,
+    /// Files written for the system viewer; removed when the app exits.
+    pub files: temp::ViewerFiles,
+    /// The attachment whose "Opening…" was drawn; its download runs next.
+    pub announced: Option<String>,
 }
 
 pub(crate) fn preview_cache_key(attachment_id: &str) -> String {
@@ -282,3 +290,5 @@ impl App {
 mod mouse_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod viewer_tests;
