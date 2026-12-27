@@ -39,6 +39,9 @@ use crate::core::month::{add_days, is_storable};
 /// time, too short to overflow its arithmetic.
 const MAX_FALLBACK_DIGITS: usize = 6;
 
+/// Longest run of letters handed to the fallback.
+const MAX_FALLBACK_LETTERS: usize = 15;
+
 /// What a date field's raw text means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateInput {
@@ -275,17 +278,43 @@ fn offset(text: &str, today: NaiveDate) -> Option<NaiveDate> {
 /// `DateTime` for "now"; midday UTC keeps the arithmetic clear of any
 /// day-boundary rounding.
 fn fallback(raw: &str, today: NaiveDate) -> Option<NaiveDate> {
-    // `interim` does unchecked arithmetic on the numbers it reads.
-    let too_long = |run: &str| run.len() > MAX_FALLBACK_DIGITS;
-    if mentions_month(&raw.to_lowercase()) || raw.split(|c: char| !c.is_ascii_digit()).any(too_long)
-    {
+    if mentions_month(&raw.to_lowercase()) {
         return None;
     }
     let noon = today.and_hms_opt(12, 0, 0)?;
     let now = Utc.from_utc_datetime(&noon);
-    interim::parse_date_string(raw, now, interim::Dialect::Uk)
+    interim::parse_date_string(&fallback_text(raw)?, now, interim::Dialect::Uk)
         .ok()
         .map(|dt| dt.date_naive())
+}
+
+/// `raw` in a form `interim` can't panic on, or `None` when there is none. It
+/// does unchecked arithmetic on the numbers it reads, and after a number it
+/// asserts that a word is lower case and at most 15 letters. Only the `T` of
+/// `2026-09-01T10:00` has to be a capital, and a space does the same job.
+fn fallback_text(raw: &str) -> Option<String> {
+    let digits = |run: &str| run.len() > MAX_FALLBACK_DIGITS;
+    let letters = |run: &str| run.len() > MAX_FALLBACK_LETTERS;
+    if raw.split(|c: char| !c.is_ascii_digit()).any(digits)
+        || raw.split(|c: char| !c.is_ascii_alphabetic()).any(letters)
+    {
+        return None;
+    }
+    let mut text = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut after_number = false;
+    while let Some(c) = chars.next() {
+        let separator = c == 'T' && after_number && chars.peek().is_some_and(char::is_ascii_digit);
+        text.push(if separator {
+            ' '
+        } else {
+            c.to_ascii_lowercase()
+        });
+        if !c.is_whitespace() {
+            after_number = c.is_ascii_digit();
+        }
+    }
+    Some(text)
 }
 
 /// Shift by whole months, keeping the day of month where the target month is
@@ -363,6 +392,96 @@ mod tests {
         assert_eq!(date("9999-12-31"), ymd(9999, 12, 31));
         assert_eq!(date("0001-01-01"), ymd(1, 1, 1));
         assert_eq!(date("in 5000 weeks"), ymd(2122, 5, 31));
+    }
+
+    #[test]
+    fn capitals_after_a_number_read_as_lower_case() {
+        for text in [
+            "friday 5PM",
+            "tomorrow 9AM",
+            "2026-08-02 5PM",
+            "FRIDAY 5 Pm",
+            "friday 5P",
+            "2026-09-01 10:00Z",
+            "SEPT5",
+            "1 SEPT",
+        ] {
+            assert_eq!(on(text), on(&text.to_lowercase()), "{text}");
+        }
+        assert_eq!(date("friday 5PM"), ymd(2026, 8, 7));
+        assert_eq!(date("SEPT5"), ymd(2026, 9, 5));
+        assert_eq!(on("T5"), DateInput::Unparsed);
+        for text in ["2026-09-01T10:00", "2026-09-01T10:00:00Z"] {
+            assert_eq!(date(text), ymd(2026, 9, 1), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_word_is_unparsed() {
+        assert_eq!(on("friday 5 abcdefghijklmnop"), DateInput::Unparsed);
+        assert_eq!(on("5 ABCDEFGHIJKLMNOPQRSTUVWXYZ"), DateInput::Unparsed);
+    }
+
+    /// Any text can be typed, and the form reads it on every draw.
+    #[test]
+    fn random_text_never_panics() {
+        const PARTS: [&str; 40] = [
+            "friday",
+            "FRI",
+            "sept",
+            "May",
+            "next",
+            "last",
+            "ago",
+            "in",
+            "a",
+            "T",
+            "t",
+            "Z",
+            "PM",
+            "am",
+            "P",
+            "days",
+            "Weeks",
+            "hours",
+            "years",
+            "month",
+            "abcdefghijklmnopq",
+            "0",
+            "5",
+            "12",
+            "31",
+            "99",
+            "2026",
+            "999999",
+            "9999999",
+            "-",
+            "/",
+            ":",
+            ".",
+            ",",
+            "+",
+            " ",
+            " ",
+            " ",
+            "é",
+            "\u{212A}",
+        ];
+        // xorshift64, fixed seed.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).unwrap() % n
+        };
+        for _ in 0..20_000 {
+            let len = 1 + below(9);
+            let text: String = (0..len).map(|_| PARTS[below(PARTS.len())]).collect();
+            if let Some(day) = on(&text).date() {
+                assert!(is_storable(day), "{text:?}");
+            }
+        }
     }
 
     #[test]
