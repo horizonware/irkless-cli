@@ -40,12 +40,24 @@ pub(crate) enum PendingCreateEntity {
 }
 
 /// A plan write (`cli-plans`): whole plans computed by `core::plans`, one
-/// undo entry, never a task write. `feedback` is the status line on success.
+/// undo entry (unless `record_undo` is off), never a task write. `feedback`
+/// is the status line on success.
 #[derive(Clone, Debug)]
 pub(crate) struct PlanWrite {
     pub label: String,
     pub changes: crate::core::commands::ChangeSet,
     pub feedback: Option<String>,
+    /// `false`: lands with no undo entry (the `g p` swap, like web's).
+    pub record_undo: bool,
+    /// A Today-slot selection. The store handler re-derives `changes` from
+    /// its own plans, so only `isActive` moves.
+    pub select: Option<SlotSelect>,
+}
+
+/// What a Today-slot write puts in the slot: a plan, or Today (`None`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlotSelect {
+    pub plan_id: Option<String>,
 }
 
 #[derive(Clone)]

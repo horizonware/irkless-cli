@@ -52,6 +52,8 @@ fn write(label: &str, changes: ChangeSet, feedback: &str) -> app::PlanWrite {
         label: label.to_string(),
         changes,
         feedback: Some(feedback.to_string()),
+        record_undo: true,
+        select: None,
     }
 }
 
@@ -399,4 +401,91 @@ fn quick_add_lines(lines: &[&str]) -> app::QuickAddState {
         location_filtered: vec![],
         location_selected: 0,
     }
+}
+
+/// Lists view, plans seeded in store and app, `a` remembered as the last
+/// plan and Today in the slot; the cursor on the Today row.
+fn on_today_with_a_remembered(h: &StoreHandler, app: &mut App, stored_a: Plan) {
+    let seeded = vec![stored_a, plan("b", 1, false)];
+    h.store
+        .try_lock()
+        .unwrap()
+        .merge_plans_snapshot(seeded)
+        .unwrap();
+    app.sidebar.view = crate::app::SidebarView::Lists;
+    app.set_plans(vec![plan("a", 0, false), plan("b", 1, false)], true);
+    app.sidebar.last_slot_plan = Some("a".into());
+    app.goto_gtd_view(&crate::app::SidebarItem::Today);
+}
+
+async fn run_next(app: &mut App, h: &StoreHandler) {
+    assert!(crate::runtime::mutations::dispatch::process_next_mutation(app, h).await);
+}
+
+/// The `g p` swap records no undo entry (web: no undo for the swap). Were
+/// it recorded, Ctrl-Z on Today would replay the first swap's older plan
+/// snapshot, dropping a member added since, everywhere.
+#[tokio::test]
+async fn swaps_record_no_undo_so_undo_never_replays_a_stale_plan() {
+    let (h, mut app, _tmp, _rx) = harness();
+    on_today_with_a_remembered(&h, &mut app, plan("a", 0, false));
+    let active = |h: &StoreHandler| plans::active_plan(&store_plans(h)).map(|p| p.id.clone());
+
+    app.toggle_today_slot(); // Today → a
+    run_next(&mut app, &h).await;
+    assert_eq!(active(&h), Some("a".into()));
+
+    // Inbox: `p` puts t1 in a.
+    app.goto_gtd_view(&crate::app::SidebarItem::Inbox);
+    let i = app
+        .get_grouped_tasks()
+        .iter()
+        .position(|d| matches!(d, crate::app::DisplayItem::Task(t) if t.id == "t1"))
+        .expect("t1 in the Inbox");
+    app.task_list.state.select(Some(i));
+    app.add_selected_task_to_slot();
+    run_next(&mut app, &h).await;
+    assert_eq!(store_plans(&h)[0].task_ids, vec!["t1"]);
+
+    app.toggle_today_slot(); // a → Today, onto the Today row
+    run_next(&mut app, &h).await;
+    assert_eq!(active(&h), None);
+    assert_eq!(app.current_view_key(), "list:today");
+    assert!(
+        app.undo.history.peek_undo("list:today").is_none(),
+        "no swap is on Today's undo stack"
+    );
+
+    // Ctrl-Z undoes the add (the last undoable act), never a swap.
+    let undo = crate::undo::Direction::Undo;
+    crate::runtime::mutations::dispatch::run_history(&mut app, &h, undo).await;
+    assert!(store_plans(&h)[0].task_ids.is_empty());
+    // (The add's whole-plan replay also restores `a`'s `isActive` from
+    // before the add: the replay invariant, out of this change's scope.)
+    let redo = crate::undo::Direction::Redo;
+    crate::runtime::mutations::dispatch::run_history(&mut app, &h, redo).await;
+    assert_eq!(
+        store_plans(&h)[0].task_ids,
+        vec!["t1"],
+        "the member is back"
+    );
+}
+
+/// The swap flips only `isActive` on the STORE's plans: a member a pull
+/// merged after App last loaded must survive (App's copy lacks it).
+#[tokio::test]
+async fn the_swap_keeps_a_member_only_the_store_has() {
+    let (h, mut app, _tmp, _rx) = harness();
+    let mut stored_a = plan("a", 0, false);
+    stored_a.task_ids = vec!["t1".into()];
+    on_today_with_a_remembered(&h, &mut app, stored_a);
+
+    app.toggle_today_slot();
+    run_next(&mut app, &h).await;
+
+    let a = &store_plans(&h)[0];
+    assert!(a.is_active);
+    assert_eq!(a.task_ids, vec!["t1"], "the store's member survives");
+    let shown = app.data.plans.iter().find(|p| p.id == "a").unwrap();
+    assert_eq!(shown.task_ids, vec!["t1"], "App adopts the stored plan");
 }
