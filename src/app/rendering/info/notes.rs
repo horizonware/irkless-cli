@@ -7,6 +7,7 @@ use ratatui::{
 };
 
 use crate::app::App;
+use crate::core::text_wrap::split_line;
 
 impl App {
     /// Render a task's or project's notes to styled lines. Empty when there
@@ -73,21 +74,9 @@ impl App {
                 };
 
                 // Word-wrap
-                let wrap_width = available_width;
                 let mut rem = text.as_str();
                 while !rem.is_empty() {
-                    let (chunk, rest) = if rem.len() <= wrap_width {
-                        (rem, "")
-                    } else {
-                        let mut boundary = wrap_width;
-                        while boundary > 0 && !rem.is_char_boundary(boundary) {
-                            boundary -= 1;
-                        }
-                        match rem[..boundary].rfind(' ') {
-                            Some(pos) => (&rem[..pos], rem[pos + 1..].trim_start()),
-                            None => (&rem[..boundary], &rem[boundary..]),
-                        }
-                    };
+                    let (chunk, rest) = split_line(rem, available_width);
                     let line_content = if let Some(s) = style {
                         Line::from(Span::styled(chunk.to_string(), s))
                     } else {

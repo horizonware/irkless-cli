@@ -5,9 +5,10 @@
 use chrono::NaiveDate;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
-use std::collections::HashMap;
 use std::time::Instant;
 
+use super::preview_cache::PreviewCache;
+use crate::app::display::image_decode::PreviewDecoder;
 use crate::app::{AccountMode, DragState, ForecastInterval, ForecastMode, SyncStatus};
 use crate::core::keymap::Mod as KeyMod;
 
@@ -67,10 +68,10 @@ pub(crate) struct TaskFormRects {
 /// Inline image-preview viewer state for the info pane.
 #[derive(Default)]
 pub(crate) struct ImagePreviewUi {
-    pub cache: HashMap<String, Vec<u8>>,
+    pub cache: PreviewCache,
     pub lines: Vec<String>,
     pub visible: bool,
-    pub current: Option<image::DynamicImage>,
+    pub decoder: PreviewDecoder,
 }
 
 /// Pending multi-key chord prefixes (vim-style two-key shortcuts). Each flag

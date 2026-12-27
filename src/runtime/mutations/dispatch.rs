@@ -5,8 +5,8 @@ use super::{HistoryRequest, MutationHandler, QuickAddRequest, task_from_form};
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::MutationOutcome;
 use crate::app::{App, PendingMutation, ReorderDrop};
-use crate::core::attachment_open::sanitize_line;
 use crate::core::commands::{AreaReorderPatch, ProjectReorderPatch, TaskReorderPatch};
+use crate::core::sanitize::sanitize_line;
 use crate::undo::Direction;
 use std::time::Instant;
 

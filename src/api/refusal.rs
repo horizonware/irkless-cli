@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::{HttpStatusError, response_error};
+use crate::core::sanitize::sanitize_line;
 
 /// The refusal of `operation` as a typed [`HttpStatusError`] underneath and
 /// [`message`]'s wording on top.
@@ -52,13 +53,8 @@ fn server_message(body: &str) -> Option<String> {
     let body: serde_json::Value = serde_json::from_str(body).ok()?;
     ["message", "detail"].iter().find_map(|key| {
         // One printable line: this goes straight to a terminal.
-        let text: String = body
-            .get(key)?
-            .as_str()?
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .take(MAX_CHARS)
-            .collect();
+        let text = sanitize_line(body.get(key)?.as_str()?);
+        let text: String = text.chars().take(MAX_CHARS).collect();
         let text = text.trim();
         (!text.is_empty()).then(|| text.to_string())
     })
@@ -140,8 +136,8 @@ mod tests {
 
     #[test]
     fn control_characters_do_not_reach_the_terminal() {
-        let text = message(&refusal(400, r#"{"message":"a\u001b[2Jb\nc"}"#), None);
-        assert_eq!(text, "a [2Jb c");
+        let text = message(&refusal(400, r#"{"message":"a\u001b[2Jb\nc\u202e"}"#), None);
+        assert_eq!(text, "ab c\u{fffd}");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::api::Client;
 use crate::app::App;
+use crate::core::sanitize::sanitize_line;
 
 /// How often the screen is drawn and the keyboard read during a transfer.
 const TICK: Duration = Duration::from_millis(100);
@@ -98,12 +99,18 @@ pub(super) async fn wait_or_cancel<T>(
 
 static EXIT_NOTE: Mutex<Option<String>> = Mutex::new(None);
 
+/// One printable line per note: they name files and quote the server.
+fn exit_text(notes: &[String]) -> String {
+    let lines: Vec<String> = notes.iter().map(|note| sanitize_line(note)).collect();
+    lines.join("\n")
+}
+
 /// Hand what the app wants to say after it closed to the shell.
 pub(crate) fn leave_exit_note(app: &mut App) {
     if app.attach.exit_notes.is_empty() {
         return;
     }
-    let note = std::mem::take(&mut app.attach.exit_notes).join("\n");
+    let note = exit_text(&std::mem::take(&mut app.attach.exit_notes));
     match EXIT_NOTE.lock() {
         Ok(mut slot) => *slot = Some(note),
         Err(_) => log::warn!("Exit note lost, its lock is poisoned: {note}"),
@@ -316,6 +323,18 @@ mod tests {
             "{note}"
         );
         assert_eq!(take_exit_note(), None, "printed once");
+    }
+
+    #[test]
+    fn exit_notes_are_printed_one_safe_line_each() {
+        let notes = [
+            "Not attached: a\u{1b}[2J.pdf\nforged",
+            "Not uploaded: b.pdf",
+        ];
+        assert_eq!(
+            exit_text(&notes.map(String::from)),
+            "Not attached: a.pdf forged\nNot uploaded: b.pdf"
+        );
     }
 
     #[tokio::test]

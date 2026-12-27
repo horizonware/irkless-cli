@@ -20,6 +20,7 @@ use anyhow::{Context, Result};
 
 use crate::api::{self, Client, ExportBody};
 use crate::core::account::AccountStanding;
+use crate::core::sanitize::{escape_json, sanitize};
 use crate::fs_security;
 use crate::profile::ResolvedProfile;
 
@@ -106,14 +107,18 @@ impl OutputSpec {
         }
     }
 
-    /// The file to write, or `None` for stdout.
+    /// The file to write, or `None` for stdout. In a directory the server's
+    /// name is used only when it is an Irkless export name with the extension
+    /// of the chosen format (the fallback's), never another kind of file.
     fn target(&self, server_name: Option<&str>, fallback: &str) -> Option<PathBuf> {
         match self {
             Self::Stdout => None,
             Self::File(p) => Some(p.clone()),
             Self::Dir(dir) => {
+                let extension = Path::new(fallback).extension();
                 let name = server_name
                     .and_then(safe_file_name)
+                    .filter(|name| Path::new(name).extension() == extension)
                     .unwrap_or_else(|| fallback.to_string());
                 Some(dir.join(name))
             }
@@ -204,10 +209,13 @@ pub(crate) async fn export_with(client: &Client, args: &ExportArgs) -> Result<Wr
     } else {
         let payload = client.export_data(format).await.map_err(explain_refusal)?;
         let target = spec.target(payload.filename.as_deref(), &fallback);
-        let bytes = match payload.body {
+        let mut bytes = match payload.body {
             ExportBody::Text(text) => text.into_bytes(),
             ExportBody::Json(value) => json_file_bytes(&value)?,
         };
+        if target.is_none() && std::io::stdout().is_terminal() {
+            bytes = terminal_bytes(&bytes, args.format);
+        }
         write_bytes(&bytes, target, args.force)
     }
 }
@@ -271,6 +279,17 @@ fn explain_refusal(err: anyhow::Error) -> anyhow::Error {
         ),
         _ => anyhow::anyhow!("{err}"),
     }
+}
+
+/// An export as shown on a terminal: control characters are escaped in JSON
+/// and replaced in csv / xml. Files and pipes get the exact bytes instead.
+fn terminal_bytes(bytes: &[u8], format: ExportFormat) -> Vec<u8> {
+    let text = String::from_utf8_lossy(bytes);
+    match format {
+        ExportFormat::Csv | ExportFormat::Xml => sanitize(&text),
+        ExportFormat::Json | ExportFormat::JsonBrief | ExportFormat::Backup => escape_json(&text),
+    }
+    .into_bytes()
 }
 
 fn write_bytes(bytes: &[u8], target: Option<PathBuf>, force: bool) -> Result<Written> {
@@ -393,14 +412,14 @@ fn fallback_file_name(format: ExportFormat, zip: bool) -> String {
 }
 
 /// A server-supplied name reduced to something safe to create in the target
-/// directory: one plain path component of `[A-Za-z0-9._-]`, not hidden. Any
-/// other name (separators, `..`, control characters) → `None`, and the
-/// fallback is used instead.
+/// directory: one plain path component of `[A-Za-z0-9._-]` starting with
+/// `irkless`, as every export name does. Any other name (separators, `..`,
+/// control characters, `package.json`) → `None`, and the fallback is used
+/// instead.
 fn safe_file_name(name: &str) -> Option<String> {
     let name = name.trim();
-    let plain = !name.is_empty()
-        && name.len() <= 200
-        && !name.starts_with('.')
+    let plain = name.len() <= 200
+        && name.starts_with("irkless")
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));

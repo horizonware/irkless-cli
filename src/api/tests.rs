@@ -601,3 +601,46 @@ fn bundled_mock_data_loads_without_a_file_on_disk() {
     assert!(!data.projects.is_empty());
     assert!(!data.areas.is_empty());
 }
+
+#[test]
+fn a_long_reply_is_cut_between_characters() {
+    // Byte 500 falls inside a three-byte character.
+    let text = "\u{8CB7}".repeat(600);
+    let capped = cap_response_body(&text);
+    assert_eq!(capped, format!("{}...[truncated]", "\u{8CB7}".repeat(500)));
+}
+
+/// A reply body that would clear the screen, forge a line and set the title.
+const HOSTILE_BODY: &str = "no\u{1b}[2J\r\nforged\u{1b}]0;t\u{7}\u{9b}\u{202E}end";
+const HOSTILE_SHOWN: &str = "no forged\u{FFFD}\u{FFFD}end";
+
+#[test]
+fn a_server_reply_is_shown_without_control_characters_but_kept_as_sent() {
+    let err = response_error_from_parts(
+        "upsert tasks/\u{1b}[31mt1",
+        reqwest::StatusCode::BAD_REQUEST,
+        HOSTILE_BODY,
+    );
+    assert_eq!(
+        err.to_string(),
+        format!("upsert tasks/t1 failed: 400 Bad Request; response body: {HOSTILE_SHOWN}")
+    );
+    let http = err.downcast_ref::<HttpStatusError>().unwrap();
+    assert_eq!(http.body, HOSTILE_BODY);
+
+    let err = response_error_from_parts(
+        "sync\u{1b}[2J",
+        reqwest::StatusCode::UPGRADE_REQUIRED,
+        r#"{"minimumVersion":"9\u001b[2J.0"}"#,
+    );
+    let shown = err.to_string();
+    assert!(shown.starts_with("sync failed: "), "{shown}");
+    assert!(shown.ends_with("upgrade to 9.0 or later"), "{shown}");
+}
+
+#[test]
+fn the_account_email_is_read_as_one_printable_line() {
+    let user: User =
+        serde_json::from_str(r#"{"id":"u","email":"a\u001b[31m@b.c\u009b\nforged"}"#).unwrap();
+    assert_eq!(user.email, "a@b.c\u{FFFD} forged");
+}

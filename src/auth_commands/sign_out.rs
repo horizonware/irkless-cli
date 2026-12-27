@@ -17,6 +17,7 @@ use std::time::Duration;
 use crate::api::Client;
 use crate::api::token_store::{AuthSession, TokenStore};
 use crate::api::wire::SignOutEverywhereResult;
+use crate::core::sanitize::sanitize_line;
 use crate::environment::Environment;
 use crate::profile::ResolvedProfile;
 
@@ -30,7 +31,7 @@ pub(crate) async fn handle_logout(profile: &ResolvedProfile, everywhere: bool) -
     let sign_out = SignOut {
         base_url: profile.environment.base_url(),
         env: profile.environment,
-        profile: profile.display_name(),
+        profile: &sanitize_line(profile.display_name()),
         data_dir: &profile.data_dir,
         store: &store,
         everywhere,
@@ -96,7 +97,7 @@ impl SignOut<'_> {
             writeln!(
                 out,
                 "Your cached tasks are still on this computer, readable without signing in: {}",
-                self.data_dir.display()
+                sanitize_line(&self.data_dir.to_string_lossy())
             )?;
         }
         // Last, so a file that can't be deleted doesn't stop the server from
