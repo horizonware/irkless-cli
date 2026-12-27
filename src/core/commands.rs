@@ -4,7 +4,7 @@
 //! HTTP, or sync channels. Runtime adapters translate UI events into these
 //! commands and persist the returned `ChangeSet`.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 
 use crate::core::gtd::{self, GtdStatus};
 use crate::core::rank::sets::rank_rows;
@@ -581,8 +581,7 @@ pub(crate) fn mark_project_reviewed(
         project.is_overdue_for_review = false;
         project.is_due_soon_for_review = false;
         if let Some(interval) = project.review_interval {
-            let next = now + Duration::days(i64::from(interval));
-            project.next_review_date = Some(next.to_rfc3339());
+            project.next_review_date = project_edit::next_review_date(now, interval);
         }
         changes.updated_project(project);
     }

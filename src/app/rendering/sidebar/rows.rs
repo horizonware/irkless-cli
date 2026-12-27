@@ -14,6 +14,7 @@ use super::super::super::{
     App, ForecastInterval, LogbookDateFilter, ReviewCategory, SidebarItem, SidebarView, TrashBand,
     completion_to_circle, hex_to_color,
 };
+use crate::core::tag_tree::TagTree;
 use crate::emoji::normalize_emoji_for_display;
 
 impl App {
@@ -278,13 +279,13 @@ impl App {
         i: usize,
         item: &SidebarItem,
         pane_width: usize,
+        tree: &TagTree<'_>,
     ) -> Option<ListItem<'static>> {
         let SidebarItem::Tag(id) = item else {
             return None;
         };
-        let depth = self.get_tag_depth(id);
-        let indent = "  ".repeat(depth);
-        let tag_opt = self.data.tags.iter().find(|t| &t.id == id);
+        let indent = tree.indent(id);
+        let tag_opt = tree.get(id);
         let name = tag_opt.map_or("Unknown".to_string(), |t| t.name.clone());
         let glyph_color = tag_opt
             .and_then(|t| t.display_color())
@@ -305,7 +306,7 @@ impl App {
         // when it has none of its own. Otherwise one plain count. Own sits
         // in the right column, so it lines up with a leaf's single count
         // down the tree.
-        let (own, rollup) = self.tag_task_counts(id);
+        let (own, rollup) = self.tag_task_counts(tree, id);
         let (total_g, own_g) = tag_pill_glyphs(own, rollup);
         let glyph = format!("{indent}\u{F02B}");
         let title = format!(" {name}");

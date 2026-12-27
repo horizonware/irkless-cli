@@ -11,6 +11,8 @@ mod date_views;
 mod filters;
 mod forecast;
 mod grouped_views;
+#[cfg(test)]
+mod nesting_tests;
 mod ordering;
 pub(crate) mod plan_view;
 mod rows;
@@ -24,34 +26,10 @@ pub(crate) use trash_view::TrashRowMeta;
 
 use super::{App, DisplayItem, SidebarItem, TrashBand};
 use crate::core::subtasks::is_subtask;
+use crate::core::tag_tree::{Subtree, TagTree};
 use crate::models::Task;
 
 impl App {
-    /// Get all descendant tag IDs for a given tag (recursive)
-    pub(crate) fn get_descendant_tag_ids(&self, tag_id: &str) -> Vec<String> {
-        let mut descendants = Vec::new();
-        for tag in &self.data.tags {
-            if tag.parent_id.as_deref() == Some(tag_id) {
-                descendants.push(tag.id.clone());
-                descendants.extend(self.get_descendant_tag_ids(&tag.id));
-            }
-        }
-        descendants
-    }
-
-    /// Get the depth of a tag in the hierarchy (0 = root)
-    pub(crate) fn get_tag_depth(&self, tag_id: &str) -> usize {
-        if let Some(tag) = self.data.tags.iter().find(|t| t.id == tag_id) {
-            if let Some(ref parent_id) = tag.parent_id {
-                1 + self.get_tag_depth(parent_id)
-            } else {
-                0
-            }
-        } else {
-            0
-        }
-    }
-
     pub(crate) fn get_current_sidebar_item(&self) -> Option<&SidebarItem> {
         self.sidebar.items.get(self.sidebar.index)
     }
@@ -218,7 +196,11 @@ impl App {
     ///
     /// Like the GTD counts, the badges follow the focus area (IR-25): under
     /// focus only tasks in the area, its projects and their subtasks count.
-    pub(crate) fn tag_task_counts(&self, tag_id: &str) -> (usize, Option<usize>) {
+    pub(crate) fn tag_task_counts(
+        &self,
+        tree: &TagTree<'_>,
+        tag_id: &str,
+    ) -> (usize, Option<usize>) {
         let focus = self.focus_area();
         let outstanding = |t: &Task| {
             !t.is_completed
@@ -227,7 +209,7 @@ impl App {
                 && !t.is_header()
                 && focus.is_none_or(|area| self.task_in_focus_area(t, area))
         };
-        let count_for = |ids: &[String]| {
+        let count_for = |ids: &Subtree<'_, '_>| {
             let matched: Vec<&Task> = self
                 .data
                 .tasks
@@ -253,19 +235,17 @@ impl App {
         // Own-tag badge stays direct membership only (no brought-along
         // children) — "tasks carrying this tag", matching what it read
         // before descendant rollup existed.
-        let mut ids = vec![tag_id.to_string()];
         let self_count = self
             .data
             .tasks
             .iter()
-            .filter(|t| outstanding(t) && t.tags.iter().any(|tag| ids.contains(&tag.id)))
+            .filter(|t| outstanding(t) && t.tags.iter().any(|tag| tag.id == tag_id))
             .count();
-        let descendants = self.get_descendant_tag_ids(tag_id);
-        if descendants.is_empty() {
+        let subtree = tree.subtree(tag_id);
+        if !subtree.has_descendants() {
             return (self_count, None);
         }
-        ids.extend(descendants);
-        (self_count, Some(count_for(&ids)))
+        (self_count, Some(count_for(&subtree)))
     }
 
     /// The rows of the centre pane, narrowed to the focus area when the
@@ -402,6 +382,11 @@ pub(super) mod test_support {
         app
     }
 
+    pub(in crate::app) fn tag_counts(app: &App, tag_id: &str) -> (usize, Option<usize>) {
+        let tree = crate::core::tag_tree::TagTree::new(&app.data.tags);
+        app.tag_task_counts(&tree, tag_id)
+    }
+
     pub(super) fn tg() -> serde_json::Value {
         serde_json::json!([{"id": "tg", "name": "errand"}])
     }
@@ -480,7 +465,7 @@ mod tests {
         ]);
         assert_eq!(app.gtd_box_counts(|t| t.is_in_today).0, 1);
         assert_eq!(app.today_counts().0, 1);
-        assert_eq!(app.tag_task_counts("tg"), (1, None));
+        assert_eq!(tag_counts(&app, "tg"), (1, None));
     }
 
     #[test]
@@ -610,9 +595,9 @@ mod tests {
             ),
             test_task("untagged", serde_json::json!({})),
         ]);
-        assert_eq!(app.tag_task_counts("tg"), (2, None));
+        assert_eq!(tag_counts(&app, "tg"), (2, None));
         assert_eq!(
-            app.tag_task_counts("other"),
+            tag_counts(&app, "other"),
             (0, None),
             "unknown tag counts zero"
         );
@@ -629,7 +614,7 @@ mod tests {
                 serde_json::json!({"tags": tg(), "parentId": "other-parent"}),
             ),
         ]);
-        assert_eq!(app.tag_task_counts("tg"), (2, None));
+        assert_eq!(tag_counts(&app, "tg"), (2, None));
     }
 
     #[test]
@@ -656,13 +641,13 @@ mod tests {
         ];
         let app = App::new(vec![], vec![], tasks, tags, None);
         assert_eq!(
-            app.tag_task_counts("parent"),
+            tag_counts(&app, "parent"),
             (1, Some(3)),
             "self count vs full rollup"
         );
-        assert_eq!(app.tag_task_counts("child"), (1, Some(2)));
+        assert_eq!(tag_counts(&app, "child"), (1, Some(2)));
         assert_eq!(
-            app.tag_task_counts("grandchild"),
+            tag_counts(&app, "grandchild"),
             (1, None),
             "leaf tag has no rollup badge"
         );
@@ -696,7 +681,7 @@ mod tests {
         ];
         let app = App::new(vec![], vec![], tasks, tags, None);
         assert_eq!(
-            app.tag_task_counts("home"),
+            tag_counts(&app, "home"),
             (1, Some(3)),
             "par + both outstanding subtasks; completed and unrelated subtasks excluded"
         );
@@ -717,7 +702,7 @@ mod tests {
             ]}),
         )];
         let app = App::new(vec![], vec![], tasks, tags, None);
-        assert_eq!(app.tag_task_counts("home"), (1, Some(1)));
+        assert_eq!(tag_counts(&app, "home"), (1, Some(1)));
     }
 
     #[test]

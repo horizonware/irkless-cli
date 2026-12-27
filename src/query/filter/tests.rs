@@ -1,4 +1,5 @@
 use super::*;
+use chrono::Duration;
 use serde_json::json;
 
 fn data() -> QueryData {
@@ -421,6 +422,16 @@ fn forecast_includes_due_within_window_and_overdue() {
     let out = apply_forecast(tasks, 7, &DateBasis::Due);
     let ids: Vec<_> = out.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, vec!["overdue", "soon"]);
+}
+
+#[test]
+fn a_forecast_past_the_calendar_covers_every_date_that_way() {
+    let due = || vec![task("t", json!({"dueDate": "2026-10-01T00:00:00Z"}))];
+    for days in [i64::MAX, 9_999_999_999_999, 4_000_000] {
+        assert_eq!(apply_forecast(due(), days, &DateBasis::Due).len(), 1);
+        assert!(apply_forecast(due(), -days, &DateBasis::Due).is_empty());
+    }
+    assert!(apply_forecast(due(), i64::MIN, &DateBasis::Due).is_empty());
 }
 
 #[test]

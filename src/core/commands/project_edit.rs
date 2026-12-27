@@ -3,9 +3,10 @@
 //! fields the CLI sends only when it changed them, so each edit marks
 //! `Project.edits` for exactly the fields whose value changed.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 
 use super::ChangeSet;
+use crate::core::month::is_storable;
 use crate::models::{Area, Project};
 
 /// The project form's values on save. Dates are `YYYY-MM-DD`; `None` clears.
@@ -59,7 +60,7 @@ pub(crate) fn edit_project(
             .last_reviewed_at
             .as_deref()
             .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-            .map(|at| (at + Duration::days(i64::from(patch.review_interval))).to_rfc3339());
+            .and_then(|at| next_review_date(at, patch.review_interval));
     }
     if project.area_id != patch.area_id {
         // Area changes never write rank (lexorank rule 8).
@@ -128,6 +129,21 @@ pub(crate) fn edit_area(
 /// `YYYY-MM-DD` of a stored date or date-time (projects and tasks).
 pub(crate) fn date_part(value: Option<&str>) -> Option<String> {
     value.map(|v| v.get(..10).unwrap_or(v).to_string())
+}
+
+/// `interval` days after `reviewed`, or `None` when that is past any date the
+/// app stores.
+pub(super) fn next_review_date<Tz: TimeZone>(
+    reviewed: DateTime<Tz>,
+    interval: i32,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    reviewed
+        .checked_add_signed(Duration::days(i64::from(interval)))
+        .filter(|next| is_storable(next.date_naive()))
+        .map(|next| next.to_rfc3339())
 }
 
 fn project_fields_equal(a: &Project, b: &Project) -> bool {
@@ -337,6 +353,26 @@ mod tests {
                 .as_deref()
                 .is_some_and(|d| d.starts_with("2026-10-31"))
         );
+    }
+
+    #[test]
+    fn a_review_interval_past_the_calendar_leaves_no_next_date() {
+        let reviewed = Project {
+            last_reviewed_at: Some("2026-10-01T09:00:00+00:00".to_string()),
+            next_review_date: Some("2026-10-15T09:00:00+00:00".to_string()),
+            ..web_project()
+        };
+        for days in [i32::MAX, i32::MIN, 4_000_000] {
+            let mut projects = vec![reviewed.clone()];
+            let mut patch = patch_of(&projects[0]);
+            patch.review_interval = days;
+            edit_project(&mut projects, &[], "p1", patch, now());
+            assert_eq!(projects[0].next_review_date, None, "{days}");
+
+            super::super::mark_project_reviewed(&mut projects, "p1", now());
+            assert_eq!(projects[0].next_review_date, None, "{days}");
+            assert!(projects[0].last_reviewed_at.is_some());
+        }
     }
 
     #[test]

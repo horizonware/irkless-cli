@@ -1,8 +1,9 @@
 //! Filter and sort logic for CLI queries.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 
 use super::{DateBasis, FilterArgs, QueryData, SortArgs, SortField};
+use crate::core::month;
 use crate::core::rank::compare_by_rank;
 use crate::models::{Area, Project, Tag, Task};
 
@@ -100,7 +101,10 @@ pub(crate) fn apply_task_filters_to(
 /// Past-due tasks are included (their date is ≤ horizon), so a forecast
 /// surfaces both overdue and upcoming work. Completed tasks are excluded.
 pub(crate) fn apply_forecast(tasks: Vec<Task>, days: i64, basis: &DateBasis) -> Vec<Task> {
-    let horizon = (Utc::now().date_naive() + Duration::days(days)).to_string();
+    let horizon = month::add_days(Utc::now().date_naive(), days).map_or_else(
+        || if days < 0 { "0001-01-01" } else { "9999-12-31" }.to_string(),
+        |day| day.to_string(),
+    );
     tasks
         .into_iter()
         .filter(|t| !t.is_completed)
