@@ -52,7 +52,10 @@ struct SignOut<'a> {
 }
 
 impl SignOut<'_> {
+    /// Output that can't be written (a closed pipe) is dropped: it must not
+    /// stop the server from being asked.
     async fn run(self, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
+        let (out, err) = (&mut BestEffort(out), &mut BestEffort(err));
         let taken = self.store.take(&self.env)?;
         let session = match taken.session {
             Ok(None) => {
@@ -163,6 +166,21 @@ impl SignOut<'_> {
                 Ok(false)
             }
         }
+    }
+}
+
+/// A writer whose failures are ignored.
+struct BestEffort<'a>(&'a mut dyn Write);
+
+impl Write for BestEffort<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = self.0.write_all(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = self.0.flush();
+        Ok(())
     }
 }
 
@@ -338,6 +356,35 @@ mod tests {
         assert_eq!(server.await.unwrap().len(), 1);
         assert!(out.contains("Signed out everywhere: 3 session(s)"), "{out}");
         assert_eq!(err, "");
+    }
+
+    #[tokio::test]
+    async fn the_server_is_asked_even_when_nothing_can_be_printed() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let (base, server) = serve_seq(vec![DONE]).await;
+        let f = Fixture::signed_in(3600);
+        SignOut {
+            base_url: base,
+            env: Environment::Qa,
+            profile: "Default",
+            data_dir: f.dir.path(),
+            store: &f.store,
+            everywhere: false,
+            wait: Duration::from_secs(5),
+        }
+        .run(&mut Closed, &mut Closed)
+        .await
+        .unwrap();
+        assert_eq!(server.await.unwrap().len(), 1);
+        assert!(!f.auth_file().exists());
     }
 
     #[tokio::test]
