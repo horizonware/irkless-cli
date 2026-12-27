@@ -92,4 +92,16 @@ impl SyncService {
             }
         }
     }
+
+    /// Tell the TUI, once, about changes the store set aside. The count is
+    /// only taken when the notice can be delivered; else the next cycle
+    /// tries again.
+    pub(super) async fn report_set_aside(&self, event_tx: &mpsc::Sender<SyncEvent>) {
+        let Ok(slot) = event_tx.try_reserve() else {
+            return;
+        };
+        if let Some(notice) = self.store.lock().await.take_set_aside_notice() {
+            slot.send(SyncEvent::SetAside(notice));
+        }
+    }
 }

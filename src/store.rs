@@ -6,8 +6,10 @@
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 
 use crate::core::entity::EntityKind;
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
@@ -21,6 +23,7 @@ pub(crate) use crate::core::sync_metadata::{PersistentSyncState, SyncState, With
 mod batch;
 #[cfg(test)]
 mod batch_tests;
+mod set_aside;
 mod trash_sweep;
 
 // ---------------------------------------------------------------------------
@@ -51,6 +54,9 @@ pub(crate) struct Store {
     /// Trash retention window applied by the age-concealment sweep on every
     /// workspace load. Resolved server header → config → 30 by the caller.
     trash_retention_days: u32,
+    /// Changes set aside (see `set_aside`) that the user hasn't been told
+    /// about yet.
+    set_aside_unreported: AtomicUsize,
 }
 
 impl Store {
@@ -61,6 +67,7 @@ impl Store {
         Ok(Self {
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
+            set_aside_unreported: AtomicUsize::new(0),
         })
     }
 
@@ -187,18 +194,29 @@ impl Store {
         self.drop_tombstoned_plans(&dead).map(|_| ())
     }
 
-    /// Remove every local plan the server has tombstoned, unpushed edits
-    /// included. Returns how many were removed.
+    /// Remove every local plan the server has tombstoned, edited ones
+    /// included: their unpushed edits are set aside first (if they can't be,
+    /// the plan stays). Returns how many were removed.
     pub(crate) fn drop_tombstoned_plans(&self, dead: &[Plan]) -> Result<usize> {
         if dead.is_empty() {
             return Ok(0);
         }
+        let dead: HashSet<&str> = dead.iter().map(|d| d.id.as_str()).collect();
         let mut entities: Vec<WithSync<Plan>> = self.load()?;
+        let edited: Vec<WithSync<Plan>> = entities
+            .iter()
+            .filter(|e| dead.contains(e.entity.id.as_str()) && holds_edit(e))
+            .cloned()
+            .collect();
+        let copied = edited.is_empty() || self.set_aside(&edited, "deleted on the server")?;
         let before = entities.len();
-        entities.retain(|e| !dead.iter().any(|d| d.id == e.entity.id));
+        entities.retain(|e| !dead.contains(e.entity.id.as_str()) || (!copied && holds_edit(e)));
         let dropped = before - entities.len();
         if dropped > 0 {
             self.save(&entities)?;
+            if copied {
+                self.note_set_aside(edited.len());
+            }
         }
         Ok(dropped)
     }
@@ -248,38 +266,55 @@ impl Store {
 
     /// Merge a full server snapshot into `T`'s file (spec `cli-local-store`):
     /// server rows land synced, except where the local row has unpushed
-    /// changes; never-pushed local rows are kept. Any other local row the
-    /// snapshot lacks was purged on the server and is dropped.
+    /// changes. Local rows the snapshot lacks: a never-pushed row and a
+    /// pending delete stay (the next push sends them), a synced row was purged
+    /// on the server and is dropped, and so is an edited one once its edit is
+    /// set aside. A repeated id counts once, the last row winning.
     pub(crate) fn merge_snapshot<T: StoredEntity>(&self, server_entities: Vec<T>) -> Result<()> {
-        // Load existing to preserve locally modified entities
         let existing: Vec<WithSync<T>> = self.load()?;
+        let mut unpushed: HashMap<&str, &WithSync<T>> = HashMap::new();
+        for local in existing.iter().filter(|e| e.sync.needs_sync()) {
+            unpushed.entry(local.entity.id()).or_insert(local);
+        }
 
         let mut result: Vec<WithSync<T>> = Vec::with_capacity(server_entities.len());
-
+        let mut placed: HashMap<String, usize> = HashMap::with_capacity(server_entities.len());
         for server_entity in server_entities {
             let id = server_entity.id().to_string();
             // An unpushed local edit outranks the snapshot: the next push
             // sends it, so taking the server row here would lose it.
-            if let Some(local) = existing.iter().find(|e| e.entity.id() == id)
-                && local.sync.needs_sync()
-            {
-                result.push(local.clone());
+            let row = unpushed.get(id.as_str()).map_or_else(
+                || WithSync::new_synced(server_entity),
+                |local| (*local).clone(),
+            );
+            if let Some(&pos) = placed.get(&id) {
+                result[pos] = row;
+            } else {
+                placed.insert(id, result.len());
+                result.push(row);
+            }
+        }
+
+        let mut orphaned: Vec<WithSync<T>> = Vec::new();
+        for local in &existing {
+            if !local.sync.needs_sync() || placed.contains_key(local.entity.id()) {
                 continue;
             }
-            result.push(WithSync::new_synced(server_entity));
-        }
-
-        // Also keep any locally-new entities that aren't on the server
-        for local in &existing {
-            if local.sync.sync_state == SyncState::New {
-                let id = local.entity.id();
-                if !result.iter().any(|e| e.entity.id() == id) {
-                    result.push(local.clone());
-                }
+            if local.sync.sync_state == SyncState::Updated {
+                orphaned.push(local.clone());
+            } else {
+                result.push(local.clone());
             }
         }
-
-        self.save(&result)
+        if orphaned.is_empty() {
+            return self.save(&result);
+        }
+        if !self.set_aside(&orphaned, "no longer on the server")? {
+            result.append(&mut orphaned);
+        }
+        self.save(&result)?;
+        self.note_set_aside(orphaned.len());
+        Ok(())
     }
 
     /// Merge a delta of server changes into `T`'s file.
@@ -290,16 +325,20 @@ impl Store {
         }
 
         let mut entities: Vec<WithSync<T>> = self.load()?;
+        let mut position: HashMap<String, usize> = HashMap::with_capacity(entities.len());
+        for (pos, entry) in entities.iter().enumerate() {
+            position.entry(entry.entity.id().to_string()).or_insert(pos);
+        }
 
         for server_entity in server_delta {
-            let id = server_entity.id().to_string();
-            if let Some(pos) = entities.iter().position(|e| e.entity.id() == id) {
+            if let Some(&pos) = position.get(server_entity.id()) {
                 // Only overwrite if the local version is synced (no local changes)
                 if !entities[pos].sync.needs_sync() {
                     entities[pos] = WithSync::new_synced(server_entity);
                 }
             } else {
                 // New entity from server
+                position.insert(server_entity.id().to_string(), entities.len());
                 entities.push(WithSync::new_synced(server_entity));
             }
         }
@@ -514,6 +553,12 @@ impl Store {
     fn to_entities<T: StoredEntity>(&self) -> Result<Vec<T>> {
         Ok(live(self.load()?))
     }
+}
+
+/// Whether dropping `entry` would lose something the user wrote: it carries
+/// unpushed content (a pending delete carries none).
+fn holds_edit<T>(entry: &WithSync<T>) -> bool {
+    matches!(entry.sync.sync_state, SyncState::New | SyncState::Updated)
 }
 
 /// The entities of `entries` minus the locally deleted (pending `DELETE`).

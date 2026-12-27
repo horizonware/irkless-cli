@@ -84,6 +84,7 @@ pub(crate) async fn run_event_loop(
                     sync::SyncEvent::TagRejected(message) => {
                         app.undo.feedback = Some(format!("Server refused the tag: {message}"));
                     }
+                    sync::SyncEvent::SetAside(notice) => app.undo.feedback = Some(notice),
                     sync::SyncEvent::AccountStanding(standing) => {
                         let was_grace = app.sync.account.in_grace();
                         app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {

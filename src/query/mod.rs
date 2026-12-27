@@ -381,6 +381,9 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
     })?;
     store.adopt_plans_snapshot(sync_data.plans)?;
     eprintln!("✓ Synced from server");
+    if let Some(notice) = store.take_set_aside_notice() {
+        eprintln!("{notice}");
+    }
     Ok(())
 }
 

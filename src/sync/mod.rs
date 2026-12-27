@@ -52,6 +52,9 @@ pub(crate) enum SyncEvent {
     /// The server refused a tag write (400 / 422): the local change was
     /// dropped and the server's tags restored. Carries the server's message.
     TagRejected(String),
+    /// Changes that couldn't be kept were copied to the set-aside file:
+    /// the notice to show.
+    SetAside(String),
     /// The account's standing changed (a 402, or the billing summary).
     AccountStanding(AccountStanding),
     /// This poll confirmed the local store is current with the server (a
@@ -551,6 +554,11 @@ impl SyncService {
     /// epoch hands over to the resync, a new `ETag` to the delta pull. A
     /// lapsed account re-reads its standing first; a locked one stops there.
     async fn sync_cycle(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
+        self.push_and_pull(event_tx).await;
+        self.report_set_aside(event_tx).await;
+    }
+
+    async fn push_and_pull(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
         self.refresh_account(event_tx).await;
         if !self.account.allows_pull() {
             debug!("[sync] Account locked: sync paused");

@@ -304,7 +304,7 @@ async fn run_tui_online(
     app.set_plans_enabled(plans_enabled);
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
     app.sync.rank_gate = rank_gate;
-    app.undo.feedback = account.notice();
+    app.undo.feedback = launch_notice(account.notice(), store.lock().await.take_set_aside_notice());
     app.sync.account = account;
 
     let looped = run_event_loop(
@@ -312,7 +312,7 @@ async fn run_tui_online(
         &mut terminal,
         &handler,
         sync_event_rx,
-        Some(store),
+        Some(store.clone()),
     )
     .await;
     let finished = finish_tui(looped);
@@ -322,8 +322,21 @@ async fn run_tui_online(
         let _ = sync_cmd_tx.send(sync::SyncCommand::Shutdown).await;
         let _ = sync_handle.await;
     }
+    // Set aside by the final push, after the last status line was drawn.
+    if let Some(notice) = store.lock().await.take_set_aside_notice() {
+        eprintln!("{notice}");
+    }
 
     finished
+}
+
+/// The first status line: the account's standing and anything the start-up
+/// merge had to set aside.
+fn launch_notice(account: Option<String>, set_aside: Option<String>) -> Option<String> {
+    match (account, set_aside) {
+        (Some(account), Some(set_aside)) => Some(format!("{account} · {set_aside}")),
+        (account, set_aside) => account.or(set_aside),
+    }
 }
 
 /// Run TUI with mock data (no API connection needed)
