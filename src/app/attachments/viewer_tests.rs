@@ -309,3 +309,16 @@ fn a_text_file_landing_under_another_modal_does_not_take_over() {
         "notes.md is ready: press Enter on it again to read it"
     );
 }
+
+#[test]
+fn a_viewer_narrower_than_a_character_still_shows_every_character() {
+    let text = "\u{8CB7}\u{301}\u{3044} e\u{301}x\n\n\u{1F468}\u{200D}\u{1F469}";
+    let doc = crate::core::attachment_open::prepare_text(text.as_bytes()).unwrap();
+    for width in 1..=4 {
+        let mut viewer = super::viewer::ViewerState::new("a.txt", doc.clone());
+        viewer.layout(width, 50);
+        assert_eq!(viewer.visible().concat(), text.replace('\n', ""));
+        let accent = |row: &String| row.starts_with('\u{301}');
+        assert!(!viewer.visible().iter().any(accent), "width {width}");
+    }
+}

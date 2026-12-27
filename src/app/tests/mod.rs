@@ -2,6 +2,7 @@
 //! that spans several modules (views, sidebar, data) in the submodules.
 
 mod logged_projects;
+mod outside_text;
 mod snapshots;
 mod someday_projects;
 

@@ -10,9 +10,9 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use super::Client;
 use super::http::Lane;
 use super::refusal::explained;
+use super::{Client, body};
 
 /// Every data type the server exports. Sent explicitly: left out, the server
 /// defaults to tasks, projects, areas and tags only (no collections, plans or
@@ -61,8 +61,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(explained("The export", resp).await);
         }
-        let body: Value = resp
-            .json()
+        let body: Value = body::read_json(resp)
             .await
             .with_context(|| format!("Failed to read the export response from {url}"))?;
         parse_envelope(body)
@@ -96,7 +95,10 @@ fn parse_envelope(mut body: Value) -> Result<ExportPayload> {
             .or_else(|| body.get("message"))
             .and_then(Value::as_str)
             .unwrap_or("no reason given");
-        anyhow::bail!("the server could not export your data: {reason}");
+        anyhow::bail!(
+            "the server could not export your data: {}",
+            super::shown_body(reason)
+        );
     }
     let filename = body
         .get("filename")

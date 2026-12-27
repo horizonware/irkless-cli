@@ -32,6 +32,7 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use std::process::ExitCode;
 
 mod api;
 mod app;
@@ -234,7 +235,23 @@ interrupted run may leave a hidden .<name>.part-<pid> file to delete).
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", error_report(&e));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The error and its causes, as Rust prints them for a failed `main`. A cause
+/// can quote a server's reply or a file, so it is made safe to print.
+fn error_report(e: &anyhow::Error) -> String {
+    core::sanitize::sanitize(&format!("Error: {e:?}"))
+}
+
+async fn run() -> Result<()> {
     let cli = Cli::parse();
     let cli_env = cli.explicit_env();
 
@@ -292,8 +309,16 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Cli;
+    use super::{Cli, error_report};
     use clap::CommandFactory;
+
+    #[test]
+    fn a_failed_command_reports_its_causes_without_control_characters() {
+        let e = anyhow::anyhow!("reply: \u{1b}]0;title\u{7}no\u{9b}").context("Couldn't sync");
+        let report = error_report(&e);
+        assert!(report.starts_with("Error: Couldn't sync\n\nCaused by:\n"));
+        assert!(report.contains("reply: no\u{FFFD}"), "{report:?}");
+    }
 
     #[test]
     fn profile_can_come_from_irkless_profile_env() {

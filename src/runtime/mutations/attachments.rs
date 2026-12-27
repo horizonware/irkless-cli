@@ -16,6 +16,7 @@ use crate::app::attachments::path::check_file;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{MutationContext, MutationOutcome, UiEffect};
 use crate::core::attachments::{AttachParent, guard};
+use crate::core::sanitize::sanitize_line;
 use crate::core::workspace::WorkspaceData;
 use crate::models::{Attachment, Project, Task};
 
@@ -42,9 +43,9 @@ impl AttachmentApi for Client {
     }
 }
 
-/// Status line suffix on every success: neither action has an undo entry.
-fn display_name(att: &Attachment) -> &str {
-    att.filename.as_deref().unwrap_or("attachment")
+/// The attachment's name for the status line, as one printable line.
+fn display_name(att: &Attachment) -> String {
+    sanitize_line(att.filename.as_deref().unwrap_or("attachment"))
 }
 
 impl StoreHandler {
@@ -102,7 +103,7 @@ impl StoreHandler {
         }
         match api.upload(&parent, &path).await {
             Ok(att) => {
-                let name = display_name(&att).to_string();
+                let name = display_name(&att);
                 let stored = att.clone();
                 self.patch_parent_attachments(&parent, move |list| {
                     if !list.iter().any(|a| a.id == stored.id) {
@@ -137,7 +138,7 @@ impl StoreHandler {
         let name = attachments_of(&ctx.workspace, &parent)
             .iter()
             .find(|a| a.id == attachment_id)
-            .map_or_else(|| "attachment".to_string(), |a| display_name(a).to_string());
+            .map_or_else(|| "attachment".to_string(), display_name);
         match api.delete(&attachment_id).await {
             Ok(()) => {
                 let id = attachment_id.clone();
@@ -163,7 +164,7 @@ impl StoreHandler {
         parent: AttachParent,
         attachment: Attachment,
     ) -> MutationOutcome {
-        let name = display_name(&attachment).to_string();
+        let name = display_name(&attachment);
         let mut effects = vec![UiEffect::ClearImagePreview];
         let feedback = match api.parent_attachments(&parent).await {
             Ok(list) if list.iter().all(|a| a.id != attachment.id) => {
