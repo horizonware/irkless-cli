@@ -121,6 +121,7 @@ impl App {
                 trash_retention_days,
                 rank_gate: crate::core::rank::epoch::RankGate::new(),
                 account: crate::core::account::AccountStanding::Full,
+                auto_logbook: crate::app::auto_logbook::AutoLogbookUi::from_config(&app_config),
             },
             selected_column: selected_column as usize,
             column_layout,

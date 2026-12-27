@@ -39,6 +39,8 @@ mod area_cue_tests;
 #[cfg(test)]
 mod attachment_tests;
 #[cfg(test)]
+mod auto_logbook_tests;
+#[cfg(test)]
 mod bulk_tests;
 #[cfg(test)]
 mod completion_tests;
@@ -226,8 +228,13 @@ impl StoreHandler {
         if changes.is_empty() {
             return Ok(());
         }
-
         let store = self.store.lock().await;
+        Self::write_batch(&store, changes)
+    }
+
+    /// [`write_changes`](Self::write_changes) on an already-locked store, for
+    /// a read-compute-write that must not let a sync merge in between.
+    fn write_batch(store: &crate::store::Store, changes: &ChangeSet) -> anyhow::Result<()> {
         let mut batch = store.batch();
 
         for task in &changes.added_tasks {
@@ -363,14 +370,65 @@ impl StoreHandler {
 impl MutationHandler for StoreHandler {
     /// The pre-image comes from the store (see `persist_changes`), not `ctx`.
     async fn commit(&self, _ctx: &MutationContext, commit: Commit<'_>) -> MutationOutcome {
-        self.land(
-            commit.label,
-            commit.is_reorder,
-            commit.workspace,
-            &commit.changes,
-            commit.rebuild_sidebar,
-        )
-        .await
+        let mut outcome = self
+            .land(
+                commit.label,
+                commit.is_reorder,
+                commit.workspace,
+                &commit.changes,
+                commit.rebuild_sidebar,
+            )
+            .await;
+        if !commit.record_undo {
+            outcome.undo = None;
+        }
+        outcome
+    }
+
+    /// The auto sweep judges and writes the STORE's rows under one lock, not
+    /// `ctx` (App's cache may hold a row a pull has since changed: writing
+    /// that stale copy back would overwrite another device's edit). No
+    /// `settle`: logging changes no completion, so nothing may follow.
+    async fn handle_auto_logbook(
+        &self,
+        _ctx: &MutationContext,
+        days: u32,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> MutationOutcome {
+        let written = {
+            let store = self.store.lock().await;
+            store
+                .load_workspace()
+                .context("Failed to load the store for the auto-logbook sweep")
+                .and_then(|mut workspace| {
+                    let changes = commands::sweep_stale_logbook(
+                        &mut workspace.tasks,
+                        &mut workspace.projects,
+                        now,
+                        days,
+                    );
+                    if !changes.is_empty() {
+                        Self::write_batch(&store, &changes)?;
+                    }
+                    Ok((workspace, changes))
+                })
+        };
+        let (outcome, logged) = match written {
+            Err(e) => (MutationOutcome::save_failed(&e), Vec::new()),
+            Ok((_, changes)) if changes.is_empty() => (MutationOutcome::default(), Vec::new()),
+            Ok((workspace, changes)) => {
+                self.signal_change();
+                let landed = MutationOutcome {
+                    landed: Some(Landed {
+                        workspace,
+                        rebuild_sidebar: true,
+                    }),
+                    ..MutationOutcome::default()
+                };
+                (landed, super::handler::logged_ids(&changes))
+            }
+        };
+        super::handler::finish_auto_logbook(outcome, logged, days)
     }
 
     async fn handle_create_task(&self, ctx: &MutationContext, new_task: Task) -> MutationOutcome {

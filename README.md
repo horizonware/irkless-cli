@@ -306,6 +306,8 @@ Irkless, edit the file, and start it again. A key you leave out takes its defaul
 | `due_date_display` | `relative`, `absolute` | `relative` | `relative` names the weekday for dates in the next six days; `absolute` always shows the date |
 | `undo_max_steps` | `1` to `20` | `10` | How many steps `Ctrl+Z` can undo in each view |
 | `trash_retention_days` | days | `30` | How long trashed items stay in Trash. With an account, the server's setting wins |
+| `auto_logbook` | `true`, `false` | `false` | Moves completed tasks and projects to the Logbook on its own, once they are older than `auto_logbook_days`. It runs after Irkless has checked in with the server, at most once an hour. A subtask waits for its parent. It needs an account, so an offline profile never does it |
+| `auto_logbook_days` | `1` to `365` | `7` | How many days a completed item waits before `auto_logbook` moves it |
 
 ```json
 {

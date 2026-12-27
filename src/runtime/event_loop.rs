@@ -70,6 +70,7 @@ pub(crate) async fn run_event_loop(
                     sync::SyncEvent::ServerDataUpdated => {
                         let _ = reconcile_server_data_update(app, store.as_ref()).await;
                     }
+                    sync::SyncEvent::StoreCurrent => app.note_store_current(),
                     sync::SyncEvent::TagRejected(message) => {
                         app.undo.feedback = Some(format!("Server refused the tag: {message}"));
                     }
@@ -104,6 +105,9 @@ pub(crate) async fn run_event_loop(
         if app.reorder.server_reload_pending {
             let _ = reconcile_server_data_update(app, store.as_ref()).await;
         }
+
+        // After the reload, so the sweep judges the freshly merged rows.
+        app.maybe_queue_auto_logbook(std::time::Instant::now(), chrono::Utc::now());
 
         // --- Poll crossterm events (100ms timeout) ---
         if event::poll(std::time::Duration::from_millis(100))? {

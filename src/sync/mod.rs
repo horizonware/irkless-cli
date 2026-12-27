@@ -54,6 +54,10 @@ pub(crate) enum SyncEvent {
     TagRejected(String),
     /// The account's standing changed (a 402, or the billing summary).
     AccountStanding(AccountStanding),
+    /// This poll confirmed the local store is current with the server (a
+    /// matching `ETag`, a clean delta merge or a completed resync) — the
+    /// web's "server contact". The auto-logbook sweep waits for it.
+    StoreCurrent,
 }
 
 /// Tell the TUI to reload from the store after a merge. A closed channel
@@ -61,6 +65,14 @@ pub(crate) enum SyncEvent {
 async fn notify_reload(event_tx: &mpsc::Sender<SyncEvent>) {
     if let Err(e) = event_tx.send(SyncEvent::ServerDataUpdated).await {
         error!("[sync] Failed to send ServerDataUpdated: {e}");
+    }
+}
+
+/// Tell the TUI the store is current. Sent every poll, so a full channel
+/// just drops it (never blocks the sync loop); the next poll sends another.
+fn notify_store_current(event_tx: &mpsc::Sender<SyncEvent>) {
+    if let Err(e) = event_tx.try_send(SyncEvent::StoreCurrent) {
+        debug!("[sync] StoreCurrent not delivered: {e}");
     }
 }
 
@@ -153,6 +165,8 @@ pub(crate) struct SyncService {
     /// A 402 the last push pass hit (`push_changes` takes `&self`), awaiting
     /// `sync_cycle`.
     account_refusal: std::sync::Mutex<Option<AccountStanding>>,
+    /// The last status poll's `ETag` matched ours: the store is current.
+    etag_matched: bool,
 }
 
 impl SyncService {
@@ -172,6 +186,7 @@ impl SyncService {
             tag_refusals: std::sync::Mutex::new(Vec::new()),
             account: AccountStanding::Full,
             account_refusal: std::sync::Mutex::new(None),
+            etag_matched: false,
         }
     }
 
@@ -376,6 +391,8 @@ impl SyncService {
         self.observe_rank_epoch(probe.rank_epoch).await?;
         self.observe_data_generation(probe.data_generation).await?;
         let etag = probe.etag;
+        self.etag_matched =
+            matches!((&self.last_etag, &etag), (Some(last), Some(current)) if last == current);
         debug!(
             "[sync] Server ETag: {:?}, local ETag: {:?}",
             etag, self.last_etag
@@ -399,12 +416,13 @@ impl SyncService {
 
     /// Fetch delta from server and merge into local store. A delta carrying
     /// ranks from another bucket (a rebalance that landed since the status
-    /// poll) is not merged: it hands over to the rank epoch resync.
+    /// poll) is not merged: it hands over to the rank epoch resync. Returns
+    /// whether the store is now current (a deferred resync leaves it stale).
     async fn fetch_and_merge(
         &mut self,
         event_tx: &mpsc::Sender<SyncEvent>,
         new_etag: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let since = self
             .last_sync_time
             .as_deref()
@@ -416,9 +434,9 @@ impl SyncService {
             info!("[sync] Pulled ranks from bucket {bucket}: rank epoch resync");
             self.pending_epoch = Some(bucket);
             let generation = self.pending_generation;
-            self.resync_snapshot(event_tx, Some(bucket), generation, new_etag)
-                .await?;
-            return Ok(());
+            return self
+                .resync_snapshot(event_tx, Some(bucket), generation, new_etag)
+                .await;
         }
         // The gate follows every pull: a server that stops sending `plans`
         // (a rollback) turns plan features off again.
@@ -476,7 +494,7 @@ impl SyncService {
         }
 
         self.save_state().await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Run the sync loop until a Shutdown command is received.
@@ -546,20 +564,25 @@ impl SyncService {
             // with a resync.
             Ok(new_etag) if self.pending_epoch.is_some() || self.pending_generation.is_some() => {
                 let (epoch, generation) = (self.pending_epoch, self.pending_generation);
-                if let Err(e) = self
+                match self
                     .resync_snapshot(event_tx, epoch, generation, new_etag)
                     .await
                 {
-                    warn!("Resync failed (retried next poll): {e}");
+                    Ok(true) => notify_store_current(event_tx),
+                    Ok(false) => {}
+                    Err(e) => warn!("Resync failed (retried next poll): {e}"),
                 }
             }
-            Ok(Some(new_etag)) => {
-                if let Err(e) = self.fetch_and_merge(event_tx, Some(new_etag)).await {
-                    warn!("Fetch/merge failed: {e}");
-                }
-            }
+            Ok(Some(new_etag)) => match self.fetch_and_merge(event_tx, Some(new_etag)).await {
+                Ok(true) => notify_store_current(event_tx),
+                Ok(false) => {}
+                Err(e) => warn!("Fetch/merge failed: {e}"),
+            },
             Ok(None) => {
                 debug!("No server changes");
+                if self.etag_matched {
+                    notify_store_current(event_tx);
+                }
             }
             Err(e) if self.adopt_read_refusal(event_tx, &e).await => {}
             Err(e) => {

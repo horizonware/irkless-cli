@@ -31,6 +31,7 @@ impl MutationHandler for MockHandler {
             mut workspace,
             mut changes,
             rebuild_sidebar,
+            record_undo,
         } = commit;
         if changes.is_empty() {
             return MutationOutcome::default();
@@ -44,7 +45,7 @@ impl MutationHandler for MockHandler {
                 workspace,
                 rebuild_sidebar,
             }),
-            undo: Some(UndoRecord {
+            undo: record_undo.then(|| UndoRecord {
                 label: label.to_string(),
                 ops,
             }),
