@@ -2,15 +2,19 @@
 //! write it where the user chose. Nothing on the server or in the store
 //! changes, so there is no undo entry.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::task::{JoinError, JoinHandle};
 
 use super::MutationHandler;
 use super::foreground::{Foreground, Transfer, wait_or_cancel};
 use crate::api::{AttachmentMissing, Client, DownloadLimit};
 use crate::app::App;
-use crate::app::attachments::save::{CachedFile, SaveRequest, shown_name, shown_path};
+use crate::app::attachments::save::{
+    CachedFile, LeftWrite, SaveRequest, Written, shown_name, shown_path,
+};
 use crate::app::attachments::save_file::save_new;
 use crate::app::attachments::viewer::DOWNLOAD_STALL;
 use crate::app::feedback::Feedback;
@@ -23,12 +27,31 @@ use crate::models::Attachment;
 /// it accepted can be saved, and a reply that never ends is cut off.
 const LIMIT: DownloadLimit = DownloadLimit::Refuse(SYSTEM_CAP_BYTES);
 
-/// Stops a write that is still running when its save is cancelled.
-struct CancelOnDrop(Arc<AtomicBool>);
+/// The running write. Dropped before it is done, when the save is cancelled,
+/// it is told to stop and left for [`dispatch`] to ask what became of it.
+struct Write {
+    task: Option<JoinHandle<Written>>,
+    cancelled: Arc<AtomicBool>,
+    left: LeftWrite,
+}
 
-impl Drop for CancelOnDrop {
+impl Write {
+    async fn done(mut self) -> Result<Written, JoinError> {
+        let result = match &mut self.task {
+            Some(task) => task.await,
+            None => Ok(Err("cancelled".to_string())),
+        };
+        self.task = None;
+        result
+    }
+}
+
+impl Drop for Write {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
+        if let Some(task) = self.task.take() {
+            self.cancelled.store(true, Ordering::Release);
+            self.left.put(task);
+        }
     }
 }
 
@@ -48,15 +71,23 @@ pub(super) async fn dispatch(
         finishing: Some("Finishing download, then quitting. Esc cancels, q quits now"),
         client: handler.image_client().map(AsRef::as_ref),
     };
+    let client = transfer.client;
+    let left = LeftWrite::default();
     let request = SaveRequest {
+        left: left.clone(),
         cached: app.cached_file(&attachment),
         parent,
-        attachment,
+        attachment: attachment.clone(),
         target,
     };
     let ctx = app.mutation_context();
     let call = handler.handle_save_attachment(&ctx, request);
-    let outcome = wait_or_cancel(app, ui, transfer, call).await;
+    let mut outcome = wait_or_cancel(app, ui, transfer, call).await;
+    if outcome.is_none()
+        && let Some(write) = left.take()
+    {
+        outcome = Some(after_cancel(app, ui, client, &attachment, write).await);
+    }
     app.apply_outcome(
         outcome.unwrap_or_else(|| MutationOutcome::notice(format!("Cancelled; not saved: {name}"))),
     );
@@ -66,12 +97,36 @@ pub(super) async fn dispatch(
     }
 }
 
+/// The save was cancelled during its write: wait for that, usually a moment,
+/// and say whether the file is there. A disk that doesn't answer can be left
+/// with another `Esc`.
+async fn after_cancel(
+    app: &mut App,
+    ui: &mut dyn Foreground,
+    client: Option<&Client>,
+    attachment: &Attachment,
+    write: JoinHandle<Written>,
+) -> MutationOutcome {
+    let name = shown_name(attachment);
+    let transfer = Transfer {
+        status: "Cancelling…",
+        finishing: Some("Cancelling, then quitting…"),
+        client,
+    };
+    match wait_or_cancel(app, ui, transfer, write).await {
+        Some(Ok(Ok(path))) => saved(&path),
+        Some(_) => MutationOutcome::notice(format!("Cancelled; not saved: {name}")),
+        None => MutationOutcome::notice(format!("Cancelled, but it may still be saved: {name}")),
+    }
+}
+
 /// The save itself. `None`: the server has no such file (404).
 pub(super) async fn save(client: Option<&Client>, request: SaveRequest) -> Option<MutationOutcome> {
     let SaveRequest {
         attachment,
         target,
         cached,
+        left,
         ..
     } = request;
     let not_saved = |why: String| {
@@ -96,25 +151,32 @@ pub(super) async fn save(client: Option<&Client>, request: SaveRequest) -> Optio
         }
     };
     let cancelled = Arc::new(AtomicBool::new(false));
-    let _stop = CancelOnDrop(Arc::clone(&cancelled));
-    let write = tokio::task::spawn_blocking(move || {
+    let stop = Arc::clone(&cancelled);
+    let task = tokio::task::spawn_blocking(move || {
         let bytes = match cached {
             CachedFile::Bytes(bytes) => bytes,
             CachedFile::Written(path) => std::fs::read(path).map_err(|e| e.to_string())?,
         };
-        save_new(&bytes, &target, &cancelled)
+        save_new(&bytes, &target, &stop)
     });
-    match write.await {
-        Ok(Ok(path)) => Some(feedback(Feedback::AttachmentSaved(shown_path(
-            &path,
-            dirs::home_dir().as_deref(),
-        )))),
+    let write = Write {
+        task: Some(task),
+        cancelled,
+        left,
+    };
+    match write.done().await {
+        Ok(Ok(path)) => Some(saved(&path)),
         Ok(Err(why)) => not_saved(why),
         Err(e) => {
             log::error!("save attachment {}: {e}", attachment.id);
             not_saved("something went wrong (details in irkless.log)".to_string())
         }
     }
+}
+
+fn saved(path: &Path) -> MutationOutcome {
+    let shown = shown_path(path, dirs::home_dir().as_deref());
+    feedback(Feedback::AttachmentSaved(shown))
 }
 
 fn feedback(feedback: Feedback) -> MutationOutcome {

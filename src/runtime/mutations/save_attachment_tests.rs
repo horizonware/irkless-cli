@@ -154,3 +154,76 @@ async fn without_a_server_only_a_cached_file_is_saved() {
     run(&mut app, &MockHandler, &target, &[]).await;
     assert_eq!(std::fs::read(&target).unwrap(), b"cached");
 }
+
+/// Lets the write begin with the first tick, then presses `Esc`: once the file
+/// is there, or before it can be.
+struct LateEsc {
+    write: Option<std::sync::mpsc::Sender<()>>,
+    lands: Option<std::path::PathBuf>,
+}
+
+impl Foreground for LateEsc {
+    fn tick(&mut self, _: &mut App) -> Wish {
+        let Some(write) = self.write.take() else {
+            return Wish::Continue;
+        };
+        if let Some(target) = &self.lands {
+            write.send(()).unwrap();
+            for _ in 0..2_000 {
+                if target.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        } else {
+            // Released only after the cancel has taken effect.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let _ = write.send(());
+            });
+        }
+        Wish::Cancel
+    }
+}
+
+#[test]
+fn esc_during_the_write_reports_what_became_of_the_file() {
+    for lands in [true, false] {
+        // One thread for files, busy until the first tick.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (_, mut app, _tmp, _rx) = harness();
+            let dir = TempDir::new().unwrap();
+            let target = dir.path().join("run.sh");
+            app.image_preview.cache.insert(
+                crate::app::attachments::preview_cache_key("a1"),
+                b"cached".to_vec(),
+            );
+            let (write, ready) = std::sync::mpsc::channel();
+            tokio::task::spawn_blocking(move || ready.recv());
+            app.enqueue_mutation(PendingMutation::SaveAttachment(
+                AttachParent::Task("t1".to_string()),
+                attachment(),
+                target.clone(),
+            ));
+            let mut ui = LateEsc {
+                write: Some(write),
+                lands: lands.then(|| target.clone()),
+            };
+            process_next_mutation_in(&mut app, &MockHandler, &mut ui).await;
+
+            assert_eq!(target.exists(), lands);
+            let expected = if lands {
+                "Saved: "
+            } else {
+                "Cancelled; not saved: run.sh"
+            };
+            assert!(said(&app).starts_with(expected), "{}", said(&app));
+            assert_eq!(count(&dir), usize::from(lands), "no temp file stays");
+        });
+    }
+}

@@ -7,6 +7,9 @@
 //! the write are the `SaveAttachment` mutation; [`super::save_file`] writes.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use tokio::task::JoinHandle;
 
 use super::browser::{dir_path, display_dir, filter, split_input};
 use super::prompt::EnterAction;
@@ -47,6 +50,28 @@ pub(crate) struct SaveRequest {
     pub attachment: Attachment,
     pub target: PathBuf,
     pub cached: Option<CachedFile>,
+    /// Where the write is left when the save is cancelled while it runs.
+    pub left: LeftWrite,
+}
+
+/// The path a file was saved as, or what to tell the user.
+pub(crate) type Written = Result<PathBuf, String>;
+
+/// A write that outlived its save. It can't be stopped at any moment, so it
+/// may still have saved the file.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LeftWrite(Arc<Mutex<Option<JoinHandle<Written>>>>);
+
+impl LeftWrite {
+    pub(crate) fn put(&self, write: JoinHandle<Written>) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(write);
+        }
+    }
+
+    pub(crate) fn take(&self) -> Option<JoinHandle<Written>> {
+        self.0.lock().ok()?.take()
+    }
 }
 
 /// Where saving starts. Tests never look at the real folder.
