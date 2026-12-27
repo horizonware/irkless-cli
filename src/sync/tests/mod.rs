@@ -11,6 +11,7 @@ use tempfile::TempDir;
 mod account;
 mod data_generation;
 mod recovery;
+mod store_current;
 
 #[derive(Default)]
 struct MockRemote {
@@ -39,6 +40,10 @@ struct MockRemote {
     upsert_payment_required: StdMutex<Option<String>>,
     /// When set, the status probe answers a bodyless 402 (a locked account).
     status_payment_required: StdMutex<bool>,
+    /// When set, the status probe fails as if offline.
+    status_offline: StdMutex<bool>,
+    /// When set, the delta pull fails as if offline.
+    delta_offline: StdMutex<bool>,
     status_probes: StdMutex<usize>,
     /// What `GET /users/me/billing` reports; `None` = no standing in it.
     billing: StdMutex<Option<crate::core::account::AccountStanding>>,
@@ -62,6 +67,9 @@ impl RemoteSyncApi for MockRemote {
         if *self.status_payment_required.lock().unwrap() {
             return Err(payment_required("Sync status check", ""));
         }
+        if *self.status_offline.lock().unwrap() {
+            anyhow::bail!("offline");
+        }
         Ok(SyncStatusProbe {
             etag: self.etag.lock().unwrap().clone(),
             trash_retention_days: *self.trash_retention_days.lock().unwrap(),
@@ -72,6 +80,9 @@ impl RemoteSyncApi for MockRemote {
 
     async fn fetch_changes_since(&self, since: &str) -> Result<SyncData> {
         self.fetch_since.lock().unwrap().push(since.to_string());
+        if *self.delta_offline.lock().unwrap() {
+            anyhow::bail!("offline");
+        }
         Ok(self.sync_data.lock().unwrap().clone())
     }
 

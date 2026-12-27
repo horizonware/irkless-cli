@@ -65,6 +65,8 @@ fn save_config_preserves_non_theme_preferences() {
             undo_max_steps: 15,
             trash_retention_days: 30,
             due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
+            auto_logbook: true,
+            auto_logbook_days: 14,
         },
     );
 
@@ -90,4 +92,6 @@ fn save_config_preserves_non_theme_preferences() {
     assert_eq!(cfg.startup_view, "today");
     assert!(cfg.first_run_completed);
     assert_eq!(cfg.undo_max_steps, 15);
+    assert!(cfg.auto_logbook);
+    assert_eq!(cfg.auto_logbook_days, 14);
 }

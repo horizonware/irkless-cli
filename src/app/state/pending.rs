@@ -104,6 +104,9 @@ pub(crate) enum PendingMutation {
     /// Select / create a plan, or change its members.
     WritePlans(PlanWrite),
     CleanupLogbook,
+    /// Auto-move to Logbook: completions older than this many days. Queued
+    /// by the event loop after a confirmed server poll; records no undo.
+    AutoLogbook(u32),
     UncompleteLogbook(String),
     Undo,
     Redo,

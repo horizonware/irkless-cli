@@ -15,6 +15,7 @@ use crate::core::commands::{
     DeleteProjectMode, GtdFlag, ParentCompletion, ProjectCompletion, ProjectEditPatch,
     ProjectReorderPatch, TagEditPatch, TaskReorderPatch, TrashEntity,
 };
+use crate::core::entity::EntityKind;
 use crate::core::plans;
 use crate::core::status_groups::GroupMove;
 use crate::models::{Attachment, Tag, Task};
@@ -517,6 +518,25 @@ pub(crate) trait MutationHandler {
         let commit = Commit::new("Clean up logbook", workspace, changes).rebuilding_sidebar();
         self.commit(ctx, commit).await
     }
+    /// Auto-move to Logbook (`cli-auto-logbook`): log what completed more
+    /// than `days` before `now`. No undo entry and nothing on the status
+    /// line; a failed write is logged once for the run.
+    async fn handle_auto_logbook(
+        &self,
+        ctx: &MutationContext,
+        days: u32,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> MutationOutcome {
+        let mut workspace = ctx.workspace.clone();
+        let changes =
+            commands::sweep_stale_logbook(&mut workspace.tasks, &mut workspace.projects, now, days);
+        let logged = logged_ids(&changes);
+        let commit = Commit::new("Auto-move to Logbook", workspace, changes)
+            .rebuilding_sidebar()
+            .unrecorded();
+        let outcome = self.commit(ctx, commit).await;
+        finish_auto_logbook(outcome, logged, days)
+    }
     async fn handle_uncomplete_logbook(
         &self,
         ctx: &MutationContext,
@@ -578,5 +598,43 @@ fn with_success(mut outcome: MutationOutcome, feedback: Feedback) -> MutationOut
     if !outcome.is_failure() {
         outcome.feedback = Some(feedback);
     }
+    outcome
+}
+
+/// The rows an auto-logbook change logs, sorted (both handlers agree).
+pub(super) fn logged_ids(changes: &ChangeSet) -> Vec<(EntityKind, String)> {
+    let mut ids: Vec<(EntityKind, String)> = changes
+        .updated_tasks
+        .iter()
+        .map(|t| (EntityKind::Tasks, t.id.clone()))
+        .chain(
+            changes
+                .updated_projects
+                .iter()
+                .map(|p| (EntityKind::Projects, p.id.clone())),
+        )
+        .collect();
+    ids.sort_by(|a, b| (a.0.as_store_name(), &a.1).cmp(&(b.0.as_store_name(), &b.1)));
+    ids
+}
+
+/// The auto-logbook outcome, whichever handler wrote it: no undo entry,
+/// nothing on the status line (a failure is logged once), and every undo /
+/// redo entry touching a logged row forgotten. Those hold pre-sweep
+/// snapshots; replaying one would write `isLogged = false` back and push it.
+pub(super) fn finish_auto_logbook(
+    mut outcome: MutationOutcome,
+    logged: Vec<(EntityKind, String)>,
+    days: u32,
+) -> MutationOutcome {
+    let count = logged.len();
+    if outcome.is_failure() {
+        log::warn!("[auto-logbook] Could not move the completed items to the Logbook this run");
+    } else if outcome.landed.is_some() {
+        log::info!("[auto-logbook] Moved {count} item(s) completed over {days} day(s) ago");
+        outcome.effects.push(UiEffect::ForgetUndo(logged));
+    }
+    outcome.undo = None;
+    outcome.feedback = None;
     outcome
 }
