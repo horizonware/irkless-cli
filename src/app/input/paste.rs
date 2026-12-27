@@ -196,7 +196,8 @@ impl App {
         }
     }
 
-    /// Normal mode: open Quick Add with the text in it, cursor at the end —
+    /// Normal mode: open Quick Add with the text in it (less any trailing
+    /// line break, as in Quick Add itself), cursor at the end —
     /// where `Ctrl+N` opens it, so not in the read-mostly Trash view or on a
     /// Left Inbox Deleted row. Nothing is created until the user submits.
     fn paste_in_normal(&mut self, text: &str) {
@@ -207,7 +208,7 @@ impl App {
             return;
         }
         self.open_quick_add();
-        self.quick_add_insert_text(text);
+        self.quick_add_insert_text(text.trim_end_matches('\n'));
     }
 
     fn paste_into_quick_add(&mut self, text: &str, line: &str) {
@@ -220,7 +221,9 @@ impl App {
             return;
         }
         match qa.active_field {
-            QuickAddField::Text => self.quick_add_insert_text(text),
+            // A trailing line break is dropped: it would leave the cursor on
+            // an empty line, where one stray Enter submits the whole list.
+            QuickAddField::Text => self.quick_add_insert_text(text.trim_end_matches('\n')),
             // The location field takes no typing (Enter opens the picker).
             QuickAddField::Location => {}
         }

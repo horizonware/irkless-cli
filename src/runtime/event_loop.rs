@@ -268,6 +268,10 @@ static TUI_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
 static PANIC_HOOK: Once = Once::new();
 
+/// Whether bracketed paste was enabled, so [`restore_terminal`] disables it
+/// only then (a terminal that refused it would fail the disable too).
+static BRACKETED_PASTE: AtomicBool = AtomicBool::new(false);
+
 /// Install, once, a panic hook that hands the terminal back before the panic
 /// message prints, then chains to the hook that was there before. Without it
 /// a panic leaves the shell in raw mode on the alternate screen.
@@ -299,8 +303,9 @@ pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>>
     // Pasted text arrives as one `Event::Paste` instead of a stream of keys.
     // A terminal without support ignores the request; keys then still arrive
     // as before, so a failure here only costs the paste protection.
-    if let Err(e) = execute!(stdout, EnableBracketedPaste) {
-        warn!("[event-loop] Enabling bracketed paste failed: {e}");
+    match execute!(stdout, EnableBracketedPaste) {
+        Ok(()) => BRACKETED_PASTE.store(true, Ordering::Relaxed),
+        Err(e) => warn!("[event-loop] Enabling bracketed paste failed: {e}"),
     }
 
     // Opt into the kitty keyboard protocol where the terminal supports it, so
@@ -340,7 +345,9 @@ fn restore_terminal() -> Result<()> {
     if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
         let _ = execute!(stdout, PopKeyboardEnhancementFlags);
     }
-    keep_first(&mut first_error, execute!(stdout, DisableBracketedPaste));
+    if BRACKETED_PASTE.swap(false, Ordering::Relaxed) {
+        keep_first(&mut first_error, execute!(stdout, DisableBracketedPaste));
+    }
     keep_first(&mut first_error, execute!(stdout, LeaveAlternateScreen));
     keep_first(&mut first_error, execute!(stdout, DisableMouseCapture));
     first_error.map_or(Ok(()), |e| Err(e.into()))

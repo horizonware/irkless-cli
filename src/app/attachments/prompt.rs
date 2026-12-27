@@ -186,14 +186,20 @@ impl PathPromptState {
     /// When the prefill is untouched and the text starts with `/`, `~` or a
     /// quote, it replaces the prefill; otherwise it appends. One `set_input`,
     /// so the folder is read once.
+    /// Leading whitespace is ignored for that test (and dropped when the
+    /// path replaces the prefill). An empty paste changes nothing.
     pub(crate) fn paste_str(&mut self, text: &str, home: Option<&Path>) {
-        let replaces = self.pristine && text.starts_with(['/', '~', '"', '\'']);
-        let mut input = if replaces {
-            String::new()
+        let trimmed = text.trim_start();
+        if trimmed.is_empty() {
+            return;
+        }
+        let input = if self.pristine && trimmed.starts_with(['/', '~', '"', '\'']) {
+            trimmed.to_string()
         } else {
-            std::mem::take(&mut self.input)
+            let mut input = std::mem::take(&mut self.input);
+            input.push_str(text);
+            input
         };
-        input.push_str(text);
         self.set_input(input, home);
     }
 }
