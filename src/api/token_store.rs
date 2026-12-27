@@ -133,23 +133,6 @@ impl TokenStore {
         Ok(stored)
     }
 
-    /// Delete the stored session, but only if it is still `ours`.
-    pub(crate) fn delete_if_current(
-        &self,
-        env: &Environment,
-        ours: &AuthSession,
-    ) -> Result<Stored> {
-        let Some(token_dir) = self.private_token_dir()? else {
-            return Ok(Stored::Same);
-        };
-        let _lock = lock_auth(&token_dir, env)?;
-        let stored = compare_at(&token_dir, env, ours)?;
-        if stored == Stored::Same {
-            delete_auth_session_at(&token_dir, env)?;
-        }
-        Ok(stored)
-    }
-
     /// Sign out on this device: read the stored session, then delete the file
     /// whether or not it could be read. A refresh in another process waits
     /// for the lock and then finds the file gone. Holding out for the lock is
@@ -422,7 +405,6 @@ mod tests {
             assert_eq!(store.compare(&env, &ours).unwrap(), expected);
             let replaced = store.replace_if_current(&env, &ours, &next).unwrap();
             assert_eq!(replaced, expected);
-            assert_eq!(store.delete_if_current(&env, &ours).unwrap(), expected);
             assert_eq!(store.load_auth_session(&env).unwrap().as_ref(), on_disk);
         }
 
@@ -431,9 +413,7 @@ mod tests {
         store.save_auth_session(&env, &ours).unwrap();
         let replaced = store.replace_if_current(&env, &ours, &next).unwrap();
         assert_eq!(replaced, Stored::Same);
-        assert_eq!(store.load_auth_session(&env).unwrap(), Some(next.clone()));
-        assert_eq!(store.delete_if_current(&env, &next).unwrap(), Stored::Same);
-        assert_eq!(store.load_auth_session(&env).unwrap(), None);
+        assert_eq!(store.load_auth_session(&env).unwrap(), Some(next));
     }
 
     #[test]
@@ -469,9 +449,7 @@ mod tests {
         store.save_auth_session(&env, &ours).unwrap();
         let replaced = store.replace_if_current(&env, &ours, &next).unwrap();
         assert_eq!(replaced, Stored::Same);
-        assert_eq!(store.load_auth_session(&env).unwrap(), Some(next.clone()));
-        assert_eq!(store.delete_if_current(&env, &next).unwrap(), Stored::Same);
-        assert_eq!(store.load_auth_session(&env).unwrap(), None);
+        assert_eq!(store.load_auth_session(&env).unwrap(), Some(next));
     }
 
     #[test]

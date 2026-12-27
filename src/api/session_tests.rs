@@ -182,18 +182,34 @@ async fn a_refusal_leaves_a_newer_sign_in_alone() {
 }
 
 #[tokio::test]
-async fn a_refused_session_stays_refused_on_the_next_request() {
+async fn a_refused_session_is_reported_every_time_but_sent_once() {
+    // Serves one request; a second refresh would fail to connect instead.
     let (base, _received, answer) =
         serve_status_after("401 Unauthorized", r#"{"error":"invalid_credentials"}"#).await;
     answer.send(()).unwrap();
     let (client, _dir) = expired_client(base);
+    let kept = stored(&client);
 
-    let first = client.refresh_token_if_due().await.unwrap_err();
-    assert!(first.to_string().contains("password reset"), "{first}");
-    assert_eq!(stored(&client), None);
+    for _ in 0..3 {
+        let err = client.refresh_token_if_due().await.unwrap_err();
+        let ended = err.downcast_ref::<SessionEnded>();
+        assert_eq!(ended, Some(&SessionEnded::Refused), "{err:#}");
+        assert!(err.to_string().contains("irkless login"), "{err}");
+    }
+    assert_eq!(
+        stored(&client),
+        kept,
+        "another process may still replace it"
+    );
 
-    let second = client.refresh_token_if_due().await.unwrap_err();
-    assert!(second.to_string().contains("irkless login"), "{second}");
+    // Signing in again elsewhere, or a slow winner of the race: used.
+    let newer = session("me@example.com", "newer", 3600);
+    client
+        .token_store
+        .replace_if_current(&Environment::Qa, &kept.unwrap(), &newer)
+        .unwrap();
+    client.refresh_token_if_due().await.unwrap();
+    assert_eq!(client.loaded_token().as_deref(), Some("newer-id"));
 }
 
 #[tokio::test]

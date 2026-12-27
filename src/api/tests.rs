@@ -280,11 +280,9 @@ async fn spawn_status_server(
 }
 
 #[tokio::test]
-async fn a_revoked_credential_is_forgotten_and_explained() {
-    // Signing out everywhere from any device revokes native clients too
-    // (intended, confirmed by Ryan 2026-09-18). Before this, the CLI kept
-    // the dead file and failed hourly with a bare "Token refresh failed:
-    // 401" that never mentioned signing in.
+async fn a_revoked_credential_is_explained() {
+    // Signing out everywhere from any device revokes this client too. A bare
+    // "Token refresh failed: 401" never mentioned signing in.
     let token_dir = tempfile::TempDir::new().unwrap();
     let (base_url, server) = spawn_status_server(
         "401 Unauthorized",
@@ -309,14 +307,6 @@ async fn a_revoked_credential_is_forgotten_and_explained() {
     assert!(
         err.to_string().contains("irkless login"),
         "the message must tell the user what to do: {err}"
-    );
-    assert!(
-        client
-            .token_store
-            .load_auth_session(&Environment::Qa)
-            .unwrap()
-            .is_none(),
-        "a revoked credential must not be kept"
     );
 }
 

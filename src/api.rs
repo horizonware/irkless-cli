@@ -114,6 +114,8 @@ pub(crate) struct Client {
     token: Mutex<Option<String>>,
     auth_session: Mutex<Option<AuthSession>>,
     token_store: TokenStore,
+    /// The session the server last refused to refresh. Not asked again.
+    refused_session: Mutex<Option<AuthSession>>,
     /// Token refreshes running now: see [`Client::is_refreshing`].
     refreshing: std::sync::atomic::AtomicUsize,
 }
@@ -127,6 +129,7 @@ impl Client {
             token: Mutex::new(None),
             auth_session: Mutex::new(None),
             token_store: TokenStore::default(),
+            refused_session: Mutex::new(None),
             refreshing: std::sync::atomic::AtomicUsize::new(0),
         }
     }

@@ -2,10 +2,9 @@
 //! and noticing that another process signed out or signed in meanwhile.
 //!
 //! The file decides. A client checks before every request, and again before
-//! storing or discarding what a refresh returned, that the file still holds
+//! storing what a refresh returned, that the file still holds
 //! the session it started from. If the file is gone, or belongs to another
-//! account, this client is finished: it neither refreshes nor writes nor
-//! deletes. Its stale session stays in memory on purpose, so every later
+//! account, this client is finished: it neither refreshes nor writes. Its stale session stays in memory on purpose, so every later
 //! request is refused the same way instead of loading whoever signed in next.
 
 use super::Client;
@@ -22,7 +21,8 @@ const REFRESH_MARGIN_SECS: i64 = 120;
 
 /// How long a refused refresh waits for another process to store the session
 /// that replaced ours. A refresh token can be good for one use only, and the
-/// process that used it first may not have saved the new one yet.
+/// process that used it first may not have saved the new one yet. If it takes
+/// longer, the next request finds it.
 const REPLACEMENT_WAIT: Duration = Duration::from_secs(2);
 
 /// How often one request follows a session another process keeps replacing.
@@ -165,6 +165,7 @@ impl Client {
             let replaced = match found {
                 Some(newer) => Some(newer),
                 None if live => return Ok(()),
+                None if self.was_refused(&session) => return Err(SessionEnded::Refused.into()),
                 None => match session.refresh_token.clone() {
                     Some(token) => self.refresh_access_token(&env, &session, &token).await?,
                     None => {
@@ -206,16 +207,15 @@ impl Client {
             warn!("Token refresh failed: {status} - {body}");
 
             // 401/403 is the server refusing the credential itself: revoked,
-            // or otherwise dead. It will never work again, so keeping it only
-            // produces an hourly failure the user cannot act on, with no hint
-            // that signing in would fix it.
+            // or otherwise dead. Say that signing in fixes it, and don't ask
+            // the server again.
             //
             // Narrow on purpose: a 5xx, a timeout or an offline laptop must
-            // NOT discard a perfectly good credential.
+            // NOT give up on a perfectly good credential.
             if status == reqwest::StatusCode::UNAUTHORIZED
                 || status == reqwest::StatusCode::FORBIDDEN
             {
-                return self.discard_refused(env, session).await;
+                return self.replacement_for_refused(env, session).await;
             }
 
             return Err(anyhow::anyhow!("Token refresh failed: {status}"));
@@ -243,29 +243,40 @@ impl Client {
         Ok(None)
     }
 
-    /// The server refused `session`: remove it from disk, but only if the file
-    /// still holds that very session. `Some`: it holds a newer one for this
-    /// account, which was not refused.
-    async fn discard_refused(
+    /// The server refused `session`. The newer session of this account that
+    /// another process has stored, or stores shortly; else the sign-in is over
+    /// for this client. The file stays: a slower process may be about to
+    /// replace the session in it, and does so only if it is still there.
+    async fn replacement_for_refused(
         &self,
         env: &Environment,
         session: &AuthSession,
     ) -> Result<Option<AuthSession>> {
         let step = Duration::from_millis(100);
         let mut waited = Duration::ZERO;
-        while waited < REPLACEMENT_WAIT
-            && matches!(self.token_store.compare(env, session), Ok(Stored::Same))
-        {
+        loop {
+            match self.token_store.compare(env, session) {
+                Ok(Stored::Same) if waited < REPLACEMENT_WAIT => {}
+                Ok(Stored::Same) => break,
+                Ok(other) => return still_ours(other),
+                Err(e) => {
+                    warn!("Could not check the stored session: {e:#}");
+                    break;
+                }
+            }
             tokio::time::sleep(step).await;
             waited += step;
         }
-        match self.token_store.delete_if_current(env, session) {
-            Ok(Stored::Same) => {}
-            Ok(other) => return still_ours(other),
-            // Failing to tidy up must not mask the more useful error.
-            Err(e) => warn!("Could not remove the refused session: {e:#}"),
+        if let Ok(mut refused) = self.refused_session.lock() {
+            *refused = Some(session.clone());
         }
         Err(SessionEnded::Refused.into())
+    }
+
+    fn was_refused(&self, session: &AuthSession) -> bool {
+        self.refused_session
+            .lock()
+            .is_ok_and(|refused| refused.as_ref() == Some(session))
     }
 }
 
