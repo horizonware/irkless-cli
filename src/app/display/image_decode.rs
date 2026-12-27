@@ -32,8 +32,9 @@ const MAX_JPEG_SCAN_PIXELS: u64 = 10 * MAX_PREVIEW_IMAGE_PIXELS;
 /// first frame, which can be far larger; this is what stops that one.
 const MAX_DECODE_ALLOC: u64 = 320 * 1024 * 1024;
 
-/// How long a preview may take before it is given up.
-const DECODE_LIMIT: Duration = Duration::from_secs(5);
+/// How long a preview may take before it is given up. The largest honest
+/// JPEG takes over four seconds on a busy machine.
+const DECODE_LIMIT: Duration = Duration::from_secs(10);
 
 /// The decoding thread's name. A panic there costs one preview, nothing else.
 pub(crate) const DECODE_THREAD: &str = "image-preview";
@@ -461,7 +462,8 @@ mod tests {
         let mut decoder = PreviewDecoder::default();
         let (release, work) = held("late");
         decoder.start_work("a", work);
-        assert_eq!(decoder.poll(Instant::now()), None);
+        let busy = Instant::now() + Duration::from_secs(9);
+        assert_eq!(decoder.poll(busy), None, "a large photo needs a while");
         let later = Instant::now() + DECODE_LIMIT;
         assert_eq!(decoder.poll(later), Some(vec![NOT_LOADED.to_string()]));
         assert_eq!(decoder.poll(later), None, "said once");
