@@ -46,7 +46,7 @@ pub(super) async fn dispatch(
     let transfer = Transfer {
         status: &format!("Downloading (Esc cancels): {name}"),
         finishing: Some("Finishing download, then quitting. Esc cancels, q quits now"),
-        client: handler.image_client(),
+        client: handler.image_client().map(AsRef::as_ref),
     };
     let request = SaveRequest {
         cached: app.cached_file(&attachment),

@@ -165,7 +165,7 @@ impl StoreHandler {
         attachment: Attachment,
     ) -> MutationOutcome {
         let name = display_name(&attachment);
-        let mut effects = vec![UiEffect::ClearImagePreview];
+        let mut effects = Vec::new();
         let feedback = match api.parent_attachments(&parent).await {
             Ok(list) if list.iter().all(|a| a.id != attachment.id) => {
                 let id = attachment.id.clone();

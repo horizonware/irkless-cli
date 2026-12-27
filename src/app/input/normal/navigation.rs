@@ -4,7 +4,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::{App, ForecastMode, PendingMutation, SidebarItem, SidebarView};
+use crate::app::{App, ForecastMode, SidebarItem, SidebarView};
 use crate::core::month;
 
 impl App {
@@ -136,10 +136,6 @@ impl App {
             KeyCode::Char('h') => {
                 self.step_pane_left();
                 self.save_workspace();
-                // Trigger image preview update when entering info panel
-                if self.selected_column == 2 {
-                    self.enqueue_mutation(PendingMutation::ImagePreview);
-                }
             }
             KeyCode::Char('<') => {
                 // Edge semantics: `<` moves the focused pane's inner edge left.
@@ -164,18 +160,11 @@ impl App {
                 } else {
                     self.step_pane_left();
                     self.save_workspace();
-                    if self.selected_column == 2 {
-                        self.enqueue_mutation(PendingMutation::ImagePreview);
-                    }
                 }
             }
             KeyCode::Char('l') => {
                 self.selected_column = (self.selected_column + 1).min(2);
                 self.save_workspace();
-                // Trigger image preview update when entering info panel
-                if self.selected_column == 2 {
-                    self.enqueue_mutation(PendingMutation::ImagePreview);
-                }
             }
             KeyCode::Right => {
                 // In Forecast sidebar: navigate calendar month forward
@@ -186,17 +175,10 @@ impl App {
                 } else {
                     self.selected_column = (self.selected_column + 1).min(2);
                     self.save_workspace();
-                    if self.selected_column == 2 {
-                        self.enqueue_mutation(PendingMutation::ImagePreview);
-                    }
                 }
             }
             KeyCode::Tab => {
                 self.selected_column = (self.selected_column + 1) % 3;
-                // Trigger image preview update when entering info panel
-                if self.selected_column == 2 {
-                    self.enqueue_mutation(PendingMutation::ImagePreview);
-                }
             }
             _ => return false,
         }

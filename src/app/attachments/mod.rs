@@ -166,7 +166,6 @@ impl App {
         self.image_preview
             .cache
             .remove(&preview_cache_key(attachment_id));
-        self.clear_image_preview();
         self.update_info_items();
     }
 
@@ -180,7 +179,6 @@ impl App {
         self.selected_column = 2;
         self.info.state.select(None);
         self.update_info_items();
-        self.enqueue_mutation(super::PendingMutation::ImagePreview);
     }
 
     /// `Enter` on *Attach file…*: open the picker in the last folder used
@@ -258,14 +256,12 @@ impl App {
         self.info.state.select(Some(pos));
         if item == InfoItem::AttachFile {
             self.open_attach_prompt();
-        } else {
-            self.enqueue_mutation(super::PendingMutation::ImagePreview);
         }
         true
     }
 
     /// The attachment under the info pane's cursor, and its parent.
-    fn selected_attachment(&self) -> Option<(AttachParent, Attachment)> {
+    pub(super) fn selected_attachment(&self) -> Option<(AttachParent, Attachment)> {
         if self.selected_column != 2 {
             return None;
         }

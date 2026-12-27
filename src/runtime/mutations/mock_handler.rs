@@ -5,6 +5,8 @@ use super::{
     Commit, HistoryRequest, MutationHandler, QuickAddRequest, build_header_task, collection_saved,
     create_task_commit, next_sort_order, quick_add_task,
 };
+use std::sync::Arc;
+
 use crate::api::Client;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{
@@ -81,7 +83,7 @@ impl MutationHandler for MockHandler {
         outcome
     }
 
-    fn image_client(&self) -> Option<&Client> {
+    fn image_client(&self) -> Option<&Arc<Client>> {
         None
     }
 

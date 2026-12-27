@@ -10,7 +10,7 @@ use std::io::Write as _;
 
 use anyhow::{Context, Result};
 use image::codecs::png::PngEncoder;
-use image::{DynamicImage, ImageEncoder};
+use image::{ImageEncoder, RgbaImage};
 use ratatui::layout::Rect;
 
 use super::{Protocol, base64};
@@ -33,18 +33,22 @@ pub(crate) struct Picture {
 
 impl Picture {
     /// Encode `image` as a plain PNG: pixels only, no metadata.
-    pub(crate) fn encode(image: &DynamicImage) -> Result<Self> {
-        let pixels = image.to_rgba8();
+    pub(crate) fn encode(pixels: &RgbaImage) -> Result<Self> {
         let mut png = Vec::new();
         PngEncoder::new(&mut png)
             .write_image(
-                &pixels,
+                pixels,
                 pixels.width(),
                 pixels.height(),
                 image::ColorType::Rgba8,
             )
             .context("encode the image for the terminal")?;
         Ok(Self { png })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn png(&self) -> &[u8] {
+        &self.png
     }
 }
 
@@ -114,18 +118,18 @@ fn iterm2(out: &mut Vec<u8>, picture: &Picture, area: Rect) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Rgba, RgbaImage};
+    use image::Rgba;
 
     /// Noise, so the PNG can't shrink to a single chunk.
-    fn noise(width: u32, height: u32) -> DynamicImage {
+    fn noise(width: u32, height: u32) -> RgbaImage {
         let mut seed = 1u32;
-        DynamicImage::ImageRgba8(RgbaImage::from_fn(width, height, |_, _| {
+        RgbaImage::from_fn(width, height, |_, _| {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             Rgba(seed.to_be_bytes())
-        }))
+        })
     }
 
-    fn shown(protocol: Protocol, image: &DynamicImage, area: Rect) -> String {
+    fn shown(protocol: Protocol, image: &RgbaImage, area: Rect) -> String {
         let picture = Picture::encode(image).unwrap();
         String::from_utf8(show(protocol, &picture, area).unwrap()).unwrap()
     }
@@ -162,7 +166,7 @@ mod tests {
         }
         let data: String = codes.iter().map(|(_, data)| *data).collect();
         let back = image::load_from_memory(&base64::decode(&data)).unwrap();
-        assert_eq!(back.to_rgba8(), image.to_rgba8());
+        assert_eq!(back.to_rgba8(), image);
     }
 
     #[test]
@@ -174,7 +178,7 @@ mod tests {
         assert!(keys.ends_with(";width=12;height=5;preserveAspectRatio=1;doNotMoveCursor=1"));
         let data = data.strip_suffix("\x07\x1b8").unwrap();
         let back = image::load_from_memory(&base64::decode(data)).unwrap();
-        assert_eq!(back.to_rgba8(), image.to_rgba8());
+        assert_eq!(back.to_rgba8(), image);
     }
 
     #[test]

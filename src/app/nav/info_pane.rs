@@ -6,7 +6,6 @@ use crate::core::attachments::AttachParent;
 impl App {
     pub(crate) fn update_info_items(&mut self) {
         self.info.items.clear();
-        self.clear_image_preview();
         self.info.notes_scroll = 0;
         // The project pane is only the info pane's subject while it has focus.
         if self.selected_column != 2 {

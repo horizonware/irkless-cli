@@ -283,7 +283,7 @@ async fn run_tui_online(
     let handler = StoreHandler {
         store: store.clone(),
         sync_cmd_tx: sync_cmd_tx.clone(),
-        client: Some(client),
+        client: Some(Arc::new(client)),
     };
 
     let mut terminal = setup_terminal()?;

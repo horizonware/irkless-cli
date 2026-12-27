@@ -49,7 +49,7 @@ async fn online(status: &'static str, body: &'static str) -> (StoreHandler, App,
     let (mut handler, app, tmp, rx) = harness();
     let (url, _server) = serve_once(status, body).await;
     let (client, tokens) = client_for(url);
-    handler.client = Some(client);
+    handler.client = Some(client.into());
     (handler, app, (tmp, tokens, Box::new(rx)))
 }
 
@@ -109,7 +109,7 @@ async fn esc_cancels_and_quitting_twice_says_so_in_the_shell() {
         let (mut handler, mut app, _tmp, _rx) = harness();
         let (url, _server) = serve_nothing().await;
         let (client, _tokens) = client_for(url);
-        handler.client = Some(client);
+        handler.client = Some(client.into());
         let dir = TempDir::new().unwrap();
         run(&mut app, &handler, &dir.path().join("run.sh"), wishes).await;
         assert_eq!(count(&dir), 0);
@@ -125,7 +125,7 @@ async fn a_queued_save_survives_quitting() {
     let (handler, mut app, _kept) = online("200 OK", "x").await;
     let dir = TempDir::new().unwrap();
     let target = dir.path().join("run.sh");
-    app.enqueue_mutation(PendingMutation::ImagePreview);
+    app.enqueue_mutation(PendingMutation::FetchTemplateOf("t1".to_string()));
     app.loop_flags.should_quit = true;
     app.enqueue_mutation(PendingMutation::SaveAttachment(
         AttachParent::Task("t1".to_string()),

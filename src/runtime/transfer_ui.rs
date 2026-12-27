@@ -1,30 +1,13 @@
-//! Drawing, and the keyboard while an upload or download runs.
+//! The screen and keyboard while an upload or download runs.
 
 use std::io;
 use std::time::{Duration, Instant};
 
 use log::warn;
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::mutations::{Foreground, Wish};
 use crate::app::App;
-
-pub(super) fn draw(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    app: &mut App,
-    no_color: bool,
-) -> io::Result<()> {
-    terminal.draw(|f| {
-        if no_color {
-            crate::theme::no_color::draw_without_colour(app, f);
-        } else {
-            app.ui(f);
-        }
-    })?;
-    Ok(())
-}
 
 /// The next input that has already arrived.
 pub(super) fn next_event() -> io::Result<Option<Event>> {

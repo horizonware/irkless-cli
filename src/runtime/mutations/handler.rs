@@ -4,6 +4,8 @@
 use super::{
     Commit, HistoryRequest, QuickAddRequest, bulk_label, conversion_ids, task_edit_patch_from_form,
 };
+use std::sync::Arc;
+
 use crate::api::Client;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{MutationContext, MutationOutcome, UiEffect};
@@ -51,7 +53,7 @@ pub(crate) trait MutationHandler {
         mode: DeleteAreaMode,
     ) -> MutationOutcome;
     /// The client image previews download through; `None` = no previews.
-    fn image_client(&self) -> Option<&Client>;
+    fn image_client(&self) -> Option<&Arc<Client>>;
     /// An image preview 404'd: reconcile the attachment with the server.
     async fn handle_missing_attachment(
         &self,

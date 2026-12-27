@@ -1,20 +1,74 @@
-//! Attachment image previews: the download, the cache and what is shown. The
-//! decoding is in [`super::image_decode`].
+//! The preview of the image attachment under the info pane's cursor, in
+//! terminals that show images.
+//!
+//! [`App::poll_image_preview`] runs on every turn of the event loop and works
+//! out from the cursor and the pane what should be shown, so nothing has to
+//! announce a change: a moved cursor, a scroll or a resize gives a new
+//! [`Target`], which starts over. The renderer says where there is room
+//! ([`App::find_image_space`]) and whether anything was drawn over the image
+//! ([`App::settle_image`]); `runtime::screen` sends it to the terminal. In a
+//! terminal without images nothing here downloads, decodes or draws.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::image_decode::{MAX_PREVIEW_IMAGE_BYTES, TOO_LARGE};
-use crate::api::{AttachmentMissing, AttachmentTooLarge, Client, DownloadLimit};
-use crate::app::{App, InfoItem};
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+
+use super::image_decode::{Fit, Fitted, MAX_PREVIEW_IMAGE_BYTES, NOT_LOADED, TOO_LARGE};
+use super::preview_download::{Failure, PreviewDownload};
+use crate::api::Client;
+use crate::app::App;
+use crate::app::attachments::preview_cache_key;
 use crate::core::attachments::AttachParent;
 use crate::models::Attachment;
 
-/// The download holds the event loop, and only moving onto an attachment
-/// starts it, so it waits less than an explicit open does: this long for the
-/// server or between two chunks, and [`DOWNLOAD_DEADLINE`] in all.
-const DOWNLOAD_STALL: Duration = Duration::from_secs(10);
-const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(30);
+/// How long the cursor rests on an attachment before anything is fetched.
+const REST: Duration = Duration::from_millis(250);
 
+/// The least room worth showing an image in.
+const MIN_COLUMNS: u16 = 8;
+const MIN_ROWS: u16 = 3;
+
+/// Stands in the image's cells while a frame is drawn. A cell that has lost it
+/// at the end was drawn over. A noncharacter, so no text contains it.
+const MARK: &str = "\u{10FFFF}";
+
+/// What to show, and the room for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Target {
+    id: String,
+    fit: Fit,
+}
+
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Idle,
+    /// The cursor just got here.
+    Resting(Instant),
+    Loading(PreviewDownload),
+    Decoding,
+    Ready(Arc<Fitted>),
+    /// Why there is no image, if the user should know.
+    Failed(Option<&'static str>),
+}
+
+/// Where the preview is up to.
+#[derive(Default)]
+pub(crate) struct PreviewProgress {
+    target: Option<Target>,
+    stage: Stage,
+    /// The free part of the info pane, in the frame being drawn.
+    space: Option<Rect>,
+    /// The image's cells in the last frame, if nothing covers them.
+    cells: Option<Rect>,
+}
+
+/// Whether the preview decodes this type. Going by the name when the server
+/// gave no type.
 fn is_previewable_image_attachment(attachment: &Attachment) -> bool {
     if let Some(mime_type) = &attachment.mime_type {
         return mime_type.starts_with("image/");
@@ -31,257 +85,176 @@ fn is_previewable_image_attachment(attachment: &Attachment) -> bool {
     ["jpg", "jpeg", "png", "gif", "bmp", "webp"].contains(&ext.as_str())
 }
 
-/// Download a preview image: at most [`MAX_PREVIEW_IMAGE_BYTES`], each wait
-/// bounded by `stall` and the whole by `deadline`.
-async fn download_image(
-    client: &Client,
-    id: &str,
-    stall: Duration,
-    deadline: Duration,
-) -> anyhow::Result<Vec<u8>> {
-    let limit = DownloadLimit::Refuse(MAX_PREVIEW_IMAGE_BYTES);
-    tokio::time::timeout(deadline, client.download_attachment(id, limit, stall))
-        .await
-        .map_err(|_| anyhow::anyhow!("the download took too long"))?
-        .map(|download| download.bytes)
-}
-
 impl App {
-    pub(crate) fn clear_image_preview(&mut self) {
-        self.image_preview.visible = false;
-        self.image_preview.lines.clear();
-        self.image_preview.decoder.cancel();
-    }
-
-    /// Preview the selected attachment row. Returns the attachment and its
-    /// parent when the server 404'd it, for the caller to reconcile.
-    pub(crate) async fn update_image_preview(
+    /// Move the preview on; never waits. `cell`: a cell's size in pixels.
+    /// Returns the attachment and its parent when the server has no such file,
+    /// for the caller to reconcile.
+    pub(crate) fn poll_image_preview(
         &mut self,
-        client: &Client,
+        now: Instant,
+        client: Option<&Arc<Client>>,
+        cell: (u16, u16),
     ) -> Option<(AttachParent, Attachment)> {
-        if self.selected_column == 2
-            && let Some(info_idx) = self.info.state.selected()
-            && let Some(InfoItem::Attachment(att_idx)) = self.info.items.get(info_idx).cloned()
-            && let Some(parent) = self.info_parent()
-            && let Some(attachment) = self.attachments_of(&parent).into_iter().nth(att_idx)
-        {
-            let missing = self.load_image_preview(&attachment, client).await;
-            return missing.then_some((parent, attachment));
+        let protocol = self.image_preview.protocol?;
+        let selected = self.selected_attachment().filter(|(_, attachment)| {
+            attachment.expired_at.is_none() && is_previewable_image_attachment(attachment)
+        });
+        let target = selected.as_ref().and_then(|(_, attachment)| {
+            Some(Target {
+                id: attachment.id.clone(),
+                fit: Fit::new(self.image_preview.progress.space?, cell, protocol),
+            })
+        });
+        let decoded = self.image_preview.decoder.poll(now);
+        if target != self.image_preview.progress.target {
+            self.image_preview.decoder.cancel();
+            let progress = &mut self.image_preview.progress;
+            // Dropping a running download cancels it.
+            progress.stage = target.as_ref().map_or(Stage::Idle, |_| Stage::Resting(now));
+            progress.target = target;
+            return None;
         }
-
-        self.clear_image_preview();
+        let (target, (parent, attachment)) = (target?, selected?);
+        let next = match &mut self.image_preview.progress.stage {
+            Stage::Resting(since) if now.saturating_duration_since(*since) >= REST => {
+                self.load_image(&target, &attachment, client)
+            }
+            Stage::Loading(download) => match download.poll()? {
+                Ok(bytes) => {
+                    let key = preview_cache_key(&target.id);
+                    self.image_preview.cache.insert(key, bytes.clone());
+                    self.decode_image(&target, bytes)
+                }
+                Err(Failure::Missing) => {
+                    self.image_preview.progress.stage = Stage::Failed(None);
+                    return Some((parent, attachment));
+                }
+                Err(Failure::TooLarge) => Stage::Failed(Some(TOO_LARGE)),
+                Err(Failure::Other) => Stage::Failed(Some(NOT_LOADED)),
+            },
+            Stage::Decoding => match decoded? {
+                Ok(fitted) => Stage::Ready(Arc::new(fitted)),
+                Err(why) => Stage::Failed(Some(why)),
+            },
+            _ => return None,
+        };
+        self.image_preview.progress.stage = next;
         None
     }
 
-    /// Fetch and render `attachment`. Returns true when the server answered
-    /// 404 ([`AttachmentMissing`]); the preview is then left cleared.
-    pub(crate) async fn load_image_preview(
+    fn load_image(
         &mut self,
+        target: &Target,
         attachment: &Attachment,
-        client: &Client,
-    ) -> bool {
-        log::debug!(
-            "Loading image preview for attachment {} ({})",
-            attachment.id,
-            attachment.filename.as_deref().unwrap_or("unknown")
-        );
-        self.clear_image_preview();
-
-        if attachment.expired_at.is_some() {
-            log::debug!("Attachment is an expired stub, not fetching");
-            return false;
+        client: Option<&Arc<Client>>,
+    ) -> Stage {
+        if let Some(bytes) = self.cached_attachment_bytes(attachment) {
+            return self.decode_image(target, bytes);
         }
-        if !is_previewable_image_attachment(attachment) {
-            log::debug!("Attachment is not previewable as an image, skipping");
-            return false;
+        let size = attachment.size.and_then(|n| usize::try_from(n).ok());
+        if size.is_some_and(|n| n > MAX_PREVIEW_IMAGE_BYTES) {
+            return Stage::Failed(Some(TOO_LARGE));
         }
+        // Without a server there is nothing to say: the row looks as always.
+        client.map_or(Stage::Failed(None), |client| {
+            Stage::Loading(PreviewDownload::start(
+                Arc::clone(client),
+                target.id.clone(),
+            ))
+        })
+    }
 
-        let cache_key = crate::app::attachments::preview_cache_key(&attachment.id);
-        if let Some(image_data) = self.image_preview.cache.get(&cache_key).cloned() {
-            log::debug!("Using cached image data ({} bytes)", image_data.len());
-            self.start_image_decode(&attachment.id, image_data);
-            return false;
+    fn decode_image(&mut self, target: &Target, bytes: Vec<u8>) -> Stage {
+        let key = format!("{} {:?}", target.id, target.fit);
+        self.image_preview.decoder.start(&key, bytes, target.fit);
+        Stage::Decoding
+    }
+
+    /// Leaving the app: stop what is running.
+    pub(crate) fn stop_image_preview(&mut self) {
+        self.image_preview.decoder.cancel();
+        self.image_preview.progress = PreviewProgress::default();
+    }
+
+    /// The image to show after the frame just drawn, and its cells.
+    pub(crate) fn image_on_screen(&self) -> Option<(&Arc<Fitted>, Rect)> {
+        match &self.image_preview.progress.stage {
+            Stage::Ready(fitted) => Some((fitted, self.image_preview.progress.cells?)),
+            _ => None,
         }
+    }
 
-        let known_too_large = attachment
-            .size
-            .and_then(|n| usize::try_from(n).ok())
-            .is_some_and(|n| n > MAX_PREVIEW_IMAGE_BYTES);
-        if known_too_large {
-            self.show_preview_message(TOO_LARGE);
-            return false;
+    /// Once the info pane is drawn in `pane` and nothing is over it yet: find
+    /// the room under its last line, and mark the image's cells there.
+    pub(crate) fn find_image_space(&mut self, f: &mut Frame, pane: Rect) {
+        let progress = &mut self.image_preview.progress;
+        progress.space = None;
+        progress.cells = None;
+        if self.image_preview.protocol.is_none() || self.selected_column != 2 {
+            return;
         }
-
-        log::debug!("Fetching attachment from API...");
-        match download_image(client, &attachment.id, DOWNLOAD_STALL, DOWNLOAD_DEADLINE).await {
-            Ok(image_data) => {
-                log::debug!("Successfully fetched {} bytes", image_data.len());
-                self.image_preview
-                    .cache
-                    .insert(cache_key, image_data.clone());
-                self.start_image_decode(&attachment.id, image_data);
-                false
+        let buf = f.buffer_mut();
+        let Some(space) = free_space(buf, pane) else {
+            return;
+        };
+        progress.space = Some(space);
+        match &progress.stage {
+            Stage::Ready(fitted) => {
+                let (columns, rows) = fitted.cells;
+                // After a resize or a scroll a new one is on its way.
+                if progress
+                    .target
+                    .as_ref()
+                    .is_some_and(|t| t.fit.is_for(space))
+                {
+                    let cells = Rect::new(space.x, space.y, columns, rows);
+                    for position in cells.positions() {
+                        buf[position].set_symbol(MARK);
+                    }
+                    progress.cells = Some(cells);
+                }
             }
-            Err(e) if e.downcast_ref::<AttachmentMissing>().is_some() => true,
-            Err(e) if e.downcast_ref::<AttachmentTooLarge>().is_some() => {
-                self.show_preview_message(TOO_LARGE);
-                false
+            Stage::Failed(Some(why)) => {
+                let dim = Style::default().fg(self.current_theme.text_tertiary);
+                buf.set_stringn(space.x, space.y, why, space.width.into(), dim);
             }
-            Err(e) => {
-                log::warn!("Failed to fetch attachment: {e:#}");
-                self.show_preview_message(&format!("Couldn't load the preview: {e}"));
-                false
-            }
+            _ => {}
         }
     }
 
-    fn show_preview_message(&mut self, message: &str) {
-        self.image_preview.lines = vec![message.to_string()];
-        self.image_preview.visible = true;
-    }
-
-    /// Decode in the background; [`Self::poll_image_preview`] shows the result.
-    fn start_image_decode(&mut self, id: &str, image_data: Vec<u8>) {
-        self.image_preview.lines = self.image_preview.decoder.start(id, image_data);
-        self.image_preview.visible = true;
-    }
-
-    /// Show a preview that finished decoding, or say that it won't. Called on
-    /// every turn of the event loop; never waits.
-    pub(crate) fn poll_image_preview(&mut self, now: Instant) {
-        if let Some(lines) = self.image_preview.decoder.poll(now) {
-            self.image_preview.lines = lines;
-            self.image_preview.visible = true;
+    /// Once the whole frame is drawn: the image shows only if none of its
+    /// cells was drawn over. The marks go either way.
+    pub(crate) fn settle_image(&mut self, buf: &mut Buffer) {
+        let Some(cells) = self.image_preview.progress.cells else {
+            return;
+        };
+        let mut covered = false;
+        for position in cells.positions() {
+            if buf[position].symbol() == MARK {
+                buf[position].set_symbol(" ");
+            } else {
+                covered = true;
+            }
+        }
+        if covered {
+            self.image_preview.progress.cells = None;
         }
     }
+}
+
+/// The empty rows at the end of `pane`, less one to set the image off from the
+/// text. `None` when too small for an image.
+fn free_space(buf: &Buffer, pane: Rect) -> Option<Rect> {
+    let empty = |y: &u16| (pane.left()..pane.right()).all(|x| buf[(x, *y)].symbol() == " ");
+    let rows = (pane.top()..pane.bottom()).rev().take_while(empty).count();
+    let rows = u16::try_from(rows).ok()?.checked_sub(1)?;
+    (rows >= MIN_ROWS && pane.width >= MIN_COLUMNS).then(|| Rect {
+        y: pane.bottom() - rows,
+        height: rows,
+        ..pane
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::test_server::client_for;
-
-    fn attachment(filename: Option<&str>, mime_type: Option<&str>) -> Attachment {
-        Attachment {
-            id: "att-1".to_string(),
-            filename: filename.map(str::to_string),
-            file_path: None,
-            thumbnail_path: None,
-            mime_type: mime_type.map(str::to_string),
-            size: None,
-            expires_at: None,
-            expired_at: None,
-        }
-    }
-
-    #[test]
-    fn preview_eligibility_uses_mime_type_or_image_extension() {
-        assert!(is_previewable_image_attachment(&attachment(
-            Some("report.pdf"),
-            Some("image/png")
-        )));
-        assert!(is_previewable_image_attachment(&attachment(
-            Some("photo.WEBP"),
-            None
-        )));
-        assert!(!is_previewable_image_attachment(&attachment(
-            Some("report.pdf"),
-            None
-        )));
-        assert!(!is_previewable_image_attachment(&attachment(None, None)));
-    }
-
-    fn app() -> App {
-        App::new(vec![], vec![], vec![], vec![], None)
-    }
-
-    #[tokio::test]
-    async fn a_download_past_the_size_limit_is_refused_and_not_kept() {
-        let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
-        response.resize(response.len() + MAX_PREVIEW_IMAGE_BYTES + 1, 0);
-        let (base, _server) = crate::api::test_server::serve_raw(response).await;
-        let (client, _tokens) = client_for(base);
-        let mut app = app();
-        let missing = app
-            .load_image_preview(&attachment(Some("a.png"), None), &client)
-            .await;
-        assert!(!missing);
-        assert_eq!(app.image_preview.lines, [TOO_LARGE]);
-        assert!(!app.image_preview.cache.contains_key("attachment_att-1"));
-    }
-
-    #[tokio::test]
-    async fn an_image_known_to_be_too_large_is_never_requested() {
-        // Nothing listens here: a request would say "Couldn't load".
-        let (client, _tokens) = client_for("http://127.0.0.1:1".to_string());
-        let mut big = attachment(Some("a.png"), None);
-        big.size = Some(MAX_PREVIEW_IMAGE_BYTES as i64 + 1);
-        let mut app = app();
-        app.load_image_preview(&big, &client).await;
-        assert_eq!(app.image_preview.lines, [TOO_LARGE]);
-    }
-
-    #[tokio::test]
-    async fn a_download_that_drips_is_given_up() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let _ = socket.read(&mut [0u8; 4096]).await;
-            let head = b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n";
-            let _ = socket.write_all(head).await;
-            // Never quiet for long enough to count as stalled.
-            for _ in 0..200 {
-                let _ = socket.write_all(b"x").await;
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        });
-        let (client, _tokens) = client_for(format!("http://{addr}"));
-        let err = download_image(
-            &client,
-            "a1",
-            Duration::from_secs(2),
-            Duration::from_millis(300),
-        )
-        .await
-        .unwrap_err();
-        assert!(err.to_string().contains("too long"), "{err:#}");
-        server.abort();
-    }
-
-    #[test]
-    fn a_preview_that_finishes_after_moving_on_stays_hidden() {
-        let jpeg = include_bytes!("../../../tests/fixtures/preview/progressive.jpg");
-        let mut app = app();
-        app.start_image_decode("a", jpeg.to_vec());
-        app.update_info_items();
-        for _ in 0..30 {
-            app.poll_image_preview(Instant::now());
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!app.image_preview.visible);
-    }
-
-    #[tokio::test]
-    async fn a_downloaded_image_is_decoded_in_the_background_and_then_shown() {
-        let jpeg = include_bytes!("../../../tests/fixtures/preview/progressive.jpg");
-        let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
-        response.extend_from_slice(jpeg);
-        let (base, _server) = crate::api::test_server::serve_raw(response).await;
-        let (client, _tokens) = client_for(base);
-        let mut app = app();
-        app.load_image_preview(&attachment(Some("a.jpg"), None), &client)
-            .await;
-        assert_eq!(app.image_preview.lines, ["Loading preview…"]);
-        assert!(app.image_preview.cache.contains_key("attachment_att-1"));
-        for _ in 0..500 {
-            app.poll_image_preview(Instant::now());
-            if app.image_preview.lines.len() > 1 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(app.image_preview.lines[1].contains("48×32"));
-    }
-}
+#[path = "image_preview_tests.rs"]
+mod tests;

@@ -43,7 +43,6 @@ mod emoji;
 mod environment;
 mod export;
 mod fs_security;
-#[allow(dead_code)] // future: drawing the image preview uses it
 mod graphics;
 mod healthcheck;
 mod launch;

@@ -24,9 +24,11 @@ use tokio::sync::{Mutex, mpsc};
 use super::mutations::{
     MutationHandler, leave_exit_note, process_next_mutation_in, take_exit_note,
 };
-use super::transfer_ui::{TransferUi, TypedAhead, draw, next_event};
-use crate::app::{App, DECODE_THREAD, SyncStatus};
+use super::screen::{Screen, cell_pixels, detect_images, take_down_image, use_image_support};
+use super::transfer_ui::{TransferUi, TypedAhead, next_event};
+use crate::app::{App, DECODE_THREAD, PendingMutation, SyncStatus};
 use crate::core::keymap::Mod as KeyMod;
+use crate::graphics::detect::KeyboardProbe;
 use crate::store::Store;
 use crate::sync;
 
@@ -55,6 +57,8 @@ pub(crate) async fn run_event_loop(
         log::info!("Removed {swept} stale attachment temp dir(s)");
     }
 
+    let mut late_reply = use_image_support(app);
+    let mut screen = Screen::new(terminal, no_color);
     let mut typed_ahead = TypedAhead::default();
     loop {
         note_background_panic(app);
@@ -66,10 +70,10 @@ pub(crate) async fn run_event_loop(
 
         // --- Draw ---
         if app.loop_flags.needs_clear {
-            terminal.clear()?;
+            screen.clear(app)?;
             app.loop_flags.needs_clear = false;
         }
-        draw(terminal, app, no_color)?;
+        screen.draw(app)?;
 
         // --- Check for sync events (non-blocking) ---
         if let Some(ref mut rx) = sync_event_rx {
@@ -114,7 +118,14 @@ pub(crate) async fn run_event_loop(
             let _ = reconcile_server_data_update(app, store.as_ref()).await;
         }
 
-        app.poll_image_preview(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        if let Some((parent, attachment)) =
+            app.poll_image_preview(now, handler.image_client(), cell_pixels())
+        {
+            app.enqueue_mutation(PendingMutation::ReconcileMissingAttachment(
+                parent, attachment,
+            ));
+        }
 
         // After the reload, so the sweep judges the freshly merged rows.
         app.maybe_queue_auto_logbook(std::time::Instant::now(), chrono::Utc::now());
@@ -122,6 +133,10 @@ pub(crate) async fn run_event_loop(
         // --- Poll crossterm events (100ms timeout) ---
         if event::poll(std::time::Duration::from_millis(100))? {
             match event::read()? {
+                Event::Key(key)
+                    if late_reply
+                        .as_mut()
+                        .is_some_and(|late| late.swallows(&key, std::time::Instant::now())) => {}
                 Event::Key(key) if typed_ahead.swallows(&key, std::time::Instant::now()) => {}
                 Event::Key(key) => {
                     let before = app.view_key();
@@ -145,7 +160,7 @@ pub(crate) async fn run_event_loop(
 
         prepare_quit(app);
         if app.loop_flags.dispatcher_wakeup || app.has_pending_mutations() {
-            let mut redraw = |app: &mut App| draw(terminal, app, no_color);
+            let mut redraw = |app: &mut App| screen.draw(app);
             let mut next = next_event;
             let mut ui = TransferUi::new(&mut redraw, &mut next, &mut typed_ahead);
             let _ = process_next_mutation_in(app, handler, &mut ui).await;
@@ -158,6 +173,12 @@ pub(crate) async fn run_event_loop(
             leave_exit_note(app);
             break;
         }
+    }
+    app.stop_image_preview();
+    // A stopped download may still be saving a new sign-in; that has its own
+    // time limit.
+    while handler.image_client().is_some_and(|c| c.is_refreshing()) {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     Ok(())
 }
@@ -392,12 +413,20 @@ pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>>
     // the other end nothing ever replies and it would stall for the full
     // timeout, so don't ask.
     let opted_out = std::env::var_os("IRKLESS_NO_KITTY").is_some() || !stdout.is_terminal();
-    if !opted_out && matches!(supports_keyboard_enhancement(), Ok(true)) {
+    let asked = std::time::Instant::now();
+    let answer = (!opted_out).then(supports_keyboard_enhancement);
+    let probe = match answer {
+        None => KeyboardProbe::NotSent,
+        Some(Ok(_)) => KeyboardProbe::Answered(asked.elapsed()),
+        Some(Err(_)) => KeyboardProbe::Unanswered,
+    };
+    if matches!(answer, Some(Ok(true))) {
         match execute!(stdout, PushKeyboardEnhancementFlags(KEYBOARD_FLAGS)) {
             Ok(()) => KEYBOARD_ENHANCED.store(true, Ordering::Relaxed),
             Err(e) => warn!("[event-loop] Keyboard enhancement push failed: {e}"),
         }
     }
+    detect_images(probe);
 
     let backend = CrosstermBackend::new(stdout);
     Terminal::new(backend).map_err(|e| {
@@ -413,6 +442,7 @@ fn restore_terminal() -> Result<()> {
     let mut first_error = None;
     keep_first(&mut first_error, disable_raw_mode());
     let mut stdout = io::stdout();
+    take_down_image(&mut stdout);
     // Pop before leaving the alternate screen, matching the push order.
     if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
         let _ = execute!(stdout, PopKeyboardEnhancementFlags);
@@ -559,7 +589,7 @@ mod tests {
             att,
         ));
         app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
-        app.enqueue_mutation(PendingMutation::ImagePreview);
+        app.enqueue_mutation(PendingMutation::FetchTemplateOf("t1".to_string()));
 
         prepare_quit(&mut app);
         assert!(app.has_pending_mutations(), "not quitting: nothing dropped");

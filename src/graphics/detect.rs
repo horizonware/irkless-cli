@@ -46,16 +46,26 @@ impl Detected {
     };
 }
 
+/// How crossterm's own start-up query went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyboardProbe {
+    /// It wasn't sent.
+    NotSent,
+    /// Answered after this long, a measure of the connection.
+    Answered(Duration),
+    /// The terminal said nothing for two seconds. It ends in the same request
+    /// as ours, so asking again is pointless.
+    Unanswered,
+}
+
 /// Ask the terminal this process runs in. Call it in raw mode, on the
 /// alternate screen, before anything reads events, and clear the screen
 /// afterwards: a terminal that doesn't know the query may print it.
-/// `keyboard_probe`: how long crossterm's own start-up query took, if it was
-/// answered, as a measure of the connection.
-pub(crate) fn detect(is_terminal: bool, keyboard_probe: Option<Duration>) -> Detected {
+pub(crate) fn detect(is_terminal: bool, probe: KeyboardProbe) -> Detected {
     decide(
         is_terminal,
         |name| std::env::var_os(name),
-        || ask(patience(keyboard_probe)),
+        || patience(probe).map_or(Answer::NotAsked, ask),
     )
 }
 
@@ -70,12 +80,16 @@ fn ask(_patience: Duration) -> Answer {
     Answer::NotAsked
 }
 
-/// How long to wait for the reply. Terminals answer within milliseconds; a
+/// How long to wait for the reply; `None`: don't ask. Terminals answer within milliseconds; a
 /// slow connection gets a few of its round trips, but never over a second.
-fn patience(keyboard_probe: Option<Duration>) -> Duration {
+fn patience(probe: KeyboardProbe) -> Option<Duration> {
     const SHORT: Duration = Duration::from_millis(200);
     const LONG: Duration = Duration::from_secs(1);
-    keyboard_probe.map_or(SHORT, |took| (took * 4).clamp(SHORT, LONG))
+    match probe {
+        KeyboardProbe::NotSent => Some(SHORT),
+        KeyboardProbe::Answered(took) => Some((took * 4).clamp(SHORT, LONG)),
+        KeyboardProbe::Unanswered => None,
+    }
 }
 
 fn decide(
@@ -293,10 +307,11 @@ mod tests {
     fn the_wait_is_short_and_bounded() {
         let ms = Duration::from_millis;
         for (probe, expected) in [
-            (None, ms(200)),
-            (Some(ms(3)), ms(200)),
-            (Some(ms(120)), ms(480)),
-            (Some(ms(1900)), ms(1000)),
+            (KeyboardProbe::NotSent, Some(ms(200))),
+            (KeyboardProbe::Answered(ms(3)), Some(ms(200))),
+            (KeyboardProbe::Answered(ms(120)), Some(ms(480))),
+            (KeyboardProbe::Answered(ms(1900)), Some(ms(1000))),
+            (KeyboardProbe::Unanswered, None),
         ] {
             assert_eq!(patience(probe), expected);
         }

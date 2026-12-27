@@ -74,7 +74,8 @@ pub(crate) enum PendingMutation {
     ToggleFlag(String),
     DeleteArea(String, DeleteAreaMode),
     UpdateNotes(String, String),
-    ImagePreview,
+    /// An image preview 404'd: ask the server what became of the file.
+    ReconcileMissingAttachment(AttachParent, crate::models::Attachment),
     /// Download an attachment and open it (`att-viewers`): the text viewer
     /// or the system viewer. A read: never queued offline, never undoable.
     OpenAttachment(AttachParent, crate::models::Attachment),
@@ -149,7 +150,7 @@ impl PendingMutation {
     pub(crate) const fn is_read(&self) -> bool {
         matches!(
             self,
-            Self::ImagePreview
+            Self::ReconcileMissingAttachment(..)
                 | Self::OpenAttachment(..)
                 | Self::SaveAttachment(..)
                 | Self::FetchTemplateOf(_)
