@@ -27,12 +27,11 @@ pub(crate) fn client_for(base_url: String) -> (Client, tempfile::TempDir) {
 pub(super) fn client_with_limits(base_url: String, limits: Limits) -> (Client, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
     let client = Client {
-        base_url,
         http: Ok(Http::for_tests(limits)),
         environment: Some(Environment::Qa),
         token: std::sync::Mutex::new(Some("tok".to_string())),
-        auth_session: std::sync::Mutex::new(None),
         token_store: TokenStore::at(dir.path().to_path_buf()),
+        ..Client::new(base_url)
     };
     (client, dir)
 }

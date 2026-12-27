@@ -14,6 +14,7 @@ use super::wire::CognitoLoginResponse;
 use crate::environment::Environment;
 use anyhow::Result;
 use log::{debug, info, warn};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// Refresh this long before the token expires.
@@ -60,6 +61,22 @@ impl std::fmt::Display for SessionEnded {
 }
 
 impl std::error::Error for SessionEnded {}
+
+/// Counts a refresh in [`Client::is_refreshing`] until dropped.
+struct Refreshing<'a>(&'a AtomicUsize);
+
+impl<'a> Refreshing<'a> {
+    fn start(running: &'a AtomicUsize) -> Self {
+        running.fetch_add(1, Ordering::Relaxed);
+        Self(running)
+    }
+}
+
+impl Drop for Refreshing<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 impl Client {
     /// Bearer token the Irkless API expects for a Cognito session.
@@ -110,6 +127,14 @@ impl Client {
         session
             .is_live_at(chrono::Utc::now().timestamp())
             .then(|| Self::session_bearer(&session))
+    }
+
+    /// Whether a request made through this client is refreshing its token. Its
+    /// future must not be dropped then: the server may already have replaced
+    /// the refresh token with one that isn't saved yet. Bounded by the
+    /// refresh's own timeout.
+    pub(crate) fn is_refreshing(&self) -> bool {
+        self.refreshing.load(Ordering::Relaxed) > 0
     }
 
     pub(super) async fn refresh_token_if_due(&self) -> Result<()> {
@@ -167,6 +192,7 @@ impl Client {
         session: &AuthSession,
         refresh_token: &str,
     ) -> Result<Option<AuthSession>> {
+        let _running = Refreshing::start(&self.refreshing);
         let url = format!("{}/auth/cognito/refresh", self.base_url);
         info!("Refreshing the access token for {}", session.email);
         let body = serde_json::json!({

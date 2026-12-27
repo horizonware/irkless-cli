@@ -114,6 +114,8 @@ pub(crate) struct Client {
     token: Mutex<Option<String>>,
     auth_session: Mutex<Option<AuthSession>>,
     token_store: TokenStore,
+    /// Token refreshes running now: see [`Client::is_refreshing`].
+    refreshing: std::sync::atomic::AtomicUsize,
 }
 
 impl Client {
@@ -125,6 +127,7 @@ impl Client {
             token: Mutex::new(None),
             auth_session: Mutex::new(None),
             token_store: TokenStore::default(),
+            refreshing: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 

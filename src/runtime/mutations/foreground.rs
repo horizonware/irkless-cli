@@ -5,10 +5,13 @@
 //! a [`Foreground`], which keeps drawing and reads the keys that end it. Other
 //! input is ignored meanwhile, so nothing piles up to be replayed afterwards.
 
+use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Mutex;
+use std::task::Poll;
 use std::time::Duration;
 
+use crate::api::Client;
 use crate::app::App;
 
 /// How often the screen is drawn and the keyboard read during a transfer.
@@ -37,11 +40,14 @@ pub(super) struct Transfer<'a> {
     /// The status line once the user has asked to quit: the transfer finishes
     /// first, and asking again cancels it. `None`: quitting cancels at once.
     pub(super) finishing: Option<&'a str>,
+    /// The client it goes through.
+    pub(super) client: Option<&'a Client>,
 }
 
 /// Run `call` as `transfer` describes. `None`: it was cancelled, and `call`
 /// was dropped where it stood. `should_quit` then says whether the app is
-/// leaving too.
+/// leaving too. A token refresh the transfer needed is never cut short: the
+/// cancel takes effect as soon as it has been saved.
 pub(super) async fn wait_or_cancel<T>(
     app: &mut App,
     ui: &mut dyn Foreground,
@@ -49,14 +55,24 @@ pub(super) async fn wait_or_cancel<T>(
     call: impl Future<Output = T>,
 ) -> Option<T> {
     let mut call = pin!(call);
+    let refreshing = || transfer.client.is_some_and(Client::is_refreshing);
+    let mut cancelled = false;
     loop {
+        // Looked at after every poll, so a cancelled transfer goes no further
+        // than the refresh.
+        let step = poll_fn(|cx| match call.as_mut().poll(cx) {
+            Poll::Ready(done) => Poll::Ready(Some(done)),
+            Poll::Pending if cancelled && !refreshing() => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        });
         tokio::select! {
             // A finished transfer wins over a cancel in the same tick.
             biased;
-            done = &mut call => return Some(done),
+            ended = step => return ended,
             () = tokio::time::sleep(TICK) => {}
         }
         let status = match transfer.finishing {
+            _ if cancelled => "Cancelling…",
             Some(finishing) if app.loop_flags.should_quit => finishing,
             _ => transfer.status,
         };
@@ -66,15 +82,16 @@ pub(super) async fn wait_or_cancel<T>(
             Wish::Cancel => {
                 app.loop_flags.should_quit = false;
                 app.attach.exit_notes.clear();
-                return None;
+                cancelled = true;
             }
             Wish::Quit => {
                 let again = app.loop_flags.should_quit;
                 app.loop_flags.should_quit = true;
-                if again || transfer.finishing.is_none() {
-                    return None;
-                }
+                cancelled |= again || transfer.finishing.is_none();
             }
+        }
+        if cancelled && !refreshing() {
+            return None;
         }
     }
 }
@@ -110,8 +127,10 @@ mod tests {
     use super::super::{MutationHandler, StoreHandler};
     use super::*;
     use crate::api::test_server::{client_for, serve_nothing, serve_once, serve_status_after};
+    use crate::api::token_store::{AuthSession, TokenStore};
     use crate::app::PendingMutation;
     use crate::core::attachments::AttachParent;
+    use crate::environment::Environment;
     use crate::models::{Attachment, Task};
     use crate::store::Store;
     use std::sync::Arc;
@@ -147,7 +166,7 @@ mod tests {
         app: App,
         handler: StoreHandler,
         dir: tempfile::TempDir,
-        _tokens: tempfile::TempDir,
+        tokens: tempfile::TempDir,
         _rx: tokio::sync::mpsc::Receiver<crate::sync::SyncCommand>,
     }
 
@@ -174,7 +193,7 @@ mod tests {
                 client: Some(client),
             },
             dir,
-            _tokens: tokens,
+            tokens,
             _rx: rx,
         }
     }
@@ -312,6 +331,47 @@ mod tests {
         assert!(!f.app.loop_flags.should_quit);
         assert!(f.app.attach.exit_notes.is_empty());
         assert!(f.app.has_pending_mutations(), "the second upload goes on");
+    }
+
+    /// The server has spent the old refresh token by the time the user
+    /// cancels; the new one must still be saved, and nothing is uploaded.
+    #[tokio::test]
+    async fn cancelling_during_a_token_refresh_still_saves_the_new_token() {
+        let (base, received, answer) = serve_status_after(
+            "200 OK",
+            r#"{"access_token":"a2","id_token":"i2","refresh_token":"second","expires_in":3600}"#,
+        )
+        .await;
+        let mut f = fixture(base);
+        let store = TokenStore::at(f.tokens.path().to_path_buf());
+        let due = AuthSession {
+            email: "me@example.com".to_string(),
+            access_token: "a1".to_string(),
+            id_token: Some("i1".to_string()),
+            refresh_token: Some("first".to_string()),
+            expires_at: 0,
+        };
+        store.save_auth_session(&Environment::Qa, &due).unwrap();
+        crate::api::token_store::load_client_auth(
+            f.handler.client.as_ref().unwrap(),
+            &Environment::Qa,
+        )
+        .unwrap();
+        f.queue_upload("report.pdf");
+        let mut ui = FakeUi::new(&[Wish::Cancel]);
+
+        let ((), ()) = tokio::join!(step(&mut f.app, &f.handler, &mut ui), async {
+            received.await.unwrap();
+            tokio::time::sleep(TICK * 8).await;
+            answer.send(()).unwrap();
+        });
+
+        assert_eq!(ui.drawn[3], "Cancelling…", "still drawing meanwhile");
+        let saved = store.load_auth_session(&Environment::Qa).unwrap().unwrap();
+        assert_eq!(saved.refresh_token.as_deref(), Some("second"));
+        let said = f.app.undo.feedback.clone().unwrap();
+        assert!(said.starts_with("Cancelled"), "{said}");
+        assert!(f.app.data.tasks[0].attachments.is_empty());
     }
 
     #[tokio::test]

@@ -563,6 +563,7 @@ async fn upload_attachment(
     let transfer = Transfer {
         status: &format!("Uploading (Esc cancels): {name}"),
         finishing: Some("Finishing upload, then quitting. Esc cancels, q quits now"),
+        client: handler.image_client(),
     };
     let ctx = app.mutation_context();
     let call = handler.handle_upload_attachment(&ctx, parent, path);
@@ -631,6 +632,7 @@ async fn open_attachment(
     let transfer = Transfer {
         status: &format!("Opening (Esc cancels): {}", sanitize_line(name)),
         finishing: None,
+        client: Some(client),
     };
     let call = client.download_attachment(&attachment.id, limit, stall);
     let Some(downloaded) = wait_or_cancel(app, ui, transfer, call).await else {
