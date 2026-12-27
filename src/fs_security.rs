@@ -1,8 +1,10 @@
 //! Small filesystem helpers for private profile/cache files.
 
-use anyhow::Result;
-use std::fs;
-use std::path::Path;
+use anyhow::{Context, Result};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
@@ -29,4 +31,156 @@ pub(crate) fn set_private_file_permissions(path: &Path) -> Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+/// Write `path` so that a reader, or a crash, sees the old contents or the
+/// new ones, never part of either: a private temp file beside it, renamed
+/// into place. A symlink at `path` is replaced, not written through.
+pub(crate) fn replace_private_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    let (tmp, mut file) = create_private_temp(path)?;
+    let written = file
+        .write_all(contents.as_ref())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let replaced = written.and_then(|()| fs::rename(&tmp, path));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    replaced.with_context(|| format!("Failed to write {}", path.display()))
+}
+
+/// Remove temp files an interrupted [`replace_private_file`] left beside
+/// `path`: they can hold the same secrets. Best-effort. A writer caught in the
+/// middle fails its rename and reports it.
+pub(crate) fn remove_leftover_temps(path: &Path) {
+    let (Some(dir), Some(prefix)) = (path.parent(), temp_prefix(path)) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with(&prefix) && name.ends_with(TEMP_SUFFIX) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+const TEMP_SUFFIX: &str = ".tmp";
+
+fn temp_prefix(path: &Path) -> Option<String> {
+    Some(format!(".{}.", path.file_name()?.to_str()?))
+}
+
+/// A new file only this process and this call use, 0600 from creation. The
+/// counter separates two writers in one process; a name left by a crashed
+/// process with the same id is skipped.
+fn create_private_temp(path: &Path) -> Result<(PathBuf, File)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    const ATTEMPTS: usize = 16;
+
+    let prefix =
+        temp_prefix(path).with_context(|| format!("Not a file path: {}", path.display()))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+
+    let mut attempt = 0;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!("{prefix}{}-{n}{TEMP_SUFFIX}", std::process::id()));
+        attempt += 1;
+        match options.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && attempt < ATTEMPTS => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to create {}", tmp.display()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn replacing_leaves_only_the_new_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.json");
+        replace_private_file(&path, "one").unwrap();
+        replace_private_file(&path, "two").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        assert_eq!(names(dir.path()), ["a.json"]);
+    }
+
+    #[test]
+    fn a_failed_replace_leaves_no_temp_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.json");
+        // A directory in the way: the rename fails after the temp is written.
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("child"), "x").unwrap();
+        assert!(replace_private_file(&path, "secret").is_err());
+        assert_eq!(names(dir.path()), ["a.json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_temp_file_is_private_from_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let (tmp, _file) = create_private_temp(&dir.path().join("a.json")).unwrap();
+        let mode = fs::metadata(tmp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn leftover_temps_go_and_neighbours_stay() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("auth.qa.json");
+        let (tmp, file) = create_private_temp(&path).unwrap();
+        drop(file);
+        assert!(tmp.exists());
+        for name in ["auth.qa.json", "auth.dev.json", ".auth.dev.json.1-0.tmp"] {
+            fs::write(dir.path().join(name), "x").unwrap();
+        }
+        remove_leftover_temps(&path);
+        assert_eq!(
+            names(dir.path()),
+            [".auth.dev.json.1-0.tmp", "auth.dev.json", "auth.qa.json"]
+        );
+    }
+
+    #[test]
+    fn concurrent_writers_never_mix_contents() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("a.json");
+        std::thread::scope(|scope| {
+            for letter in ["a", "b", "c", "d"] {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        replace_private_file(path, letter.repeat(4096)).unwrap();
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.len(), 4096);
+        assert!(text.bytes().all(|b| b == text.as_bytes()[0]));
+        assert_eq!(names(dir.path()), ["a.json"]);
+    }
 }

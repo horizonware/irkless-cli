@@ -2,7 +2,7 @@
 
 use super::Client;
 use crate::environment::Environment;
-use crate::fs_security::{ensure_private_dir, write_private_file};
+use crate::fs_security::{ensure_private_dir, remove_leftover_temps, replace_private_file};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -103,6 +103,7 @@ pub(crate) fn delete_auth_session_at(token_dir: &Path, env: &Environment) -> Res
         fs::remove_file(&path)
             .with_context(|| format!("Failed to remove auth session: {}", path.display()))?;
     }
+    remove_leftover_temps(&path);
     Ok(())
 }
 
@@ -137,7 +138,7 @@ fn ensure_secret_dir(path: &Path) -> Result<()> {
 }
 
 fn write_secret(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-    write_private_file(path, contents)
+    replace_private_file(path, contents)
 }
 
 #[cfg(test)]
@@ -216,6 +217,17 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_session_also_removes_interrupted_writes_of_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let leftover = dir.path().join(".auth.qa.json.123-0.tmp");
+        fs::write(&leftover, r#"{"refresh_token":"secret"}"#).unwrap();
+
+        delete_auth_session_at(dir.path(), &Environment::Qa).unwrap();
+
+        assert!(!leftover.exists());
+    }
+
+    #[test]
     fn deleting_an_absent_session_succeeds() {
         let dir = tempfile::TempDir::new().unwrap();
 
@@ -268,5 +280,30 @@ mod tests {
 
         assert_eq!(dir_mode, 0o700);
         assert_eq!(auth_mode, 0o600);
+    }
+
+    #[test]
+    fn saving_replaces_the_session_file_instead_of_rewriting_it() {
+        // Rewriting in place truncates first, so a crash or a full disk
+        // leaves half a session. A second name for the old file shows which
+        // happened: replaced, it still holds the old session whole.
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut session = AuthSession {
+            email: "me@example.com".to_string(),
+            access_token: "old-access".to_string(),
+            id_token: None,
+            refresh_token: None,
+            expires_at: 1,
+        };
+        save_auth_session_at(dir.path(), &Environment::Qa, &session).unwrap();
+        let old = dir.path().join("old");
+        fs::hard_link(dir.path().join("auth.qa.json"), &old).unwrap();
+
+        session.access_token = "new-access".to_string();
+        save_auth_session_at(dir.path(), &Environment::Qa, &session).unwrap();
+
+        assert!(fs::read_to_string(&old).unwrap().contains("old-access"));
+        let now = load_auth_session_at(dir.path(), &Environment::Qa).unwrap();
+        assert_eq!(now.unwrap().access_token, "new-access");
     }
 }
