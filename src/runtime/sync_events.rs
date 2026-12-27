@@ -23,6 +23,7 @@ pub(super) async fn apply_sync_event(
             if let Some(store) = store
                 && let Some(notice) = store.lock().await.take_set_aside_notice()
             {
+                warn!("[event-loop] Told: {notice}");
                 // The same sync may just have said something about the push.
                 let push_words = app.sync.push_words.take();
                 let shown = app
@@ -76,6 +77,7 @@ fn note_push(app: &mut App, synced: usize, failed: usize, refused: &[String]) {
             words.push(retried_words(failed));
         }
         if !words.is_empty() {
+            warn!("[event-loop] Told: {}", words.join(" · "));
             app.sync.push_words = Some(words.join(" · "));
             app.undo.feedback.clone_from(&app.sync.push_words);
         }

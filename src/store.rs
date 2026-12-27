@@ -81,9 +81,9 @@ impl Store {
         ensure_private_dir(&data_dir)
             .with_context(|| format!("Failed to create data dir: {}", data_dir.display()))?;
         Ok(Self {
+            notices: Mutex::new(set_aside::Notices::left_over(&data_dir)),
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
-            notices: Mutex::default(),
             push_gate: PushGate::default(),
         })
     }

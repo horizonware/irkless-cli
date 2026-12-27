@@ -109,7 +109,7 @@ impl App {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(0),
-                Constraint::Length(self.status_bar_rows(inner.width)),
+                Constraint::Length(self.status_bar_rows(inner)),
             ])
             .split(inner);
         self.render_profile_status_bar(f, status_chunks[1]);
@@ -196,7 +196,7 @@ impl App {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(0),
-                Constraint::Length(self.status_bar_rows(inner.width)),
+                Constraint::Length(self.status_bar_rows(inner)),
             ])
             .split(inner);
         let inner = info_chunks[0];
