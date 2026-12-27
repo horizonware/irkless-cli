@@ -3,13 +3,18 @@
 mod attachments;
 mod commit;
 mod dispatch;
+mod foreground;
 mod handler;
 mod mock_handler;
 mod recurrence;
 mod store_handler;
 
 pub(crate) use commit::Commit;
+#[cfg(test)]
 pub(crate) use dispatch::process_next_mutation;
+pub(crate) use dispatch::process_next_mutation_in;
+pub(crate) use foreground::{Foreground, Wish};
+pub(super) use foreground::{leave_exit_note, take_exit_note};
 pub(crate) use handler::MutationHandler;
 pub(crate) use mock_handler::MockHandler;
 pub(crate) use store_handler::StoreHandler;

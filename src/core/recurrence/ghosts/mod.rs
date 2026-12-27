@@ -79,8 +79,13 @@ pub(crate) fn project_forecast<'a>(
         let rows = occurrences_of
             .get(template.id.as_str())
             .map_or(&[][..], Vec::as_slice);
-        for ghost in project_series(template, rows, window) {
-            let task = ghost_as_task(template, &ghost);
+        let ghosts = project_series(template, rows, window);
+        if ghosts.is_empty() {
+            continue;
+        }
+        let shared = open_occurrence(template);
+        for ghost in ghosts {
+            let task = ghost_as_task(&shared, &ghost);
             if matches(&task) {
                 out.push((ghost, task));
             }
@@ -108,17 +113,13 @@ fn is_series_template(task: &Task) -> bool {
     task.is_template && task.parent_id.is_none() && task.recurrence.is_some()
 }
 
-/// The open occurrence a ghost would become, for the view's filters and the
-/// row renderer only: never stored, listed as a task or selectable.
-fn ghost_as_task(template: &Task, ghost: &Ghost) -> Task {
+/// What every open occurrence of a series has in common. Made once per series:
+/// the template's rule can carry a long skip list, which no ghost needs.
+fn open_occurrence(template: &Task) -> Task {
     let mut task = template.clone();
-    task.id = format!("ghost:{}:{}", ghost.template_id, ghost.slot);
     task.is_template = false;
     task.is_recurring = true;
-    task.template_id = Some(ghost.template_id.clone());
-    task.occurrence_date = Some(format_iso(ghost.slot));
-    task.start_date = ghost.start.map(format_iso);
-    task.due_date = ghost.due.map(format_iso);
+    task.template_id = Some(template.id.clone());
     task.is_completed = false;
     task.completion = None;
     task.completed_at = None;
@@ -131,6 +132,17 @@ fn ghost_as_task(template: &Task, ghost: &Ghost) -> Task {
     task
 }
 
+/// The open occurrence a ghost would become, for the view's filters and the
+/// row renderer only: never stored, listed as a task or selectable.
+fn ghost_as_task(shared: &Task, ghost: &Ghost) -> Task {
+    let mut task = shared.clone();
+    task.id = format!("ghost:{}:{}", ghost.template_id, ghost.slot);
+    task.occurrence_date = Some(format_iso(ghost.slot));
+    task.start_date = ghost.start.map(format_iso);
+    task.due_date = ghost.due.map(format_iso);
+    task
+}
+
 /// A template's rule, ready to expand.
 struct Series<'a> {
     template_id: &'a str,
@@ -138,7 +150,8 @@ struct Series<'a> {
     dtstart: NaiveDate,
     anchor: Anchor,
     offset: Option<i64>,
-    exdates: Vec<NaiveDate>,
+    /// Skipped slots as stored.
+    exdates: &'a [String],
 }
 
 impl<'a> Series<'a> {
@@ -150,7 +163,7 @@ impl<'a> Series<'a> {
         if r.repeat_mode != RepeatMode::Schedule || r.stopped_at.is_some() {
             return None;
         }
-        let exdates = r.exdates.as_ref()?.iter().filter_map(|d| day(d)).collect();
+        let exdates = r.exdates.as_deref()?;
         Some(Self {
             template_id: &template.id,
             rule: rule_of(r)?,
@@ -172,6 +185,20 @@ impl<'a> Series<'a> {
             };
             anchor_date.and_then(day)
         })
+    }
+
+    /// The skipped slots inside `from..=to`. ISO dates sort as text, so the
+    /// rest of a long list is passed over without being parsed.
+    fn exdates_between(&self, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+        let (from, to) = (format_iso(from), format_iso(to));
+        self.exdates
+            .iter()
+            .filter(|d| {
+                d.get(..10)
+                    .is_some_and(|d| from.as_str() <= d && d <= to.as_str())
+            })
+            .filter_map(|d| day(d))
+            .collect()
     }
 
     /// `None` when the engine refuses the rule (it then has no ghosts).
@@ -196,7 +223,7 @@ impl<'a> Series<'a> {
                 to: Some(to),
                 after: latest,
                 limit: Some(MAX_PER_SERIES),
-                exdates: self.exdates.clone(),
+                exdates: self.exdates_between(from, to),
             },
         )
         .ok()?;

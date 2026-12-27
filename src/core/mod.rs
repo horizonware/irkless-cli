@@ -30,6 +30,7 @@ pub(crate) mod recurrence;
 pub(crate) mod status_groups;
 pub(crate) mod subtasks;
 pub(crate) mod sync_metadata;
+pub(crate) mod tag_tree;
 pub(crate) mod task_options;
 pub(crate) mod view_prefs;
 pub(crate) mod wide_periods;

@@ -10,7 +10,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::environment::Environment;
-use crate::fs_security::{ensure_private_dir, set_private_file_permissions, write_private_file};
+use crate::fs_security::{
+    ensure_private_dir, open_private_dir, replace_private_file, set_private_file_permissions,
+};
 
 const PROFILE_FILE: &str = "profile.json";
 pub(crate) const DEFAULT_PROFILE_SLUG: &str = "default";
@@ -80,7 +82,7 @@ pub(crate) fn irkless_dir() -> Result<PathBuf> {
 
 pub(crate) fn profiles_dir() -> Result<PathBuf> {
     let path = irkless_dir()?.join("profiles");
-    ensure_private_dir(&path)?;
+    open_private_dir(&path)?;
     Ok(path)
 }
 
@@ -106,7 +108,7 @@ pub(crate) fn resolve_profile(slug: &str, cli_env: Option<Environment>) -> Resul
         config.environment.unwrap_or(Environment::Prod),
     )?;
     let data_dir = profile_data_dir(&profile_root, environment);
-    ensure_private_dir(&data_dir)
+    open_private_dir(&data_dir)
         .with_context(|| format!("Failed to create profile data dir: {}", data_dir.display()))?;
 
     Ok(ResolvedProfile {
@@ -180,8 +182,11 @@ pub(crate) fn save_profile_config(profile_root: &Path, config: &ProfileConfig) -
     ensure_private_dir(profile_root)
         .with_context(|| format!("Failed to create profile dir: {}", profile_root.display()))?;
     let json = serde_json::to_string_pretty(config)?;
-    write_private_file(&profile_root.join(PROFILE_FILE), json)?;
-    Ok(())
+    // Follow a symlinked profile.json (dotfile managers) to the file it
+    // names, so the replacement doesn't swap the link for a plain file.
+    let path = profile_root.join(PROFILE_FILE);
+    let target = fs::canonicalize(&path).unwrap_or(path);
+    replace_private_file(&target, json)
 }
 
 fn unique_profile_root(base_slug: &str) -> Result<PathBuf> {
@@ -314,6 +319,38 @@ mod tests {
         assert_eq!(slugify("Account 2"), "account-2");
         assert_eq!(slugify("  Local-only!  "), "local-only");
         assert_eq!(slugify("..."), "profile");
+    }
+
+    #[test]
+    fn saving_the_config_replaces_the_file_instead_of_rewriting_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut config = ProfileConfig::default_profile();
+        save_profile_config(dir.path(), &config).unwrap();
+        let old = dir.path().join("old");
+        fs::hard_link(dir.path().join(PROFILE_FILE), &old).unwrap();
+
+        config.username = Some("me@example.com".to_string());
+        save_profile_config(dir.path(), &config).unwrap();
+
+        assert!(!fs::read_to_string(&old).unwrap().contains("me@example.com"));
+        assert_eq!(load_profile_config(dir.path()).unwrap(), config);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_config_stays_a_symlink() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let real = elsewhere.path().join("mine.json");
+        fs::write(&real, "{}").unwrap();
+        let link = dir.path().join(PROFILE_FILE);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let config = ProfileConfig::default_profile();
+        save_profile_config(dir.path(), &config).unwrap();
+
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(fs::read_to_string(&real).unwrap().contains("Default"));
     }
 
     #[test]

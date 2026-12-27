@@ -156,7 +156,6 @@ impl AccountStanding {
 pub(crate) enum SessionLoss {
     SignedOut,
     /// Another account signed in on this profile.
-    #[allow(dead_code)] // future: reported once sign-in tells the two apart
     OtherAccount,
 }
 

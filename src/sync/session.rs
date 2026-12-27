@@ -6,11 +6,17 @@ use log::{debug, warn};
 use tokio::sync::mpsc;
 
 use super::{SyncEvent, SyncService};
-use crate::api::HttpStatusError;
+use crate::api::{HttpStatusError, session::SessionEnded};
 use crate::core::account::SessionLoss;
 
 /// The one place that says which errors mean the session is over.
 pub(super) fn session_loss(err: &anyhow::Error) -> Option<SessionLoss> {
+    if let Some(ended) = err.downcast_ref::<SessionEnded>() {
+        return Some(match ended {
+            SessionEnded::SignedOut | SessionEnded::Refused => SessionLoss::SignedOut,
+            SessionEnded::OtherAccount => SessionLoss::OtherAccount,
+        });
+    }
     err.downcast_ref::<HttpStatusError>()
         .filter(|e| e.status == reqwest::StatusCode::UNAUTHORIZED)
         .map(|_| SessionLoss::SignedOut)
@@ -54,5 +60,23 @@ impl SyncService {
             Ok(()) => session.told = session.lost,
             Err(e) => debug!("[sync] Session not delivered: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_end_of_a_session_is_seen_through_its_context() {
+        for (ended, loss) in [
+            (SessionEnded::SignedOut, SessionLoss::SignedOut),
+            (SessionEnded::Refused, SessionLoss::SignedOut),
+            (SessionEnded::OtherAccount, SessionLoss::OtherAccount),
+        ] {
+            let err = anyhow::Error::new(ended).context("Sync status check");
+            assert_eq!(session_loss(&err), Some(loss));
+        }
+        assert_eq!(session_loss(&anyhow::anyhow!("connection lost")), None);
     }
 }

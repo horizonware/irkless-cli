@@ -3,8 +3,11 @@
 mod event_loop;
 mod mutations;
 mod sync_events;
+mod transfer_ui;
 
 pub(crate) use event_loop::{finish_tui, run_event_loop, setup_terminal};
-pub(crate) use mutations::{MockHandler, StoreHandler};
 #[cfg(test)]
-pub(crate) use mutations::{MutationHandler, process_next_mutation};
+pub(crate) use mutations::{
+    Foreground, MutationHandler, Wish, process_next_mutation, process_next_mutation_in,
+};
+pub(crate) use mutations::{MockHandler, StoreHandler};

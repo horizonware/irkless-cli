@@ -10,7 +10,9 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use super::{Client, response_error};
+use super::Client;
+use super::http::Lane;
+use super::refusal::explained;
 
 /// Every data type the server exports. Sent explicitly: left out, the server
 /// defaults to tasks, projects, areas and tags only (no collections, plans or
@@ -50,14 +52,14 @@ impl Client {
     pub(crate) async fn export_data(&self, format: &str) -> Result<ExportPayload> {
         let url = format!("{}/export/data", self.base_url);
         let resp = self
-            .authed_request_builder(reqwest::Method::POST, &url)
+            .authed_request_on(Lane::Export, reqwest::Method::POST, &url)
             .await?
             .json(&request_body(format))
             .send()
             .await
             .with_context(|| format!("export request to {url} failed"))?;
         if !resp.status().is_success() {
-            return Err(response_error("export data", resp).await);
+            return Err(explained("The export", resp).await);
         }
         let body: Value = resp
             .json()
@@ -71,14 +73,14 @@ impl Client {
     pub(crate) async fn export_zip(&self, format: &str) -> Result<reqwest::Response> {
         let url = format!("{}/export/zip", self.base_url);
         let resp = self
-            .authed_request_builder(reqwest::Method::POST, &url)
+            .authed_request_on(Lane::Export, reqwest::Method::POST, &url)
             .await?
             .json(&request_body(format))
             .send()
             .await
             .with_context(|| format!("export request to {url} failed"))?;
         if !resp.status().is_success() {
-            return Err(response_error("export zip", resp).await);
+            return Err(explained("The export", resp).await);
         }
         Ok(resp)
     }
