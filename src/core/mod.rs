@@ -27,6 +27,7 @@ pub(crate) mod project_state;
 pub(crate) mod quick_add;
 pub(crate) mod rank;
 pub(crate) mod recurrence;
+pub(crate) mod sanitize;
 pub(crate) mod status_groups;
 pub(crate) mod subtasks;
 pub(crate) mod sync_metadata;

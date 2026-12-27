@@ -16,8 +16,8 @@ use crate::api::DownloadLimit;
 use crate::app::AccountMode;
 use crate::core::attachment_open::{
     OpenKind, SYSTEM_CAP_BYTES, TEXT_CAP_BYTES, TextDoc, classify, extension, prepare_text,
-    sanitize_line,
 };
+use crate::core::sanitize::sanitize_line;
 use crate::models::Attachment;
 
 /// The text viewer overlay: sanitised lines, wrapped to the last drawn

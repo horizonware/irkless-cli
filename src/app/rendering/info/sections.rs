@@ -410,9 +410,8 @@ impl App {
         ))];
         for (idx, att) in attachments.iter().enumerate() {
             // Server data: never let control characters reach the terminal.
-            let name = crate::core::attachment_open::sanitize_line(
-                att.filename.as_deref().unwrap_or("Unknown"),
-            );
+            let name =
+                crate::core::sanitize::sanitize_line(att.filename.as_deref().unwrap_or("Unknown"));
             let is_selected = matches!(selected, Some(InfoItem::Attachment(sel)) if *sel == idx);
             lines.push(Line::from(attachment_row_spans(
                 att,
