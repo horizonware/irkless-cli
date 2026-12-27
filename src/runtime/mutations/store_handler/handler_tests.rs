@@ -478,15 +478,14 @@ async fn empty_stack_reports_nothing_to_undo() {
 
 #[tokio::test]
 async fn undo_without_a_sync_service_does_not_wedge_the_queue() {
-    // The offline wedge: a dirty entity always "needs sync", so if
-    // `sync.in_flight` is raised with no sync service to clear it, the undo
-    // defers, requeues itself at the FRONT, and every later mutation starves.
+    // The offline wedge: a dirty entity always "needs sync", so a guard that
+    // read only that would defer the undo for ever, requeued at the FRONT,
+    // and every later mutation would starve.
     let (h, mut app, _tmp, _rx) = harness();
     app.apply_outcome(
         h.handle_toggle_completion(&app.mutation_context(), "t1".to_string())
             .await,
     );
-    app.sync.in_flight = false; // what dispatch does when `sync.enabled` is false
 
     crate::runtime::mutations::dispatch::run_history(&mut app, &h, crate::undo::Direction::Undo)
         .await;
@@ -502,14 +501,14 @@ async fn undo_without_a_sync_service_does_not_wedge_the_queue() {
 }
 
 #[tokio::test]
-async fn undo_deferred_while_sync_in_flight_then_proceeds() {
+async fn undo_is_deferred_while_a_push_runs_then_proceeds() {
     let (h, mut app, _tmp, _rx) = harness();
     app.apply_outcome(
         h.handle_toggle_completion(&app.mutation_context(), "t1".to_string())
             .await,
     );
-    // Simulate an in-flight push for the still-dirty task.
-    app.sync.in_flight = true;
+    // A push pass runs over the still-dirty task.
+    let pass = h.store.lock().await.push_gate().begin();
 
     crate::runtime::mutations::dispatch::run_history(&mut app, &h, crate::undo::Direction::Undo)
         .await;
@@ -529,8 +528,8 @@ async fn undo_deferred_while_sync_in_flight_then_proceeds() {
         "no replay while blocked"
     );
 
-    // Push finished: clear the flag + cooldown, retry.
-    app.sync.in_flight = false;
+    // Pass over: skip the cooldown, retry.
+    drop(pass);
     app.undo.cooldown_until = None;
     crate::runtime::mutations::dispatch::run_history(&mut app, &h, crate::undo::Direction::Undo)
         .await;
@@ -638,4 +637,73 @@ async fn signal_change_never_blocks_on_a_full_sync_queue() {
         Ok(sync::SyncCommand::EntityChanged)
     ));
     assert!(rx.try_recv().is_err(), "the overflow signal is dropped");
+}
+
+/// A push that keeps failing: the undo of the dirty row waits only while a
+/// pass runs, so the edit behind it (and a quit) is never held up for good.
+#[tokio::test]
+async fn an_undo_after_a_failed_push_does_not_block_later_edits() {
+    use crate::app::PendingMutation;
+    use crate::runtime::mutations::process_next_mutation;
+    let (h, mut app, _tmp, _rx) = harness();
+    app.enqueue_mutation(PendingMutation::ToggleCompletion("t1".to_string()));
+    assert!(process_next_mutation(&mut app, &h).await);
+
+    // The pass fails: the row stays dirty.
+    let pass = h.store.lock().await.push_gate().begin();
+    app.enqueue_mutation(PendingMutation::Undo);
+    app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
+    process_next_mutation(&mut app, &h).await;
+    assert!(
+        store_task(&h).unwrap().is_completed,
+        "no replay under a push"
+    );
+    drop(pass);
+
+    app.undo.cooldown_until = None;
+    process_next_mutation(&mut app, &h).await;
+    process_next_mutation(&mut app, &h).await;
+
+    let row = store_task(&h).unwrap();
+    assert!(!row.is_completed, "undone");
+    assert!(row.is_flagged, "and the later edit landed");
+    assert!(
+        !app.has_pending_mutations(),
+        "a quit has nothing to wait for"
+    );
+}
+
+/// A row deleted while its first push runs is out of the store, so nothing
+/// there says it is dirty; the pass still names it, and undo still waits.
+#[tokio::test]
+async fn undoing_the_delete_of_a_row_being_pushed_waits() {
+    let (h, mut app, _tmp, _rx) = harness();
+    let tag = Tag {
+        id: "g1".to_string(),
+        name: "Calls".to_string(),
+        ..Default::default()
+    };
+    app.data.tags = vec![tag.clone()];
+    let pass = {
+        let store = h.store.lock().await;
+        store.add_entity(tag).unwrap();
+        let pass = store.push_gate().begin();
+        pass.take(EntityKind::Tags, std::iter::once("g1".to_string()));
+        pass
+    };
+    app.apply_outcome(
+        h.handle_delete_tag(&app.mutation_context(), "g1".to_string())
+            .await,
+    );
+    assert!(app.data.tags.is_empty());
+
+    let undo = crate::undo::Direction::Undo;
+    crate::runtime::mutations::dispatch::run_history(&mut app, &h, undo).await;
+    assert!(app.data.tags.is_empty(), "no replay under the push");
+    assert!(app.has_pending_mutations());
+
+    drop(pass);
+    app.undo.cooldown_until = None;
+    crate::runtime::mutations::dispatch::run_history(&mut app, &h, undo).await;
+    assert_eq!(app.data.tags.len(), 1);
 }

@@ -41,9 +41,6 @@ pub(crate) async fn process_next_mutation_in(
         return false;
     }
 
-    // Attachment calls, reads and repeat-rule writes queue no push, so
-    // nothing would ever clear a raised `sync.in_flight`: leave it alone (and
-    // keep undo unblocked).
     let Some(mutation) = run_direct_call(app, handler, ui, mutation).await else {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
         return true;
@@ -231,12 +228,7 @@ pub(crate) async fn process_next_mutation_in(
                 .handle_cleanup_logbook(&app.mutation_context())
                 .await,
         ),
-        PendingMutation::AutoLogbook(days) => {
-            if !run_auto_logbook(app, handler, days).await {
-                app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
-                return true;
-            }
-        }
+        PendingMutation::AutoLogbook(days) => run_auto_logbook(app, handler, days).await,
         PendingMutation::UncompleteLogbook(task_id) => {
             app.apply_outcome(
                 handler
@@ -297,11 +289,6 @@ pub(crate) async fn process_next_mutation_in(
             clamp_task_selection(app);
         }
     }
-    // A mutation (or undo/redo) ran — a push will follow, but only if there is
-    // a sync service to run it. The sync-race guard also re-checks per-entity
-    // store state, so an eager flag is harmless; a flag that nothing can ever
-    // clear is not.
-    app.sync.in_flight = app.sync.enabled;
     app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
     true // Mutation handled, continue loop
 }
@@ -428,14 +415,12 @@ fn refused_while_lapsed(app: &mut App, mutation: &PendingMutation) -> bool {
     true
 }
 
-/// The auto sweep (`cli-auto-logbook`). Returns whether it wrote anything,
-/// i.e. whether a push follows: an empty sweep must not raise
-/// `sync.in_flight`, which only a push's `PushComplete` clears.
-async fn run_auto_logbook(app: &mut App, handler: &dyn MutationHandler, days: u32) -> bool {
+/// The auto sweep (`cli-auto-logbook`).
+async fn run_auto_logbook(app: &mut App, handler: &dyn MutationHandler, days: u32) {
     if app.auto_logbook_blocked() {
         // Never sweep a cache a reload or reorder is about to replace.
         app.rearm_auto_logbook();
-        return false;
+        return;
     }
     let outcome = handler
         .handle_auto_logbook(&app.mutation_context(), days, chrono::Utc::now())
@@ -447,7 +432,6 @@ async fn run_auto_logbook(app: &mut App, handler: &dyn MutationHandler, days: u3
         clamp_task_selection(app);
         clamp_sidebar_selection(app);
     }
-    landed
 }
 
 /// Run an attachment call, a read or a repeat-rule call — the server writes
@@ -686,9 +670,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatches_pending_toggle_and_marks_sync_in_flight() {
+    async fn dispatches_a_pending_toggle() {
         let mut app = app_with_task();
-        app.sync.enabled = true;
         app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
 
         let handled = process_next_mutation(&mut app, &MockHandler).await;
@@ -696,7 +679,6 @@ mod tests {
         assert!(handled);
         assert!(!app.has_pending_mutations());
         assert!(app.data.tasks[0].is_flagged);
-        assert!(app.sync.in_flight);
         assert!(!app.loop_flags.should_quit);
     }
 
@@ -707,7 +689,6 @@ mod tests {
             AccountStanding::Locked,
         ] {
             let mut app = app_with_task();
-            app.sync.enabled = true;
             app.sync.account = standing.clone();
             app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
             app.enqueue_mutation(PendingMutation::Undo);
@@ -719,7 +700,6 @@ mod tests {
                 !app.data.tasks[0].is_flagged,
                 "{standing:?}: nothing written"
             );
-            assert!(!app.sync.in_flight, "no push signalled");
             assert!(!app.has_pending_mutations());
             assert_eq!(app.undo.feedback, standing.notice());
         }
@@ -737,27 +717,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mutation_without_a_sync_service_leaves_sync_in_flight_clear() {
-        // Offline (and no-stored-auth) sessions get no `PushComplete`, so a
-        // raised flag would never come down: the undo sync-race guard would
-        // defer for ever and requeue at the front, starving the queue.
+    async fn attachment_mutations_record_no_undo() {
         let mut app = app_with_task();
-        assert!(!app.sync.enabled, "no sync service by default");
-        app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
-
-        let handled = process_next_mutation(&mut app, &MockHandler).await;
-
-        assert!(handled);
-        assert!(app.data.tasks[0].is_flagged);
-        assert!(!app.sync.in_flight, "nothing could ever clear it");
-    }
-
-    #[tokio::test]
-    async fn attachment_mutations_leave_sync_in_flight_clear_and_record_no_undo() {
-        // They queue no push, so a raised flag would never come down and the
-        // undo sync-race guard would defer for ever.
-        let mut app = app_with_task();
-        app.sync.enabled = true;
         app.enqueue_mutation(PendingMutation::UploadAttachment(
             crate::core::attachments::AttachParent::Task("t1".to_string()),
             std::path::PathBuf::from("/nope"),
@@ -770,7 +731,6 @@ mod tests {
         assert!(process_next_mutation(&mut app, &MockHandler).await);
         assert!(process_next_mutation(&mut app, &MockHandler).await);
 
-        assert!(!app.sync.in_flight);
         assert!(!app.has_pending_mutations());
         assert!(
             app.undo
@@ -781,41 +741,12 @@ mod tests {
         assert!(app.undo.feedback.as_deref().unwrap().contains("connection"));
     }
 
-    /// Reads queue no push either: an attachment open (its "Opening…"
-    /// requeue pass and its download alike) and a template fetch.
+    /// A sweep with nothing to log lands nothing.
     #[tokio::test]
-    async fn reads_leave_sync_in_flight_clear() {
+    async fn an_auto_logbook_sweep_logs_only_stale_completions() {
         let mut app = app_with_task();
-        app.sync.enabled = true;
-        app.enqueue_mutation(PendingMutation::OpenAttachment(
-            crate::core::attachments::AttachParent::Task("t1".to_string()),
-            crate::models::Attachment {
-                id: "a1".to_string(),
-                filename: Some("notes.md".to_string()),
-                file_path: None,
-                thumbnail_path: None,
-                mime_type: None,
-                size: None,
-                expires_at: None,
-                expired_at: None,
-            },
-        ));
-        app.enqueue_mutation(PendingMutation::FetchTemplateOf("t1".to_string()));
-
-        assert!(process_next_mutation(&mut app, &MockHandler).await);
-        assert!(!app.sync.in_flight, "an open raises nothing");
-        assert!(process_next_mutation(&mut app, &MockHandler).await);
-        assert!(!app.sync.in_flight, "nor does a template fetch");
-    }
-
-    /// A sweep that lands nothing pushes nothing; one that lands does.
-    #[tokio::test]
-    async fn an_auto_logbook_sweep_raises_sync_in_flight_only_when_it_lands() {
-        let mut app = app_with_task();
-        app.sync.enabled = true;
         app.enqueue_mutation(PendingMutation::AutoLogbook(7));
         assert!(process_next_mutation(&mut app, &MockHandler).await);
-        assert!(!app.sync.in_flight, "nothing qualified, nothing landed");
 
         let mut done = task("t2");
         done.is_completed = true;
@@ -824,7 +755,6 @@ mod tests {
         app.enqueue_mutation(PendingMutation::AutoLogbook(7));
         assert!(process_next_mutation(&mut app, &MockHandler).await);
         assert!(app.data.tasks.iter().any(|t| t.id == "t2" && t.is_logged));
-        assert!(app.sync.in_flight, "the sweep landed: a push follows");
     }
 
     /// The sweep is automatic: a lapse between queueing and dispatch drops
@@ -832,21 +762,18 @@ mod tests {
     #[tokio::test]
     async fn a_lapsed_account_drops_an_auto_logbook_sweep_silently() {
         let mut app = app_with_task();
-        app.sync.enabled = true;
         app.sync.account = AccountStanding::Locked;
         app.enqueue_mutation(PendingMutation::AutoLogbook(7));
 
         assert!(process_next_mutation(&mut app, &MockHandler).await);
 
         assert_eq!(app.undo.feedback, None);
-        assert!(!app.sync.in_flight);
         assert!(!app.has_pending_mutations());
     }
 
     #[tokio::test]
-    async fn rule_writes_record_no_undo_leave_sync_in_flight_clear_and_release_the_busy_ids() {
+    async fn rule_writes_record_no_undo_and_release_the_busy_ids() {
         let mut app = app_with_task();
-        app.sync.enabled = true;
         let write = crate::app::RecurrenceWrite {
             target_id: "t1".to_string(),
             focus_id: "t1".to_string(),
@@ -865,7 +792,6 @@ mod tests {
             assert!(process_next_mutation(&mut app, &MockHandler).await);
         }
 
-        assert!(!app.sync.in_flight);
         assert!(!app.has_pending_mutations());
         assert!(!app.repeat_busy("t1") && !app.repeat_busy("tpl"));
         assert!(

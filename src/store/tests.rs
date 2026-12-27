@@ -5,10 +5,7 @@ use tempfile::TempDir;
 /// Create a Store backed by a temp directory for testing.
 pub(super) fn test_store() -> (Store, TempDir) {
     let tmp = TempDir::new().expect("failed to create temp dir");
-    let store = Store {
-        data_dir: tmp.path().to_path_buf(),
-        trash_retention_days: 30,
-    };
+    let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
     (store, tmp)
 }
 
@@ -369,13 +366,15 @@ fn snapshot_drops_a_purged_synced_row() {
 }
 
 #[test]
-fn snapshot_drops_an_unpushed_edit_to_a_purged_row() {
+fn snapshot_drops_a_purged_row_once_its_edit_is_set_aside() {
     let (store, _tmp) = test_store();
     seed_edited(&store, "t4", "Local edit");
 
     store.merge_snapshot(Vec::<Task>::new()).unwrap();
 
     assert!(stored(&store, "t4").is_none());
+    let kept = std::fs::read_to_string(store.set_aside_path()).unwrap();
+    assert!(kept.contains("Local edit"));
 }
 
 #[test]

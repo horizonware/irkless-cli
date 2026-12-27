@@ -6,21 +6,27 @@
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::core::entity::EntityKind;
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
 use crate::fs_security::{ensure_private_dir, set_private_file_permissions};
-use crate::models::{Area, Collection, Plan, Tag, Task};
+use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 use crate::query::trash;
 
 pub(crate) use crate::core::entity::HasId;
 pub(crate) use crate::core::sync_metadata::{PersistentSyncState, SyncState, WithSync};
+pub(crate) use push_gate::{PushGate, PushPass};
 
 mod batch;
 #[cfg(test)]
 mod batch_tests;
+mod push_gate;
+mod set_aside;
+mod tag_copies;
 mod trash_sweep;
 
 // ---------------------------------------------------------------------------
@@ -30,7 +36,9 @@ mod trash_sweep;
 /// An entity the store keeps in its own JSON file. The file comes from the
 /// type, so no caller can pair a type with another kind's file. Implemented
 /// by `batch::batched!`, next to the batch slots.
-pub(crate) trait StoredEntity: HasId + Clone + Serialize + DeserializeOwned {
+pub(crate) trait StoredEntity:
+    HasId + Clone + Serialize + DeserializeOwned + 'static
+{
     const KIND: EntityKind;
 }
 
@@ -46,11 +54,30 @@ pub(crate) enum AdoptOutcome {
     Missing,
 }
 
+/// What [`Store::set_aside_refused`] did with a write the server refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedOutcome {
+    /// Copied to the set-aside file and removed from the store.
+    SetAside,
+    /// Still in the store and still dirty: it changed since the push, or the
+    /// set-aside file is full or can't be used.
+    Kept,
+    /// The row was already gone from the store.
+    Missing,
+}
+
 pub(crate) struct Store {
     data_dir: PathBuf,
     /// Trash retention window applied by the age-concealment sweep on every
     /// workspace load. Resolved server header → config → 30 by the caller.
     trash_retention_days: u32,
+    /// What the user has yet to be told about changes that were set aside.
+    notices: Mutex<set_aside::Notices>,
+    /// Up while a push pass runs.
+    push_gate: PushGate,
+    /// The tasks a pull linked to a tag deleted here, by tag, kept for an
+    /// undo once the delete reached the server and the tag's row is gone.
+    unlinked: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl Store {
@@ -59,8 +86,11 @@ impl Store {
         ensure_private_dir(&data_dir)
             .with_context(|| format!("Failed to create data dir: {}", data_dir.display()))?;
         Ok(Self {
+            notices: Mutex::new(set_aside::Notices::left_over(&data_dir)),
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
+            push_gate: PushGate::default(),
+            unlinked: Mutex::default(),
         })
     }
 
@@ -76,6 +106,11 @@ impl Store {
 
     pub(crate) const fn set_trash_retention_days(&mut self, days: u32) {
         self.trash_retention_days = days;
+    }
+
+    /// The gate undo / redo check before replaying over a running push.
+    pub(crate) const fn push_gate(&self) -> &PushGate {
+        &self.push_gate
     }
 
     /// Resolve the retention window from the persisted sync state (server
@@ -153,7 +188,7 @@ impl Store {
         self.merge_snapshot(workspace.projects)?;
         self.merge_snapshot(workspace.tags)?;
         self.merge_snapshot(workspace.tasks)?;
-        Ok(())
+        self.strip_gone_tags()
     }
 
     // -- Collections ---------------------------------------------------------
@@ -187,17 +222,33 @@ impl Store {
         self.drop_tombstoned_plans(&dead).map(|_| ())
     }
 
-    /// Remove every local plan the server has tombstoned, unpushed edits
-    /// included. Returns how many were removed.
+    /// Remove every local plan the server has tombstoned, edited ones
+    /// included: their unpushed edits are set aside first. If they can't be,
+    /// the plan stays, marked `deleted_on_server`, and each later call tries
+    /// again. Returns how many were removed.
     pub(crate) fn drop_tombstoned_plans(&self, dead: &[Plan]) -> Result<usize> {
-        if dead.is_empty() {
+        let dead: HashSet<&str> = dead.iter().map(|d| d.id.as_str()).collect();
+        let (gone, mut entities): (Vec<WithSync<Plan>>, Vec<WithSync<Plan>>) = self
+            .load::<Plan>()?
+            .into_iter()
+            .partition(|e| dead.contains(e.entity.id.as_str()) || e.sync.deleted_on_server);
+        if gone.is_empty() {
             return Ok(0);
         }
-        let mut entities: Vec<WithSync<Plan>> = self.load()?;
-        let before = entities.len();
-        entities.retain(|e| !dead.iter().any(|d| d.id == e.entity.id));
-        let dropped = before - entities.len();
-        if dropped > 0 {
+        let total = gone.len();
+        let mut edited: Vec<WithSync<Plan>> = gone.into_iter().filter(holds_edit).collect();
+        if edited.is_empty() || self.set_aside(&edited, "deleted on the server") {
+            self.save(&entities)?;
+            self.note_set_aside(edited.len());
+            return Ok(total);
+        }
+        let dropped = total - edited.len();
+        let known = edited.iter().all(|e| e.sync.deleted_on_server);
+        for plan in &mut edited {
+            plan.sync.deleted_on_server = true;
+        }
+        entities.append(&mut edited);
+        if dropped > 0 || !known {
             self.save(&entities)?;
         }
         Ok(dropped)
@@ -248,38 +299,64 @@ impl Store {
 
     /// Merge a full server snapshot into `T`'s file (spec `cli-local-store`):
     /// server rows land synced, except where the local row has unpushed
-    /// changes; never-pushed local rows are kept. Any other local row the
-    /// snapshot lacks was purged on the server and is dropped.
+    /// changes. Local rows the snapshot lacks: a never-pushed row and a
+    /// pending delete stay (the next push sends them), a synced row was purged
+    /// on the server and is dropped, and so is an edited one once its edit is
+    /// set aside. A repeated id counts once, the last row winning.
     pub(crate) fn merge_snapshot<T: StoredEntity>(&self, server_entities: Vec<T>) -> Result<()> {
-        // Load existing to preserve locally modified entities
+        self.forget_unlinked(&server_entities)?;
         let existing: Vec<WithSync<T>> = self.load()?;
+        let mut unpushed: HashMap<&str, &WithSync<T>> = HashMap::new();
+        for local in existing.iter().filter(|e| e.sync.needs_sync()) {
+            unpushed.entry(local.entity.id()).or_insert(local);
+        }
 
         let mut result: Vec<WithSync<T>> = Vec::with_capacity(server_entities.len());
-
+        let mut placed: HashMap<String, usize> = HashMap::with_capacity(server_entities.len());
         for server_entity in server_entities {
             let id = server_entity.id().to_string();
             // An unpushed local edit outranks the snapshot: the next push
             // sends it, so taking the server row here would lose it.
-            if let Some(local) = existing.iter().find(|e| e.entity.id() == id)
-                && local.sync.needs_sync()
-            {
-                result.push(local.clone());
+            let row = unpushed.get(id.as_str()).map_or_else(
+                || WithSync::new_synced(server_entity),
+                |local| {
+                    let mut row = (*local).clone();
+                    row.sync.deleted_on_server = false;
+                    row
+                },
+            );
+            if let Some(&pos) = placed.get(&id) {
+                result[pos] = row;
+            } else {
+                placed.insert(id, result.len());
+                result.push(row);
+            }
+        }
+
+        let mut orphaned: Vec<WithSync<T>> = Vec::new();
+        for local in &existing {
+            if !local.sync.needs_sync() || placed.contains_key(local.entity.id()) {
                 continue;
             }
-            result.push(WithSync::new_synced(server_entity));
-        }
-
-        // Also keep any locally-new entities that aren't on the server
-        for local in &existing {
-            if local.sync.sync_state == SyncState::New {
-                let id = local.entity.id();
-                if !result.iter().any(|e| e.entity.id() == id) {
-                    result.push(local.clone());
-                }
+            if local.sync.sync_state == SyncState::Updated {
+                orphaned.push(local.clone());
+            } else {
+                result.push(local.clone());
             }
         }
-
-        self.save(&result)
+        if orphaned.is_empty() {
+            return self.save(&result);
+        }
+        if !self.set_aside(&orphaned, "no longer on the server") {
+            // Pushing a plan the server deleted would revive it.
+            for plan in orphaned.iter_mut().filter(|_| T::KIND == EntityKind::Plans) {
+                plan.sync.deleted_on_server = true;
+            }
+            result.append(&mut orphaned);
+        }
+        self.save(&result)?;
+        self.note_set_aside(orphaned.len());
+        Ok(())
     }
 
     /// Merge a delta of server changes into `T`'s file.
@@ -288,18 +365,25 @@ impl Store {
         if server_delta.is_empty() {
             return Ok(());
         }
+        self.forget_unlinked(&server_delta)?;
 
         let mut entities: Vec<WithSync<T>> = self.load()?;
+        let mut position: HashMap<String, usize> = HashMap::with_capacity(entities.len());
+        for (pos, entry) in entities.iter().enumerate() {
+            position.entry(entry.entity.id().to_string()).or_insert(pos);
+        }
 
         for server_entity in server_delta {
-            let id = server_entity.id().to_string();
-            if let Some(pos) = entities.iter().position(|e| e.entity.id() == id) {
+            if let Some(&pos) = position.get(server_entity.id()) {
                 // Only overwrite if the local version is synced (no local changes)
-                if !entities[pos].sync.needs_sync() {
+                if entities[pos].sync.needs_sync() {
+                    entities[pos].sync.deleted_on_server = false;
+                } else {
                     entities[pos] = WithSync::new_synced(server_entity);
                 }
             } else {
                 // New entity from server
+                position.insert(server_entity.id().to_string(), entities.len());
                 entities.push(WithSync::new_synced(server_entity));
             }
         }
@@ -318,6 +402,47 @@ impl Store {
             .collect();
         dirty.sort_by_key(|e| e.sync.write_seq);
         Ok(dirty)
+    }
+
+    /// How many rows, of every kind the server takes, still need syncing. A
+    /// file that can't be read counts as one, so it never looks all synced.
+    pub(crate) fn count_needing_sync(&self) -> usize {
+        fn count<T: StoredEntity>(store: &Store) -> usize {
+            store
+                .get_needing_sync::<T>()
+                .map_or(1, |rows: Vec<_>| rows.len())
+        }
+        let plans = if self.plans_enabled() {
+            count::<Plan>(self)
+        } else {
+            0
+        };
+        count::<Area>(self)
+            + count::<Project>(self)
+            + count::<Tag>(self)
+            + count::<Task>(self)
+            + count::<Collection>(self)
+            + plans
+    }
+
+    /// Every row, of any kind, that the server may not have yet.
+    pub(crate) fn new_ids(&self) -> Result<HashSet<String>> {
+        fn add<T: StoredEntity>(store: &Store, ids: &mut HashSet<String>) -> Result<()> {
+            let rows = store.load::<T>()?.into_iter();
+            ids.extend(
+                rows.filter(|e| e.sync.sync_state == SyncState::New)
+                    .map(|e| e.entity.id().to_string()),
+            );
+            Ok(())
+        }
+        let mut ids = HashSet::new();
+        add::<Area>(self, &mut ids)?;
+        add::<Project>(self, &mut ids)?;
+        add::<Tag>(self, &mut ids)?;
+        add::<Task>(self, &mut ids)?;
+        add::<Collection>(self, &mut ids)?;
+        add::<Plan>(self, &mut ids)?;
+        Ok(ids)
     }
 
     /// Mark an entity as synced by ID. Returns whether the entity existed.
@@ -368,10 +493,7 @@ impl Store {
         let Some(pos) = entities.iter().position(|e| e.entity.id() == id) else {
             return Ok(AdoptOutcome::Missing);
         };
-        // A delete leaves the content as it was, so the state is checked too.
-        if entities[pos].sync.sync_state == SyncState::Deleted
-            || serde_json::to_value(&entities[pos].entity)? != serde_json::to_value(pushed)?
-        {
+        if !unchanged_since_push(&entities[pos], pushed)? {
             return Ok(AdoptOutcome::EditedSince);
         }
         settle(&mut entities[pos]);
@@ -399,10 +521,18 @@ impl Store {
     pub(crate) fn remove_entity<T: StoredEntity>(&self, id: &str) -> Result<bool> {
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let before = entities.len();
-        entities.retain(|e| e.entity.id() != id);
+        let mut unlinked = Vec::new();
+        entities.retain_mut(|e| {
+            let stays = e.entity.id() != id;
+            if !stays {
+                unlinked.append(&mut e.sync.unlinked_tasks);
+            }
+            stays
+        });
         let found = entities.len() != before;
         if found {
             self.save(&entities)?;
+            self.keep_unlinked(id, unlinked);
         }
         Ok(found)
     }
@@ -433,6 +563,31 @@ impl Store {
         Ok(result)
     }
 
+    /// Write `entity` back as undo / redo recorded it, keeping what is known
+    /// about the server's copy: a row it has, or may have, never becomes one
+    /// that could be deleted without telling it.
+    pub(crate) fn restore_entity<T: StoredEntity>(&self, entity: T) -> Result<()> {
+        let mut entities: Vec<WithSync<T>> = self.load()?;
+        restore_in(&mut entities, entity);
+        self.save(&entities)
+    }
+
+    /// Record that a push of the row is about to be sent: if its answer is
+    /// lost, the server may have the row all the same. `false`: the row was
+    /// deleted since the pass read it, so there is nothing to send. Only for
+    /// a row the server isn't known to have.
+    pub(crate) fn mark_sent<T: StoredEntity>(&self, id: &str) -> Result<bool> {
+        let mut entities: Vec<WithSync<T>> = self.load()?;
+        let Some(entry) = entities.iter_mut().find(|e| e.entity.id() == id) else {
+            return Ok(false);
+        };
+        if entry.sync.is_local_only() {
+            entry.sync.server_may_have = true;
+            self.save(&entities)?;
+        }
+        Ok(true)
+    }
+
     /// The sync state of a stored entity (`None` = not in the store).
     pub(crate) fn sync_state_of<T: StoredEntity>(&self, id: &str) -> Result<Option<SyncState>> {
         let entities: Vec<WithSync<T>> = self.load()?;
@@ -460,45 +615,6 @@ impl Store {
         Ok(true)
     }
 
-    /// Replace the tag copies embedded in tasks with the given authoritative
-    /// tags (matched by id), without touching any sync metadata. Run after
-    /// the server's tags were restored over a refused local edit.
-    pub(crate) fn refresh_embedded_tags(&self, tags: &[Tag]) -> Result<()> {
-        let mut tasks: Vec<WithSync<Task>> = self.load()?;
-        let mut changed = false;
-        for entry in &mut tasks {
-            for slot in &mut entry.entity.tags {
-                if let Some(server) = tags.iter().find(|t| t.id == slot.id)
-                    && serde_json::to_value(&*slot)? != serde_json::to_value(server)?
-                {
-                    slot.clone_from(server);
-                    changed = true;
-                }
-            }
-        }
-        if changed {
-            self.save(&tasks)?;
-        }
-        Ok(())
-    }
-
-    /// Remove a tag from every task's embedded copies, without touching any
-    /// sync metadata: the server drops the links itself when the tag is
-    /// deleted, so no task push is wanted (task PUTs are whole-row writes).
-    pub(crate) fn strip_embedded_tag(&self, tag_id: &str) -> Result<()> {
-        let mut tasks: Vec<WithSync<Task>> = self.load()?;
-        let mut changed = false;
-        for entry in &mut tasks {
-            let before = entry.entity.tags.len();
-            entry.entity.tags.retain(|t| t.id != tag_id);
-            changed |= entry.entity.tags.len() != before;
-        }
-        if changed {
-            self.save(&tasks)?;
-        }
-        Ok(())
-    }
-
     /// Mark an entity as deleted (soft delete).
     pub(crate) fn mark_deleted<T: StoredEntity>(&self, id: &str) -> Result<bool> {
         let mut entities: Vec<WithSync<T>> = self.load()?;
@@ -514,6 +630,19 @@ impl Store {
     fn to_entities<T: StoredEntity>(&self) -> Result<Vec<T>> {
         Ok(live(self.load()?))
     }
+}
+
+/// Whether a stored row is still what was `pushed`. A delete leaves the
+/// content as it was, so the state is checked too.
+fn unchanged_since_push<T: Serialize>(entry: &WithSync<T>, pushed: &T) -> Result<bool> {
+    Ok(entry.sync.sync_state != SyncState::Deleted
+        && serde_json::to_value(&entry.entity)? == serde_json::to_value(pushed)?)
+}
+
+/// Whether dropping `entry` would lose something the user wrote: it carries
+/// unpushed content (a pending delete carries none).
+fn holds_edit<T>(entry: &WithSync<T>) -> bool {
+    matches!(entry.sync.sync_state, SyncState::New | SyncState::Updated)
 }
 
 /// The entities of `entries` minus the locally deleted (pending `DELETE`).
@@ -559,15 +688,36 @@ fn update_in<T: HasId + Clone>(
     Some(entry.entity.clone())
 }
 
-/// Soft-delete the entity `id`, or drop it outright if it was never synced.
+/// Put `entity` back at the back of the push order. A stored row keeps what
+/// it knows of the server; of one that is deleted here, or gone, only that
+/// the server may have it.
+fn restore_in<T: HasId>(entities: &mut Vec<WithSync<T>>, entity: T) {
+    let seq = next_write_seq(entities);
+    let Some(entry) = entities.iter_mut().find(|e| e.entity.id() == entity.id()) else {
+        let mut entry = WithSync::new_created(entity);
+        entry.sync.mark_restored();
+        entry.sync.write_seq = seq;
+        entities.push(entry);
+        return;
+    };
+    entry.entity = entity;
+    match entry.sync.sync_state {
+        SyncState::New => {}
+        SyncState::Synced | SyncState::Updated => entry.sync.mark_updated(),
+        SyncState::Deleted => entry.sync.mark_restored(),
+    }
+    entry.sync.write_seq = seq;
+}
+
+/// Soft-delete the entity `id`, or drop it outright if it was never sent.
 /// `false` (and no change) when the id is unknown.
 fn mark_deleted_in<T: HasId>(entities: &mut Vec<WithSync<T>>, id: &str) -> bool {
     let seq = next_write_seq(entities);
     let Some(entry) = entities.iter_mut().find(|e| e.entity.id() == id) else {
         return false;
     };
-    if entry.sync.sync_state == SyncState::New {
-        // Never synced — just remove it entirely
+    if entry.sync.is_local_only() {
+        // The server never saw it — just remove it entirely
         entities.retain(|e| e.entity.id() != id);
     } else {
         entry.sync.mark_deleted();

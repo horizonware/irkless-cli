@@ -67,7 +67,6 @@ async fn a_download_lands_in_the_folder_and_says_where() {
     assert_eq!(count(&dir), 1, "no temp file stays");
     assert!(said(&app).starts_with("Saved: "), "{}", said(&app));
     assert!(said(&app).ends_with("/run.sh"));
-    assert!(!app.sync.in_flight, "nothing to push");
 }
 
 #[tokio::test]

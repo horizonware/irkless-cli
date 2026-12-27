@@ -20,18 +20,22 @@
 use anyhow::Result;
 use log::{debug, error, info, warn};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 
 mod account;
 pub(crate) mod payload;
 mod push;
+mod queue;
 mod recovery;
+mod session;
 mod validation;
 
+use crate::api::session::unless_stopped;
 use crate::api::wire::SyncData;
 use crate::api::{Client, SyncStatusProbe};
-use crate::core::account::AccountStanding;
+use crate::core::account::{AccountStanding, SessionLoss};
 use crate::core::entity::EntityKind;
 use crate::core::rank::epoch::{RankGate, parse_rank_epoch, rank_bucket_of};
 use crate::core::sync_metadata::{PersistentSyncState, STORE_SHAPE};
@@ -42,16 +46,35 @@ use payload::UpsertPayload;
 /// Interval between sync cycles in seconds.
 const SYNC_INTERVAL_SECS: u64 = 30;
 
+/// Resyncs in a row that rows which did not get through may put off.
+const MAX_RESYNCS_DEFERRED: u32 = 2;
+
+/// How long the sync may go on once the app has stopped taking input: the
+/// cycle that is running, if any, and the final push together, and the rest of
+/// a sign-in renewal at most. What isn't sent by then goes the next time.
+/// Before that, the app waits for its queued changes. Each wait for a push is
+/// bounded (`PushGate`), but there can be several: up to a request's time limit
+/// for roughly every 20 entries queued, as a pass holds off for two seconds only.
+const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Messages from the sync task to the TUI.
 #[derive(Debug)]
 pub(crate) enum SyncEvent {
     /// Server data was merged — TUI should reload from store.
     ServerDataUpdated,
-    /// Sync push completed — counts of synced entities.
-    PushComplete { synced: usize, failed: usize },
-    /// The server refused a tag write (400 / 422): the local change was
-    /// dropped and the server's tags restored. Carries the server's message.
-    TagRejected(String),
+    /// A push pass ended: how many rows landed, how many will be tried again
+    /// (offline, a busy server, a held account), and each one only the user
+    /// can fix (refused, invalid): its name and why.
+    PushComplete {
+        synced: usize,
+        failed: usize,
+        refused: Vec<String>,
+    },
+    /// Changes were set aside, or couldn't be: the store has the words
+    /// ([`Store::take_set_aside_notice`]).
+    SetAside,
+    /// The session was lost, or is back (`None`).
+    Session(Option<SessionLoss>),
     /// The account's standing changed (a 402, or the billing summary).
     AccountStanding(AccountStanding),
     /// This poll confirmed the local store is current with the server (a
@@ -85,11 +108,20 @@ pub(crate) enum SyncCommand {
     Shutdown,
 }
 
+/// How a cycle that listened for commands ended.
+enum CycleEnd {
+    /// Ran to its end; `changed`: a local change came in meanwhile.
+    Done { changed: bool },
+    /// The app is quitting; everything must be over by `deadline`.
+    Quit { deadline: tokio::time::Instant },
+}
+
 #[async_trait::async_trait]
 pub(crate) trait RemoteSyncApi: Send + Sync {
     async fn check_sync_status(&self) -> Result<SyncStatusProbe>;
     async fn fetch_changes_since(&self, since: &str) -> Result<SyncData>;
-    /// `GET /sync/full` — the whole workspace (rank epoch resync).
+    /// `GET /sync/full` — the whole workspace. An answer without all of it
+    /// is an error, so every full merge goes through here.
     async fn fetch_full_snapshot(&self) -> Result<SyncData>;
     /// `GET /users/me/billing` → the account's standing (`None`: unknown).
     async fn fetch_account_standing(&self) -> Result<Option<AccountStanding>>;
@@ -101,10 +133,29 @@ pub(crate) trait RemoteSyncApi: Send + Sync {
         id: &str,
         data: UpsertPayload,
     ) -> Result<Option<serde_json::Value>>;
+    /// Whether a request is renewing the sign-in: see [`until`].
+    fn is_refreshing(&self) -> bool {
+        false
+    }
+}
+
+/// `work`, dropped at the deadline (`None`), but never while it renews the
+/// sign-in: see [`unless_stopped`].
+async fn until<T>(
+    deadline: tokio::time::Instant,
+    remote: &dyn RemoteSyncApi,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let stop = tokio::time::sleep_until(deadline);
+    unless_stopped(|| remote.is_refreshing(), work, stop).await
 }
 
 #[async_trait::async_trait]
 impl RemoteSyncApi for Client {
+    fn is_refreshing(&self) -> bool {
+        Self::is_refreshing(self)
+    }
+
     async fn check_sync_status(&self) -> Result<SyncStatusProbe> {
         Self::check_sync_status(self).await
     }
@@ -114,7 +165,7 @@ impl RemoteSyncApi for Client {
     }
 
     async fn fetch_full_snapshot(&self) -> Result<SyncData> {
-        Self::fetch_sync_data(self).await
+        Self::fetch_sync_data(self).await?.require_full()
     }
 
     async fn fetch_account_standing(&self) -> Result<Option<AccountStanding>> {
@@ -161,8 +212,6 @@ pub(crate) struct SyncService {
     /// The plans capability gate (`cli-plans` D1): the last pull carried a
     /// `plans` key. Off → plans are neither merged nor pushed.
     plans_enabled: bool,
-    /// Server messages for refused tag writes, awaiting the TUI.
-    tag_refusals: std::sync::Mutex<Vec<String>>,
     /// What the account may do; anything but full stops the push.
     account: AccountStanding,
     /// A 402 the last push pass hit (`push_changes` takes `&self`), awaiting
@@ -170,6 +219,23 @@ pub(crate) struct SyncService {
     account_refusal: std::sync::Mutex<Option<AccountStanding>>,
     /// The last status poll's `ETag` matched ours: the store is current.
     etag_matched: bool,
+    /// The TUI was last told of unsynced rows (or couldn't be told how a
+    /// pass went), so the next pass reports even if it had nothing to do.
+    push_trouble: AtomicBool,
+    /// Whether the session is lost, and whether the TUI knows.
+    session: std::sync::Mutex<session::SessionWatch>,
+    /// Rows whose requests ended earlier passes: they go last, or wait.
+    late_rows: std::sync::Mutex<queue::LateRows>,
+    /// How long one request of a push pass may take.
+    request_timeout: std::time::Duration,
+    /// How long a pass may go on starting requests.
+    pass_timeout: std::time::Duration,
+    /// Resyncs put off in a row because rows did not get through.
+    resyncs_deferred: u32,
+    /// The app has quit: only what is left to push still matters.
+    quitting: Arc<AtomicBool>,
+    /// [`QUIT_TIMEOUT`], shorter in tests.
+    quit_timeout: std::time::Duration,
 }
 
 impl SyncService {
@@ -187,10 +253,17 @@ impl SyncService {
             store_shape: STORE_SHAPE,
             rank_gate: RankGate::new(),
             plans_enabled: false,
-            tag_refusals: std::sync::Mutex::new(Vec::new()),
             account: AccountStanding::Full,
             account_refusal: std::sync::Mutex::new(None),
             etag_matched: false,
+            push_trouble: AtomicBool::new(false),
+            session: std::sync::Mutex::default(),
+            late_rows: std::sync::Mutex::default(),
+            request_timeout: push::REQUEST_TIMEOUT,
+            pass_timeout: push::PASS_TIMEOUT,
+            resyncs_deferred: 0,
+            quitting: Arc::default(),
+            quit_timeout: QUIT_TIMEOUT,
         }
     }
 
@@ -218,12 +291,13 @@ impl SyncService {
         self.rank_epoch = state.rank_epoch.as_deref().and_then(parse_rank_epoch);
         self.plans_enabled = state.plans_enabled;
         self.data_generation = state.data_generation;
-        // No cursor yet = nothing cached: the first pull brings every row
-        // in the current shape.
+        // No cursor yet (a fresh store, or a start-up merge that failed)
+        // counts as an old shape: the server refuses a delta that reaches
+        // back too far, so the first pull must be the full snapshot.
         self.store_shape = if self.last_sync_time.is_some() {
             state.store_shape
         } else {
-            STORE_SHAPE
+            0
         };
         Ok(())
     }
@@ -304,10 +378,13 @@ impl SyncService {
     /// Full resync, for a new rank epoch and / or data generation, or rows
     /// cached in an older [`STORE_SHAPE`]: freeze
     /// rank generation → push every pending change → only once that landed,
-    /// merge a full snapshot (rows with unpushed changes are kept by the
-    /// merge; synced rows it lacks are dropped) → remember the epoch and
-    /// generation → release. A failed push leaves local data untouched; the
-    /// next poll retries. Returns whether the resync completed.
+    /// merge a full snapshot (rows with unpushed changes are kept or set
+    /// aside by the merge; synced rows it lacks are dropped) → remember the
+    /// epoch and generation → release. Rows that may still get through defer
+    /// the resync to the next poll with local data untouched, but only
+    /// [`MAX_RESYNCS_DEFERRED`] times in a row, unless the account holds them;
+    /// rows the server refused or that fail validation don't. They would hold
+    /// every later pull back for good, and the merge loses none of them. Returns whether the resync completed.
     async fn resync_snapshot(
         &mut self,
         event_tx: &mpsc::Sender<SyncEvent>,
@@ -326,14 +403,30 @@ impl SyncService {
         );
         let tally = self.push_changes(event_tx).await?;
         self.adopt_account_refusal(event_tx).await;
-        if tally.failed > 0 {
+        let held = !self.account.allows_writes();
+        if tally.put_off > 0 || self.quitting.load(Ordering::Relaxed) {
+            debug!("[sync] Resync put off: an undo waits, or the app has quit");
+            return Ok(false);
+        }
+        if tally.failed > 0 && (held || self.resyncs_deferred < MAX_RESYNCS_DEFERRED) {
+            self.resyncs_deferred += 1;
             warn!(
                 "[sync] Resync deferred: {} pending change(s) did not reach the server",
                 tally.failed
             );
             return Ok(false);
         }
-        let snapshot = self.remote.fetch_full_snapshot().await?;
+        if tally.unsynced() > 0 {
+            info!(
+                "[sync] Resync goes ahead over {} unsynced change(s)",
+                tally.unsynced()
+            );
+        }
+        let Some(snapshot) = self.unless_asked(self.remote.fetch_full_snapshot()).await else {
+            info!("[sync] Resync given up: quitting waits for it");
+            return Ok(false);
+        };
+        let snapshot = snapshot?;
         {
             let store = self.store.lock().await;
             let SyncData {
@@ -344,7 +437,12 @@ impl SyncService {
                 collections,
                 plans,
                 server_time,
+                ..
             } = snapshot;
+            // A tag refused by the push above: its embedded copies too.
+            if tally.rejected_tags > 0 {
+                store.refresh_embedded_tags(&tags)?;
+            }
             store.merge_workspace_from_server(WorkspaceData {
                 areas,
                 projects,
@@ -373,6 +471,7 @@ impl SyncService {
             self.pending_generation = None;
         }
         self.store_shape = STORE_SHAPE;
+        self.resyncs_deferred = 0;
         self.save_state().await?;
         info!("[sync] Resynced (rank epoch {epoch:?}, data generation {generation:?})");
         notify_reload(event_tx).await;
@@ -399,6 +498,7 @@ impl SyncService {
     async fn check_for_changes(&mut self) -> Result<Option<String>> {
         debug!("[sync] Checking for server changes (HEAD /api/sync/status)...");
         let probe = self.remote.check_sync_status().await?;
+        self.note_session_works();
         if let Some(days) = probe.trash_retention_days {
             self.adopt_trash_retention(days).await?;
         }
@@ -486,6 +586,7 @@ impl SyncService {
             }
             if !sync_data.tasks.is_empty() {
                 store.merge_delta(sync_data.tasks)?;
+                store.strip_deleted_tags()?;
             }
             if !sync_data.collections.is_empty() {
                 store.merge_delta(sync_data.collections)?;
@@ -523,27 +624,77 @@ impl SyncService {
             warn!("Failed to load sync state: {e}");
         }
 
+        let mut changed = false;
         loop {
-            tokio::select! {
-                () = tokio::time::sleep(tokio::time::Duration::from_secs(SYNC_INTERVAL_SECS)) => {
-                }
-                cmd = cmd_rx.recv() => {
-                    match cmd {
-                        Some(SyncCommand::Shutdown) | None => {
-                            info!("Sync service shutting down");
-                            if let Err(e) = self.push_changes(&event_tx).await {
-                                warn!("Final push failed: {e}");
-                            }
-                            break;
+            // A change made during the last cycle starts the next at once.
+            if !changed {
+                let interval = tokio::time::Duration::from_secs(SYNC_INTERVAL_SECS);
+                tokio::select! {
+                    () = tokio::time::sleep(interval) => {}
+                    cmd = cmd_rx.recv() => {
+                        if !matches!(cmd, Some(SyncCommand::EntityChanged)) {
+                            let deadline = tokio::time::Instant::now() + self.quit_timeout;
+                            return self.final_push(&event_tx, deadline).await;
                         }
-                        Some(SyncCommand::EntityChanged) => {
-                            debug!("Entity changed, pushing...");
-                        }
+                        debug!("Entity changed, pushing...");
                     }
                 }
             }
+            changed = match self.cycle_until_quit(&mut cmd_rx, &event_tx).await {
+                CycleEnd::Done { changed } => changed,
+                CycleEnd::Quit { deadline } => return self.final_push(&event_tx, deadline).await,
+            };
+        }
+    }
 
-            self.sync_cycle(&event_tx).await;
+    /// Run a sync cycle while listening for commands. Quitting lets a push
+    /// that is running go on until the deadline, and drops the rest: like a
+    /// crash, that loses nothing, and no pull renews the sign-in for nothing.
+    async fn cycle_until_quit(
+        &mut self,
+        cmd_rx: &mut mpsc::Receiver<SyncCommand>,
+        event_tx: &mpsc::Sender<SyncEvent>,
+    ) -> CycleEnd {
+        let quit_timeout = self.quit_timeout;
+        let remote = self.remote.clone();
+        let quitting = self.quitting.clone();
+        let gate = self.store.lock().await.push_gate().clone();
+        let mut changed = false;
+        let cycle = self.sync_cycle(event_tx);
+        tokio::pin!(cycle);
+        loop {
+            tokio::select! {
+                () = &mut cycle => return CycleEnd::Done { changed },
+                cmd = cmd_rx.recv() => {
+                    if matches!(cmd, Some(SyncCommand::EntityChanged)) {
+                        changed = true;
+                        continue;
+                    }
+                    quitting.store(true, Ordering::Relaxed);
+                    let now = tokio::time::Instant::now();
+                    let deadline = now + quit_timeout;
+                    let ends = if gate.is_up() { deadline } else { now };
+                    if until(ends, remote.as_ref(), cycle).await.is_none() {
+                        warn!("[sync] Quit while a sync was running; it was cut off");
+                    }
+                    return CycleEnd::Quit { deadline };
+                }
+            }
+        }
+    }
+
+    /// The push on quit, cut off at the deadline.
+    async fn final_push(&self, event_tx: &mpsc::Sender<SyncEvent>, deadline: tokio::time::Instant) {
+        info!("Sync service shutting down");
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        // The app is gone: nothing waits for this push.
+        self.store.lock().await.push_gate().thank();
+        match until(deadline, self.remote.as_ref(), self.push_changes(event_tx)).await {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => warn!("Final push failed: {e}"),
+            None => warn!("Final push cut off: the server is too slow"),
         }
     }
 
@@ -551,24 +702,29 @@ impl SyncService {
     /// epoch hands over to the resync, a new `ETag` to the delta pull. A
     /// lapsed account re-reads its standing first; a locked one stops there.
     async fn sync_cycle(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
+        self.push_and_pull(event_tx).await;
+        self.report_session(event_tx);
+        self.signal_set_aside(event_tx).await;
+    }
+
+    async fn push_and_pull(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
         self.refresh_account(event_tx).await;
         if !self.account.allows_pull() {
             debug!("[sync] Account locked: sync paused");
             return;
         }
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
         let pushed = self.push_changes(event_tx).await;
+        // What is left of the time belongs to the final push; the next start
+        // pulls anyway.
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
         self.adopt_account_refusal(event_tx).await;
         match pushed {
-            Ok(tally) if tally.rejected > 0 => {
-                if tally.rejected > tally.rejected_tags
-                    && let Err(e) = self.repull_plans(event_tx).await
-                {
-                    warn!("Plans re-pull after a refused write failed: {e}");
-                }
-                if tally.rejected_tags > 0 {
-                    self.recover_refused_tags(event_tx).await;
-                }
-            }
+            Ok(tally) if tally.rejected > 0 => self.recover_refused(event_tx, tally).await,
             Ok(_) => {}
             Err(e) => warn!("Push failed: {e}"),
         }
@@ -584,7 +740,10 @@ impl SyncService {
                 {
                     Ok(true) => notify_store_current(event_tx),
                     Ok(false) => {}
-                    Err(e) => warn!("Resync failed (retried next poll): {e}"),
+                    Err(e) => {
+                        self.note_session_error(&e);
+                        warn!("Resync failed (retried next poll): {e}");
+                    }
                 }
             }
             // Rows cached in an older shape: a resync too, but one that
@@ -598,6 +757,7 @@ impl SyncService {
                     Ok(true) => notify_store_current(event_tx),
                     Ok(false) => self.pull_if_changed(event_tx, new_etag).await,
                     Err(e) => {
+                        self.note_session_error(&e);
                         warn!("Store-shape resync failed (retried next poll): {e}");
                         self.pull_if_changed(event_tx, new_etag).await;
                     }
@@ -606,6 +766,7 @@ impl SyncService {
             Ok(new_etag) => self.pull_if_changed(event_tx, new_etag).await,
             Err(e) if self.adopt_read_refusal(event_tx, &e).await => {}
             Err(e) => {
+                self.note_session_error(&e);
                 debug!("Check for changes failed (offline?): {e}");
             }
         }
@@ -622,7 +783,10 @@ impl SyncService {
             Some(new_etag) => match self.fetch_and_merge(event_tx, Some(new_etag)).await {
                 Ok(true) => notify_store_current(event_tx),
                 Ok(false) => {}
-                Err(e) => warn!("Fetch/merge failed: {e}"),
+                Err(e) => {
+                    self.note_session_error(&e);
+                    warn!("Fetch/merge failed: {e}");
+                }
             },
             None => {
                 debug!("No server changes");

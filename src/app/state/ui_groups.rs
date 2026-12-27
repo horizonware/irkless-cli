@@ -162,20 +162,20 @@ pub(crate) struct LoopFlags {
     pub needs_clear: bool,
 }
 
-/// Sync-service state the UI reads: the status line, plus the inputs of the
-/// undo sync-race guard (`StoreHandler::run_history`) and the rank gate.
+/// Sync-service state the UI reads: the status line, plus the rank gate.
 pub(crate) struct SyncUi {
     pub status: SyncStatus,
-    /// True while a sync push is in flight (set on mutation signal, cleared on
-    /// `PushComplete`) — gates undo/redo against the in-flight push.
-    pub in_flight: bool,
-    /// Whether a sync service is actually running this session. `false`
-    /// offline and when no stored auth was found. `PushComplete` is the only
-    /// thing that clears `in_flight`, so without a sync service the flag
-    /// must never be raised — otherwise the undo sync-race guard defers for
-    /// ever and, because it requeues at the FRONT, starves every mutation
-    /// behind it. Set by `run_event_loop` from its sync receiver.
-    pub enabled: bool,
+    /// Rows the last push pass left unsynced: the status stays "Sync failed"
+    /// until a pass clears them, reloads included.
+    pub unsynced: usize,
+    /// Of those, the ones only the user can fix.
+    pub refused: usize,
+    /// The words about them last put on the status line.
+    pub push_words: Option<String>,
+    /// What [`App::tell`] last said: the log has all of it.
+    ///
+    /// [`App::tell`]: crate::app::App::tell
+    pub logged_words: Option<String>,
     /// Resolved trash retention window (server header → config → 30). Drives
     /// the live/trashed partition and the "purges in N days" row metadata.
     pub trash_retention_days: u32,
@@ -185,8 +185,22 @@ pub(crate) struct SyncUi {
     /// The account's standing (`billing-entitlement-guide`): anything but
     /// full refuses local edits at dispatch and labels the status bar.
     pub account: crate::core::account::AccountStanding,
+    /// Set while the session is lost: nothing syncs, and the status bar says
+    /// so until it is back.
+    pub session_loss: Option<crate::core::account::SessionLoss>,
     /// Auto-move to Logbook: the preference and its poll-driven run state.
     pub auto_logbook: crate::app::auto_logbook::AutoLogbookUi,
+}
+
+impl SyncUi {
+    /// The status once nothing is moving.
+    pub(crate) const fn settled_status(&self) -> SyncStatus {
+        if self.unsynced > 0 {
+            SyncStatus::Failed
+        } else {
+            SyncStatus::Synced
+        }
+    }
 }
 
 /// Mouse double-click memory.

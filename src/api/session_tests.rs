@@ -377,3 +377,22 @@ async fn those_who_waited_for_a_failed_refresh_do_not_repeat_it() {
     }
     assert_eq!(client.refused_account(), None);
 }
+
+/// One client serves several requests: a stopped one that isn't renewing
+/// anything itself is not held up for longer than the other's renewal.
+#[tokio::test]
+async fn a_stopped_request_ends_with_the_renewal_of_another() {
+    let renewing = std::cell::Cell::new(true);
+    let (ended, ()) = tokio::join!(
+        unless_stopped(
+            || renewing.get(),
+            std::future::pending::<()>(),
+            std::future::ready(())
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            renewing.set(false);
+        }
+    );
+    assert!(ended.is_none());
+}

@@ -7,15 +7,16 @@
 //! account, this client is finished: it neither refreshes nor writes. Its stale session stays in memory on purpose, so every later
 //! request is refused the same way instead of loading whoever signed in next.
 
-use super::http::AUTH_TIMEOUT;
 use super::token_store::{AuthSession, Stored};
 use super::wire::CognitoLoginResponse;
 use super::{Client, body, shown_body};
 use crate::environment::Environment;
 use anyhow::Result;
 use log::{debug, info, warn};
+use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 /// Refresh this long before the token expires.
@@ -26,11 +27,6 @@ const REFRESH_MARGIN_SECS: i64 = 120;
 /// process that used it first may not have saved the new one yet. If it takes
 /// longer, the next request finds it.
 const REPLACEMENT_WAIT: Duration = Duration::from_secs(2);
-
-/// The longest one refresh can take, with some to spare.
-const REFRESH_LIMIT: Duration = AUTH_TIMEOUT
-    .saturating_add(REPLACEMENT_WAIT)
-    .saturating_add(Duration::from_secs(3));
 
 /// Pause between two looks at a running refresh.
 const REFRESH_PAUSE: Duration = Duration::from_millis(20);
@@ -163,30 +159,14 @@ impl Client {
         call: impl Future<Output = T>,
         stop: impl Future<Output = ()>,
     ) -> Option<T> {
-        let mut call = pin!(call);
-        tokio::select! {
-            biased;
-            done = &mut call => return Some(done),
-            () = stop => {}
-        }
-        while self.is_refreshing() {
-            tokio::select! {
-                done = &mut call => return Some(done),
-                () = tokio::time::sleep(REFRESH_PAUSE) => {}
-            }
-        }
-        None
+        unless_stopped(|| self.is_refreshing(), call, stop).await
     }
 
-    /// Wait for a running refresh to end, before the program does. Bounded.
+    /// Wait for a running refresh to end, before the program does. The
+    /// refresh's own time limit bounds it.
     pub(crate) async fn refresh_finished(&self) {
-        let ended = async {
-            while self.is_refreshing() {
-                tokio::time::sleep(REFRESH_PAUSE).await;
-            }
-        };
-        if tokio::time::timeout(REFRESH_LIMIT, ended).await.is_err() {
-            warn!("A token refresh is still running after {REFRESH_LIMIT:?}; not waiting for it");
+        while self.is_refreshing() {
+            tokio::time::sleep(REFRESH_PAUSE).await;
         }
     }
 
@@ -382,6 +362,37 @@ impl Client {
             .lock()
             .is_ok_and(|refused| refused.as_ref() == Some(session))
     }
+}
+
+/// `call`, dropped (`None`) once `stop` is done, but never while it renews the
+/// sign-in: the server may have replaced the refresh token already, and losing
+/// the new one signs the user out. It goes no further than that renewal, which
+/// has its own time limit.
+pub(crate) async fn unless_stopped<T>(
+    refreshing: impl Fn() -> bool,
+    call: impl Future<Output = T>,
+    stop: impl Future<Output = ()>,
+) -> Option<T> {
+    let mut call = pin!(call);
+    tokio::select! {
+        biased;
+        done = &mut call => return Some(done),
+        () = stop => {}
+    }
+    while refreshing() {
+        // Looked at after every poll, so nothing follows the renewal.
+        let step = poll_fn(|cx| match call.as_mut().poll(cx) {
+            Poll::Ready(done) => Poll::Ready(Some(done)),
+            Poll::Pending if refreshing() => Poll::Pending,
+            Poll::Pending => Poll::Ready(None),
+        });
+        tokio::select! {
+            ended = step => return ended,
+            // Another request's renewal doesn't wake this one.
+            () = tokio::time::sleep(REFRESH_PAUSE) => {}
+        }
+    }
+    None
 }
 
 /// `None`: the file still holds our session. `Some`: a newer one for the same

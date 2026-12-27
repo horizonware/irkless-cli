@@ -140,7 +140,7 @@ fn is_stale_sweep_project(project: &Project, now: DateTime<Utc>, days: u32) -> b
 }
 
 /// Whether the auto sweep would log anything: the caller queues it only
-/// then (an empty sweep would raise `sync.in_flight` with no push to clear it).
+/// then (an empty sweep would signal a push for nothing).
 pub(crate) fn has_stale_completions(
     tasks: &[Task],
     projects: &[Project],
