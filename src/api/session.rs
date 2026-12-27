@@ -137,6 +137,11 @@ impl Client {
         self.refreshing.load(Ordering::Relaxed) > 0
     }
 
+    /// The email this client signed in with.
+    pub(crate) fn signed_in_email(&self) -> Option<String> {
+        Some(self.loaded_session()?.email)
+    }
+
     /// The account whose stored session the server refused to renew.
     pub(crate) fn refused_account(&self) -> Option<String> {
         let refused = self.refused_session.lock().ok()?;

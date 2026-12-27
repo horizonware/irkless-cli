@@ -333,10 +333,7 @@ impl Client {
             .await?;
 
         if !resp.status().is_success() {
-            return Err(anyhow::anyhow!(
-                "Failed to get current user: {}",
-                resp.status()
-            ));
+            return Err(response_error("Fetch account", resp).await);
         }
 
         let user: User = body::read_json(resp).await?;

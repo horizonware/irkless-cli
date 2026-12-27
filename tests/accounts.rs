@@ -1,0 +1,378 @@
+//! One profile, two accounts: each keeps its own data. This drives the real
+//! binary against a local server.
+#![cfg(unix)]
+
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// A server with two accounts, `ann` and `bob`: `<name>@example.com`, id
+/// `<name>-id`, and one task on the server, `<name>-server`.
+struct Server {
+    base: String,
+    /// `/users/me` answers 503.
+    down: Arc<AtomicBool>,
+    writes: Arc<Mutex<Vec<String>>>,
+}
+
+fn name_in(text: &str) -> &'static str {
+    if text.contains("bob") { "bob" } else { "ann" }
+}
+
+fn answer(head: &str, body: &str, down: bool) -> (u16, Value) {
+    let path = head.split(' ').nth(1).unwrap_or_default();
+    if path.ends_with("/auth/cognito/login") {
+        let name = name_in(body);
+        let token = format!("token-{name}");
+        return (
+            200,
+            json!({"access_token": token, "id_token": token, "refresh_token": token, "expires_in": 3600}),
+        );
+    }
+    let bearer = head
+        .lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+        .unwrap_or_default();
+    let name = name_in(bearer);
+    if path.ends_with("/users/me") {
+        if down {
+            return (503, json!({}));
+        }
+        let email = format!("{name}@example.com");
+        return (200, json!({"id": format!("{name}-id"), "email": email}));
+    }
+    if path.ends_with("/sync/full") {
+        let task =
+            json!({"id": format!("{name}-server"), "title": format!("{name} on the server")});
+        return (
+            200,
+            json!({"tasks": [task], "projects": [], "areas": [], "tags": [], "collections": [],
+                   "plans": [], "serverTime": "2026-12-27T00:00:00Z"}),
+        );
+    }
+    (404, json!({}))
+}
+
+fn serve(mut socket: TcpStream, down: bool, writes: &Mutex<Vec<String>>) {
+    let mut text = Vec::new();
+    let mut buf = [0u8; 8192];
+    let (head, body) = loop {
+        let n = socket.read(&mut buf).unwrap_or(0);
+        text.extend_from_slice(&buf[..n]);
+        let seen = String::from_utf8_lossy(&text).into_owned();
+        if let Some((head, body)) = seen.split_once("\r\n\r\n") {
+            let length = head.lines().find_map(|l| {
+                let (key, value) = l.split_once(':')?;
+                let is_length = key.eq_ignore_ascii_case("content-length");
+                is_length.then(|| value.trim().parse::<usize>().unwrap())
+            });
+            if body.len() >= length.unwrap_or(0) {
+                break (head.to_string(), body.to_string());
+            }
+        }
+        if n == 0 {
+            return;
+        }
+    };
+    if head.starts_with("PUT") || head.starts_with("DELETE") {
+        writes.lock().unwrap().push(head.clone());
+    }
+    let (status, reply) = answer(&head, &body, down);
+    let reply = reply.to_string();
+    let _ = write!(
+        socket,
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{reply}",
+        reply.len()
+    );
+}
+
+impl Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        let down = Arc::new(AtomicBool::new(false));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let (is_down, seen) = (down.clone(), writes.clone());
+        std::thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                serve(socket, is_down.load(Ordering::Relaxed), &seen);
+            }
+        });
+        Self { base, down, writes }
+    }
+}
+
+/// A computer with one profile.
+struct Computer {
+    home: tempfile::TempDir,
+    server: Server,
+}
+
+struct Ran {
+    ok: bool,
+    printed: String,
+    said: String,
+}
+
+impl Computer {
+    fn new() -> Self {
+        let this = Self {
+            home: tempfile::TempDir::new().unwrap(),
+            server: Server::start(),
+        };
+        // Creates the profile.
+        this.run(&["tasks"]);
+        this
+    }
+
+    fn run(&self, args: &[&str]) -> Ran {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_irkless"))
+            .arg("--dev")
+            .args(args)
+            .env("HOME", self.home.path())
+            .env("IRKLESS_DEV_API_URL", &self.server.base)
+            .env("NO_PROXY", "*")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A command that doesn't read it may be gone already.
+        let _ = child.stdin.take().unwrap().write_all(b"secret");
+        let output = child.wait_with_output().unwrap();
+        Ran {
+            ok: output.status.success(),
+            printed: String::from_utf8_lossy(&output.stdout).into_owned(),
+            said: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
+    fn profile(&self) -> PathBuf {
+        self.home.path().join(".irkless/profiles/default")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.profile().join("data/dev")
+    }
+
+    fn edit(path: &Path, change: impl FnOnce(&mut Value)) {
+        let mut json: Value = std::fs::read_to_string(path)
+            .map(|text| serde_json::from_str(&text).unwrap())
+            .unwrap_or(json!({}));
+        change(&mut json);
+        std::fs::write(path, json.to_string()).unwrap();
+    }
+
+    fn username(&self) -> Value {
+        let text = std::fs::read_to_string(self.profile().join("profile.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["username"].clone()
+    }
+
+    /// `irkless login`, typing in this account's email. The prompt needs a
+    /// terminal, so the saved username stands in for it when `typed` is off.
+    fn login(&self, name: &str) -> Ran {
+        let email = format!("{name}@example.com");
+        Self::edit(&self.profile().join("profile.json"), |p| {
+            p["username"] = json!(email);
+        });
+        self.run(&["--credential-stdin", "login"])
+    }
+
+    /// A stored sign-in, as `irkless login` of an older version left it.
+    fn signed_in_before(&self, name: &str, username: Option<&str>) {
+        let token = format!("token-{name}");
+        let session = json!({"email": format!("{name}@example.com"), "access_token": token,
+            "id_token": token, "refresh_token": token, "expires_at": 9_999_999_999_i64});
+        std::fs::write(self.profile().join("auth.dev.json"), session.to_string()).unwrap();
+        Self::edit(&self.profile().join("profile.json"), |p| {
+            p["username"] = json!(username);
+        });
+    }
+
+    /// The titles `irkless tasks` lists.
+    fn titles(&self, args: &[&str]) -> Vec<String> {
+        let ran = self.run(&[&["tasks", "--format", "json"], args].concat());
+        assert!(ran.ok, "{}", ran.said);
+        let rows: Value = serde_json::from_str(&ran.printed).unwrap();
+        let rows = rows.as_array().or_else(|| rows["tasks"].as_array());
+        let mut titles: Vec<String> = rows
+            .unwrap()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap().to_string())
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    /// Add a task that hasn't been synced yet.
+    fn add_unsynced(&self, id: &str) {
+        let path = self.data().join("tasks.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "[]".to_string());
+        let mut rows: Value = serde_json::from_str(&text).unwrap();
+        rows.as_array_mut().unwrap().push(json!({
+            "id": id, "title": format!("{id} unsynced"),
+            "_sync": {"syncState": "new", "lastSyncedAt": null,
+                      "locallyModifiedAt": "2026-12-27T00:00:00Z"}
+        }));
+        std::fs::write(&path, rows.to_string()).unwrap();
+    }
+
+    /// Make the cache one that an older version wrote.
+    fn forget_owner(&self) {
+        Self::edit(&self.data().join("sync_state.json"), |s| {
+            let state = s.as_object_mut().unwrap();
+            state.retain(|key, _| !key.starts_with("owner"));
+        });
+    }
+}
+
+fn all_text(dir: &Path) -> String {
+    let mut text = String::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        text += &if entry.path().is_dir() {
+            all_text(&entry.path())
+        } else {
+            std::fs::read_to_string(entry.path()).unwrap_or_default()
+        };
+    }
+    text
+}
+
+fn assert_private(dir: &Path) {
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(dir), 0o700, "{}", dir.display());
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if entry.path().is_dir() {
+            assert_private(&entry.path());
+        } else {
+            assert_eq!(mode(&entry.path()), 0o600, "{}", entry.path().display());
+        }
+    }
+}
+
+#[test]
+fn another_accounts_unsynced_task_is_neither_shown_nor_lost() {
+    let pc = Computer::new();
+    pc.login("ann");
+    assert_eq!(pc.titles(&["--sync"]), ["ann on the server"]);
+    pc.add_unsynced("ann-new");
+    std::fs::write(pc.data().join("set_aside.jsonl"), "{\"ann\":1}\n").unwrap();
+
+    let login = pc.login("bob");
+    assert!(login.ok, "{}", login.said);
+    for part in ["ann@example.com", "1 unsynced change", "other-accounts"] {
+        assert!(login.printed.contains(part), "{part}: {}", login.printed);
+    }
+    assert!(!all_text(&pc.data()).contains("ann"));
+    assert_private(&pc.profile().join("other-accounts"));
+    assert_eq!(pc.titles(&[]), [""; 0]);
+    assert_eq!(pc.titles(&["--sync"]), ["bob on the server"]);
+    assert!(
+        !pc.run(&["tasks", "--sync"]).said.contains("ann"),
+        "told once"
+    );
+    pc.add_unsynced("bob-new");
+
+    let back = pc.login("ann");
+    assert!(back.printed.contains("is back"), "{}", back.printed);
+    assert_eq!(pc.titles(&[]), ["ann on the server", "ann-new unsynced"]);
+    assert_eq!(
+        pc.titles(&["--sync"]),
+        ["ann on the server", "ann-new unsynced"]
+    );
+    assert!(pc.data().join("set_aside.jsonl").exists());
+    assert!(!all_text(&pc.data()).contains("bob"));
+
+    pc.login("bob");
+    assert_eq!(pc.titles(&[]), ["bob on the server", "bob-new unsynced"]);
+    assert_eq!(*pc.server.writes.lock().unwrap(), [""; 0]);
+}
+
+#[test]
+fn signing_in_to_the_same_account_again_changes_nothing() {
+    let pc = Computer::new();
+    pc.login("ann");
+    pc.titles(&["--sync"]);
+    pc.add_unsynced("ann-new");
+    pc.run(&["logout"]);
+
+    let login = pc.login("ann");
+
+    assert!(!login.printed.contains("other-accounts"));
+    assert!(!pc.profile().join("other-accounts").exists());
+    assert_eq!(pc.titles(&[]), ["ann on the server", "ann-new unsynced"]);
+}
+
+/// A cache from an older version doesn't say whose it is; the saved username
+/// is the only evidence.
+#[test]
+fn an_old_cache_goes_to_the_account_whose_username_was_saved() {
+    for (username, adopted) in [
+        (Some("ANN@example.com"), true),
+        (Some("bob@example.com"), false),
+        (None, false),
+    ] {
+        let pc = Computer::new();
+        pc.add_unsynced("old");
+        pc.signed_in_before("ann", username);
+
+        let titles = pc.titles(&["--sync"]);
+
+        let mine = titles.contains(&"old unsynced".to_string());
+        assert_eq!(mine, adopted, "{username:?}: {titles:?}");
+        assert!(titles.contains(&"ann on the server".to_string()));
+        assert!(all_text(&pc.profile()).contains("old unsynced"));
+        if username == Some("bob@example.com") {
+            pc.login("bob");
+            assert_eq!(pc.titles(&[]), ["old unsynced"], "back to its owner");
+        }
+    }
+}
+
+/// Until the server has said which account this is, nothing is merged, and
+/// the other account's data isn't shown either.
+#[test]
+fn without_the_accounts_id_nothing_moves_and_nothing_is_merged() {
+    let pc = Computer::new();
+    pc.add_unsynced("old");
+    pc.signed_in_before("ann", Some("ann@example.com"));
+    pc.forget_owner();
+    pc.server.down.store(true, Ordering::Relaxed);
+
+    assert!(!pc.run(&["tasks", "--sync"]).ok);
+    assert_eq!(pc.titles(&[]), ["old unsynced"], "local work goes on");
+
+    pc.signed_in_before("bob", Some("ann@example.com"));
+    assert!(!pc.run(&["tasks", "--sync"]).ok);
+    let cached = pc.run(&["tasks"]);
+    assert!(!cached.ok && !cached.printed.contains("old"));
+    assert!(cached.said.contains("ann@example.com"), "{}", cached.said);
+
+    pc.server.down.store(false, Ordering::Relaxed);
+    assert_eq!(pc.titles(&["--sync"]), ["bob on the server"]);
+}
+
+/// A state file that can't be read is not "no owner".
+#[test]
+fn an_unreadable_sync_state_stops_the_sync_and_is_kept() {
+    let pc = Computer::new();
+    pc.login("ann");
+    pc.titles(&["--sync"]);
+    let state = pc.data().join("sync_state.json");
+    std::fs::write(&state, "{not json").unwrap();
+    pc.signed_in_before("bob", Some("bob@example.com"));
+
+    let ran = pc.run(&["tasks", "--sync"]);
+
+    assert!(!ran.ok);
+    assert!(ran.said.contains("sync_state.json"), "{}", ran.said);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), "{not json");
+    assert!(all_text(&pc.data()).contains("ann on the server"));
+    assert_eq!(pc.username(), "bob@example.com");
+}
