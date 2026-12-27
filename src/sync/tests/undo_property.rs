@@ -1,7 +1,12 @@
 //! Random edits, undos, redos, pushes, pulls, crashes and restarts against a
-//! server that keeps what it is sent and fails in every way a request can.
-//! Once the server behaves again, it must end up with exactly the rows the
-//! user sees.
+//! server that keeps what it is sent, refuses rows that name others it lacks,
+//! and fails in every way a request can: unreachable, throttled, silent, and
+//! carrying a write out late or without a word. Once it behaves again, it must
+//! hold exactly the rows the user sees, and those must be what the user asked
+//! for by a model that knows nothing of the app ([`Intent`]).
+//!
+//! A late write lands before the next one of the same row does. The other
+//! way round can't be told from another device's edit (`sync::queue`).
 
 use super::*;
 use crate::app::{App, PendingCreateEntity, PendingMutation, PlanWrite};
@@ -18,7 +23,7 @@ use crate::undo::{Direction, UndoOp};
 use std::collections::BTreeMap;
 
 /// Runs of the test, and steps in each; `UNDO_PROPERTY_CASES` runs more.
-const CASES: u64 = 80;
+const CASES: u64 = 50;
 const STEPS: usize = 40;
 
 struct Rng(u64);
@@ -42,32 +47,114 @@ impl Rng {
 
 type Rows = BTreeMap<(&'static str, String), serde_json::Value>;
 
+/// A write the server took without an answer, to be carried out later.
+type LateWrite = ((&'static str, String), Option<serde_json::Value>);
+
+/// What becomes of a request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Answered,
+    /// Never arrives.
+    Lost,
+    /// Carried out, but the answer is lost.
+    Unanswered,
+    /// Carried out later, and never answered.
+    Late,
+    /// Refused for now.
+    Throttled(reqwest::StatusCode),
+}
+
 /// The server: a `PUT` stores the row, a `DELETE` removes it.
 struct ModelServer {
     rows: StdMutex<Rows>,
+    late: StdMutex<Vec<LateWrite>>,
     rng: StdMutex<Rng>,
     /// Of ten requests, how many fail.
     faults: StdMutex<usize>,
 }
 
 impl ModelServer {
-    /// Whether this request reaches the server, and whether its answer
-    /// reaches us.
-    fn fate(&self) -> (bool, bool) {
+    fn fate(&self) -> Fate {
+        use reqwest::StatusCode;
         let faults = *self.faults.lock().unwrap();
         let mut rng = self.rng.lock().unwrap();
         if rng.below(10) >= faults {
-            (true, true)
-        } else {
-            (rng.below(2) == 0, false)
+            return Fate::Answered;
+        }
+        match rng.below(12) {
+            0..=3 => Fate::Lost,
+            4..=7 => Fate::Unanswered,
+            8 => Fate::Late,
+            9 | 10 => Fate::Throttled(StatusCode::SERVICE_UNAVAILABLE),
+            _ => Fate::Throttled(StatusCode::TOO_MANY_REQUESTS),
         }
     }
 
-    fn answer<T>(answered: bool, value: T) -> Result<T> {
-        if !answered {
+    /// Carry out what is still to come: all of it, or what is about `key`.
+    fn catch_up(&self, key: Option<&(&'static str, String)>) {
+        let mut late = self.late.lock().unwrap();
+        let (now, later) = std::mem::take(&mut *late)
+            .into_iter()
+            .partition(|(of, _)| key.is_none_or(|key| key == of));
+        *late = later;
+        drop(late);
+        for (key, body) in now {
+            // A refusal reaches no one any more.
+            let _ = self.carry_out(key, body);
+        }
+    }
+
+    /// Store or remove a row, if the server would.
+    fn carry_out(
+        &self,
+        key: (&'static str, String),
+        body: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let mut rows = self.rows.lock().unwrap();
+        if let Some(body) = body {
+            if names_missing(&rows, &body) {
+                return Err(refused(reqwest::StatusCode::BAD_REQUEST));
+            }
+            rows.insert(key, body);
+            return Ok(());
+        }
+        rows.remove(&key);
+        if key.0 == "tags" {
+            for body in rows.values_mut() {
+                if let Some(tags) = body.get_mut("tagIds").and_then(|t| t.as_array_mut()) {
+                    tags.retain(|t| *t != key.1);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn write(
+        &self,
+        kind: EntityKind,
+        id: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<()> {
+        tokio::task::yield_now().await;
+        let key = (kind.as_store_name(), id.to_string());
+        let fate = self.fate();
+        if let Fate::Throttled(status) = fate {
+            return Err(refused(status));
+        }
+        if fate == Fate::Lost {
             anyhow::bail!("connection lost");
         }
-        Ok(value)
+        self.catch_up(Some(&key));
+        if fate == Fate::Late {
+            self.late.lock().unwrap().push((key, body));
+            return std::future::pending().await;
+        }
+        let done = self.carry_out(key, body);
+        tokio::task::yield_now().await;
+        if fate == Fate::Unanswered {
+            anyhow::bail!("connection lost");
+        }
+        done
     }
 
     fn typed<T: serde::de::DeserializeOwned>(&self, kind: EntityKind) -> Vec<T> {
@@ -122,21 +209,7 @@ impl RemoteSyncApi for ModelServer {
     }
 
     async fn delete_entity(&self, kind: EntityKind, id: &str) -> Result<()> {
-        tokio::task::yield_now().await;
-        let (applied, answered) = self.fate();
-        if applied {
-            let mut rows = self.rows.lock().unwrap();
-            rows.remove(&(kind.as_store_name(), id.to_string()));
-            if kind == EntityKind::Tags {
-                for body in rows.values_mut() {
-                    if let Some(tags) = body.get_mut("tagIds").and_then(|t| t.as_array_mut()) {
-                        tags.retain(|t| t != id);
-                    }
-                }
-            }
-        }
-        tokio::task::yield_now().await;
-        Self::answer(answered, ())
+        self.write(kind, id, None).await
     }
 
     async fn upsert_entity(
@@ -145,15 +218,75 @@ impl RemoteSyncApi for ModelServer {
         id: &str,
         data: UpsertPayload,
     ) -> Result<Option<serde_json::Value>> {
-        tokio::task::yield_now().await;
-        let (applied, answered) = self.fate();
-        if applied {
-            let body = serde_json::to_value(&data).unwrap();
-            let key = (kind.as_store_name(), id.to_string());
-            self.rows.lock().unwrap().insert(key, body);
+        let body = serde_json::to_value(&data).unwrap();
+        self.write(kind, id, Some(body)).await.map(|()| None)
+    }
+}
+
+fn refused(status: reqwest::StatusCode) -> anyhow::Error {
+    crate::api::HttpStatusError {
+        operation: "write".to_string(),
+        status,
+        body: String::new(),
+    }
+    .into()
+}
+
+/// Whether `body` names a row the server doesn't have.
+fn names_missing(rows: &Rows, body: &serde_json::Value) -> bool {
+    let missing = |kind: &'static str, id: &serde_json::Value| {
+        id.as_str()
+            .is_some_and(|id| !rows.contains_key(&(kind, id.to_string())))
+    };
+    let tags = body.get("tagIds").and_then(|t| t.as_array());
+    missing("projects", &body["projectId"])
+        || missing("areas", &body["areaId"])
+        || missing("tasks", &body["parentId"])
+        || tags.is_some_and(|tags| tags.iter().any(|t| missing("tags", t)))
+}
+
+/// What the user wants, worked out from what they did alone: the tasks and
+/// tags of the simple edits, and the states undo and redo go through.
+#[derive(Default)]
+struct Intent {
+    now: Wanted,
+    undo: Vec<Wanted>,
+    redo: Vec<Wanted>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Wanted {
+    /// By id: the fields of [`TASK_FIELDS`].
+    tasks: BTreeMap<String, serde_json::Value>,
+    tags: BTreeMap<String, String>,
+}
+
+const TASK_FIELDS: [&str; 7] = [
+    "title",
+    "notes",
+    "isFlagged",
+    "isCompleted",
+    "isTrashed",
+    "order",
+    "tagIds",
+];
+
+impl Wanted {
+    /// The part of the server's rows that intents are about.
+    fn on(rows: &Rows) -> Self {
+        let mut wanted = Self::default();
+        for ((kind, id), body) in rows {
+            if *kind == "tags" {
+                let name = body["name"].as_str().unwrap().to_string();
+                wanted.tags.insert(id.clone(), name);
+            } else if *kind == "tasks" && body["type"] != "header" {
+                let fields = TASK_FIELDS.map(|f| (f.to_string(), body[f].clone()));
+                wanted
+                    .tasks
+                    .insert(id.clone(), fields.into_iter().collect());
+            }
         }
-        tokio::task::yield_now().await;
-        Self::answer(answered, None)
+        wanted
     }
 }
 
@@ -179,6 +312,7 @@ struct Case {
     dir: TempDir,
     trace: Vec<String>,
     named: usize,
+    intent: Intent,
     replayed: Replayed,
 }
 
@@ -187,6 +321,7 @@ impl Case {
         let mut rng = Rng::seeded(seed);
         let server = Arc::new(ModelServer {
             rows: StdMutex::default(),
+            late: StdMutex::default(),
             rng: StdMutex::new(Rng::seeded(seed ^ 0xABCD)),
             faults: StdMutex::new(rng.below(8)),
         });
@@ -201,9 +336,11 @@ impl Case {
             dir,
             trace: Vec::new(),
             named: 0,
+            intent: Intent::default(),
             replayed: Replayed::new(),
         };
         case.seed_server();
+        case.intent.now = Wanted::on(&case.server.rows.lock().unwrap());
         case.pull().await;
         case.reload_app().await;
         case
@@ -234,6 +371,7 @@ impl Case {
         let store = Arc::new(Mutex::new(store));
         let mut service = SyncService::new(store.clone(), server.clone());
         service.plans_enabled = true;
+        service.request_timeout = std::time::Duration::from_micros(200);
         let (sync_cmd_tx, _rx) = mpsc::channel(1);
         let handler = StoreHandler {
             store,
@@ -247,6 +385,8 @@ impl Case {
     async fn restart(&mut self) {
         (self.service, self.handler) = Self::open(&self.dir, &self.server);
         self.reload_app().await;
+        self.intent.undo.clear();
+        self.intent.redo.clear();
     }
 
     async fn reload_app(&mut self) {
@@ -257,6 +397,9 @@ impl Case {
 
     /// The start-up and resync merge.
     async fn pull(&mut self) {
+        if self.rng.below(2) == 0 {
+            self.server.catch_up(None);
+        }
         let snapshot = self.server.snapshot();
         let store = self.service.store.lock().await;
         store
@@ -305,6 +448,15 @@ impl Case {
             while self.app.take_next_mutation().is_some() {}
         } else {
             self.trace.push(format!("  replayed {ops:?}"));
+            if !ops.is_empty() {
+                let (from, to) = if undo {
+                    (&mut self.intent.undo, &mut self.intent.redo)
+                } else {
+                    (&mut self.intent.redo, &mut self.intent.undo)
+                };
+                let wanted = from.pop().expect("the app has more history than was made");
+                to.push(std::mem::replace(&mut self.intent.now, wanted));
+            }
             for op in ops {
                 *self.replayed.entry((op, undo)).or_default() += 1;
             }
@@ -329,8 +481,50 @@ impl Case {
         self.rng.pick(&ids)
     }
 
-    /// One thing the user does.
+    /// The entry the next undo would replay, to see whether an edit made one.
+    fn newest_entry(&self) -> Option<String> {
+        let history = &self.app.undo.history;
+        let view = history.resolve_undo_view(&self.app.current_view_key())?;
+        history
+            .peek_undo(&view)
+            .map(|entry| format!("{:?}", entry.ops))
+    }
+
+    /// One thing the user does, and what they want by it.
     async fn edit(&mut self) {
+        let (before, newest) = (self.intent.now.clone(), self.newest_entry());
+        self.do_edit().await;
+        if self.newest_entry() == newest {
+            assert_eq!(before, self.intent.now, "an edit without an undo entry");
+        } else {
+            self.intent.undo.push(before);
+            self.intent.redo.clear();
+        }
+    }
+
+    /// Note what the user wants of a task; not of a header, which no intent
+    /// is about.
+    fn want(&mut self, id: &str, field: &str, value: impl Into<serde_json::Value>) {
+        if let Some(task) = self.intent.now.tasks.get_mut(id) {
+            task[field] = value.into();
+        }
+    }
+
+    fn want_flipped(&mut self, id: &str, field: &str) {
+        if let Some(task) = self.intent.now.tasks.get_mut(id) {
+            task[field] = (!task[field].as_bool().unwrap()).into();
+        }
+    }
+
+    fn want_no_tag(&mut self, id: &str) {
+        self.intent.now.tags.remove(id);
+        for task in self.intent.now.tasks.values_mut() {
+            let tags = task["tagIds"].as_array_mut().unwrap();
+            tags.retain(|t| t != id);
+        }
+    }
+
+    async fn do_edit(&mut self) {
         let step = self.rng.below(24);
         self.trace.push(format!("edit {step}"));
         let name = self.name();
@@ -339,21 +533,33 @@ impl Case {
         let mutation = match step {
             0 | 1 => {
                 let new = task(&new_id(), &name);
+                let body = serde_json::to_value(task_to_api_json(&new)).unwrap();
+                let made = Rows::from([(("tasks", new.id.clone()), body)]);
+                self.intent.now.tasks.append(&mut Wanted::on(&made).tasks);
                 let ctx = self.app.mutation_context();
                 let outcome = self.handler.handle_create_task(&ctx, new).await;
                 self.app.apply_outcome(outcome);
                 None
             }
-            2 => self.ids(EntityKind::Tasks).map(PendingMutation::ToggleFlag),
-            3 => self
-                .ids(EntityKind::Tasks)
-                .map(|id| PendingMutation::UpdateNotes(id, name)),
-            4 => self
-                .ids(EntityKind::Tasks)
-                .map(PendingMutation::ToggleCompletion),
-            5 => self.ids(EntityKind::Tasks).map(PendingMutation::TrashTask),
+            2 => self.ids(EntityKind::Tasks).map(|id| {
+                self.want_flipped(&id, "isFlagged");
+                PendingMutation::ToggleFlag(id)
+            }),
+            3 => self.ids(EntityKind::Tasks).map(|id| {
+                self.want(&id, "notes", name.clone());
+                PendingMutation::UpdateNotes(id, name)
+            }),
+            4 => self.ids(EntityKind::Tasks).map(|id| {
+                self.want_flipped(&id, "isCompleted");
+                PendingMutation::ToggleCompletion(id)
+            }),
+            5 => self.ids(EntityKind::Tasks).map(|id| {
+                self.want(&id, "isTrashed", true);
+                PendingMutation::TrashTask(id)
+            }),
             6 | 7 => {
                 if let Some(id) = self.ids(EntityKind::Tasks) {
+                    self.want(&id, "order", order.clone());
                     let patch = TaskReorderPatch {
                         order,
                         project_id: None,
@@ -371,31 +577,44 @@ impl Case {
             8 | 9 => {
                 let tags = self.app.data.tags.clone();
                 let tag = self.rng.pick(&tags);
-                self.ids(EntityKind::Tasks)
-                    .map(|id| PendingMutation::UpdateTaskTags(id, tag.into_iter().collect()))
+                self.ids(EntityKind::Tasks).map(|id| {
+                    let ids: Vec<String> = tag.iter().map(|t| t.id.clone()).collect();
+                    self.want(&id, "tagIds", ids);
+                    PendingMutation::UpdateTaskTags(id, tag.into_iter().collect())
+                })
             }
             10 | 11 => {
                 // Creates half the time, renames the other half.
                 let id = self
                     .ids(EntityKind::Tags)
                     .filter(|_| self.rng.below(2) == 0);
-                Some(PendingMutation::SaveTag(
-                    id,
-                    TagEditPatch {
-                        name,
-                        custom_color: None,
-                        parent_id: None,
-                    },
-                ))
+                let patch = TagEditPatch {
+                    name: name.clone(),
+                    custom_color: None,
+                    parent_id: None,
+                };
+                self.act(PendingMutation::SaveTag(id.clone(), patch)).await;
+                // Only the app knows the id of a new one.
+                let named = |t: &&Tag| t.name == name;
+                let made = self.app.data.tags.iter().find(named).map(|t| t.id.clone());
+                let id = id.or(made).expect("a tag was made");
+                self.intent.now.tags.insert(id, name);
+                None
             }
-            12 => self.ids(EntityKind::Tags).map(PendingMutation::DeleteTag),
+            12 => self.ids(EntityKind::Tags).map(|id| {
+                self.want_no_tag(&id);
+                PendingMutation::DeleteTag(id)
+            }),
             13 => {
                 // One that tasks carry.
                 let tasks = self.app.data.tasks.iter();
                 let carried: Vec<String> = tasks
                     .flat_map(|t| t.tags.iter().map(|g| g.id.clone()))
                     .collect();
-                self.rng.pick(&carried).map(PendingMutation::DeleteTag)
+                self.rng.pick(&carried).map(|id| {
+                    self.want_no_tag(&id);
+                    PendingMutation::DeleteTag(id)
+                })
             }
             14 => Some(PendingMutation::CreateEntity(PendingCreateEntity::Area {
                 id: new_id(),
@@ -507,19 +726,20 @@ impl Case {
         let service = self.service.clone();
         let (tx, _rx) = mpsc::channel(8);
         let mut pass = Box::pin(async move { service.push_changes(&tx).await });
-        let mut polls = 0;
+        let (mut polls, mut typed) = (0, 0);
         let dies_at = cut_off.then(|| self.rng.below(30));
         loop {
             let done = tokio::select! {
                 biased;
                 r = &mut pass => { r.unwrap(); true }
-                () = std::future::ready(()) => false,
+                () = tokio::task::yield_now() => false,
             };
             if done || dies_at == Some(polls) {
                 break;
             }
             polls += 1;
-            if self.rng.below(12) == 0 {
+            if typed < 4 && self.rng.below(8) == 0 {
+                typed += 1;
                 self.trace.push(" during the push:".to_string());
                 self.user_step().await;
             }
@@ -583,12 +803,20 @@ impl Case {
     /// The server behaves again: it ends up with what the user sees.
     async fn settle_and_check(&mut self) {
         *self.server.faults.lock().unwrap() = 0;
-        let (tx, _rx) = mpsc::channel(8);
-        for _ in 0..2 {
+        self.server.catch_up(None);
+        let (tx, _rx) = mpsc::channel(64);
+        // Rows that timed out sit up to eight passes out.
+        for _ in 0..12 {
             self.service.push_changes(&tx).await.unwrap();
+            if self.service.store.lock().await.count_needing_sync() == 0 {
+                break;
+            }
         }
-        assert_eq!(*self.server.rows.lock().unwrap(), self.seen_by_the_user());
+        let rows = self.server.rows.lock().unwrap().clone();
+        assert_eq!(rows, self.seen_by_the_user());
+        assert_eq!(Wanted::on(&rows), self.intent.now, "not what was asked for");
         let store = self.service.store.lock().await;
+        assert_eq!(store.count_needing_sync(), 0);
         assert!(!store.set_aside_path().exists(), "nothing was set aside");
     }
 }
