@@ -49,9 +49,12 @@ const SYNC_INTERVAL_SECS: u64 = 30;
 /// Resyncs in a row that rows which did not get through may put off.
 const MAX_RESYNCS_DEFERRED: u32 = 2;
 
-/// How long quitting may take: the sync cycle that is running, if any, and
-/// the final push together, and the rest of a sign-in renewal at most. What
-/// isn't sent by then goes the next time.
+/// How long the sync may go on once the app has stopped taking input: the
+/// cycle that is running, if any, and the final push together, and the rest of
+/// a sign-in renewal at most. What isn't sent by then goes the next time.
+/// Before that, the app waits for its queued changes. Each wait for a push is
+/// bounded (`PushGate`), but there can be several: up to a request's time limit
+/// for roughly every 20 entries queued, as a pass holds off for two seconds only.
 const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Messages from the sync task to the TUI.

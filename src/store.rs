@@ -39,7 +39,9 @@ mod trash_sweep;
 /// An entity the store keeps in its own JSON file. The file comes from the
 /// type, so no caller can pair a type with another kind's file. Implemented
 /// by `batch::batched!`, next to the batch slots.
-pub(crate) trait StoredEntity: HasId + Clone + Serialize + DeserializeOwned {
+pub(crate) trait StoredEntity:
+    HasId + Clone + Serialize + DeserializeOwned + 'static
+{
     const KIND: EntityKind;
 }
 
@@ -312,6 +314,7 @@ impl Store {
     /// on the server and is dropped, and so is an edited one once its edit is
     /// set aside. A repeated id counts once, the last row winning.
     pub(crate) fn merge_snapshot<T: StoredEntity>(&self, server_entities: Vec<T>) -> Result<()> {
+        self.forget_unlinked(&server_entities)?;
         let existing: Vec<WithSync<T>> = self.load()?;
         let mut unpushed: HashMap<&str, &WithSync<T>> = HashMap::new();
         for local in existing.iter().filter(|e| e.sync.needs_sync()) {
@@ -372,6 +375,7 @@ impl Store {
         if server_delta.is_empty() {
             return Ok(());
         }
+        self.forget_unlinked(&server_delta)?;
 
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let mut position: HashMap<String, usize> = HashMap::with_capacity(entities.len());
