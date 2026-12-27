@@ -4,6 +4,9 @@
 //! downloaded and then given its name. A name that is taken, by a file or by
 //! a symlink, is never replaced or followed: the next free `name (2).ext` is
 //! used, and the caller says which. Nothing is opened or made executable.
+//!
+//! A process killed meanwhile leaves its temp file. Nothing sweeps those up: a
+//! name is no proof that a file in the user's own folder is ours to delete.
 
 use std::fs;
 use std::io::{ErrorKind, Write};
