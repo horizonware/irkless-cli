@@ -4,11 +4,14 @@ use super::Client;
 use crate::environment::Environment;
 use crate::fs_security::{ensure_private_dir, remove_leftover_temps, replace_private_file};
 use anyhow::{Context, Result};
+use log::warn;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AuthSession {
     pub email: String,
     pub access_token: String,
@@ -30,7 +33,22 @@ impl AuthSession {
     }
 }
 
+/// What the auth file holds, seen from a session loaded from it earlier.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Stored {
+    /// That very session.
+    Same,
+    /// Another session of the same account: refreshed or signed in again by
+    /// another process.
+    Newer(AuthSession),
+    /// Nothing: signed out.
+    Gone,
+    /// Another account's session.
+    OtherAccount,
+}
+
 pub(crate) struct TokenStore {
+    /// `None`: the default directory.
     token_dir: Option<PathBuf>,
 }
 
@@ -45,8 +63,10 @@ impl TokenStore {
         }
     }
 
+    /// Store a new sign-in over whatever is there.
     pub(crate) fn save_auth_session(&self, env: &Environment, session: &AuthSession) -> Result<()> {
         let token_dir = self.resolved_token_dir()?;
+        let _lock = lock_auth(&token_dir, env)?;
         save_auth_session_at(&token_dir, env, session)
     }
 
@@ -55,10 +75,50 @@ impl TokenStore {
         load_auth_session_at(&token_dir, env)
     }
 
+    /// How the stored session relates to `ours`.
+    pub(crate) fn compare(&self, env: &Environment, ours: &AuthSession) -> Result<Stored> {
+        let token_dir = self.resolved_token_dir()?;
+        compare_at(&token_dir, env, ours)
+    }
+
+    /// Store `next`, but only if the file still holds `ours` (the answer is
+    /// then [`Stored::Same`]); otherwise change nothing. Check and write are
+    /// one step for every process using this lock.
+    pub(crate) fn replace_if_current(
+        &self,
+        env: &Environment,
+        ours: &AuthSession,
+        next: &AuthSession,
+    ) -> Result<Stored> {
+        let token_dir = self.resolved_token_dir()?;
+        let _lock = lock_auth(&token_dir, env)?;
+        let stored = compare_at(&token_dir, env, ours)?;
+        if stored == Stored::Same {
+            save_auth_session_at(&token_dir, env, next)?;
+        }
+        Ok(stored)
+    }
+
+    /// Delete the stored session, but only if it is still `ours`.
+    pub(crate) fn delete_if_current(
+        &self,
+        env: &Environment,
+        ours: &AuthSession,
+    ) -> Result<Stored> {
+        let token_dir = self.resolved_token_dir()?;
+        let _lock = lock_auth(&token_dir, env)?;
+        let stored = compare_at(&token_dir, env, ours)?;
+        if stored == Stored::Same {
+            delete_auth_session_at(&token_dir, env)?;
+        }
+        Ok(stored)
+    }
+
     /// Forget the stored session for `env`. Idempotent — signing out of an
     /// environment that was never signed in to is not an error.
     pub(crate) fn delete_auth_session(&self, env: &Environment) -> Result<()> {
         let token_dir = self.resolved_token_dir()?;
+        let _lock = lock_auth(&token_dir, env)?;
         delete_auth_session_at(&token_dir, env)
     }
 
@@ -70,6 +130,54 @@ impl TokenStore {
             default_token_dir()
         }
     }
+}
+
+/// How long to wait for another process to finish with the auth file. It is
+/// only ever locked for a read and a write, never across a network call.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Take the lock that makes a check of the auth file and the change that
+/// depends on it one step across processes. Released when the returned file
+/// is dropped. The lock file itself is never deleted: a second one would be a
+/// second lock. `None`: this filesystem has no file locks, so a change made
+/// by another process between the check and the write can be overwritten.
+fn lock_auth(token_dir: &Path, env: &Environment) -> Result<Option<File>> {
+    let path = token_dir.join(format!("auth.{}.lock", env.label()));
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options
+        .open(&path)
+        .with_context(|| format!("Failed to open {}", path.display()))?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => {
+                anyhow::bail!(
+                    "another irkless process is holding this profile's sign-in ({}); try again",
+                    path.display()
+                );
+            }
+            Err(TryLockError::Error(e)) => {
+                warn!("No file lock on {}: {e}", path.display());
+                return Ok(None);
+            }
+        }
+    }
+}
+
+fn compare_at(token_dir: &Path, env: &Environment, ours: &AuthSession) -> Result<Stored> {
+    Ok(match load_auth_session_at(token_dir, env)? {
+        None => Stored::Gone,
+        Some(stored) if stored == *ours => Stored::Same,
+        Some(stored) if stored.email.eq_ignore_ascii_case(&ours.email) => Stored::Newer(stored),
+        Some(_) => Stored::OtherAccount,
+    })
 }
 
 pub(crate) fn load_client_auth(client: &Client, env: &Environment) -> Result<bool> {
@@ -85,10 +193,14 @@ pub(crate) fn load_auth_session_at(
     env: &Environment,
 ) -> Result<Option<AuthSession>> {
     let path = auth_path_in(token_dir, env)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(&path)?;
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("Failed to read auth session: {}", path.display()));
+        }
+    };
     let session = serde_json::from_str(&text)
         .with_context(|| format!("Failed to parse auth session: {}", path.display()))?;
     Ok(Some(session))
@@ -99,12 +211,13 @@ pub(crate) fn load_auth_session_at(
 /// the caller asked for the session to be gone, and it is.
 pub(crate) fn delete_auth_session_at(token_dir: &Path, env: &Environment) -> Result<()> {
     let path = auth_path_in(token_dir, env)?;
-    if path.exists() {
-        fs::remove_file(&path)
-            .with_context(|| format!("Failed to remove auth session: {}", path.display()))?;
-    }
     remove_leftover_temps(&path);
-    Ok(())
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("Failed to remove auth session: {}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn save_auth_session_at(
@@ -225,6 +338,70 @@ mod tests {
         delete_auth_session_at(dir.path(), &Environment::Qa).unwrap();
 
         assert!(!leftover.exists());
+    }
+
+    fn session(email: &str, access: &str) -> AuthSession {
+        AuthSession {
+            email: email.to_string(),
+            access_token: access.to_string(),
+            id_token: None,
+            refresh_token: Some("refresh".to_string()),
+            expires_at: 1,
+        }
+    }
+
+    #[test]
+    fn conditional_changes_touch_only_the_session_they_were_based_on() {
+        let env = Environment::Qa;
+        let ours = session("me@example.com", "ours");
+        let next = session("me@example.com", "next");
+        let newer = session("ME@example.com", "newer");
+        let other = session("you@example.com", "other");
+        for (on_disk, expected) in [
+            (None, Stored::Gone),
+            (Some(&newer), Stored::Newer(newer.clone())),
+            (Some(&other), Stored::OtherAccount),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let store = TokenStore::at(dir.path().to_path_buf());
+            if let Some(session) = on_disk {
+                store.save_auth_session(&env, session).unwrap();
+            }
+            assert_eq!(store.compare(&env, &ours).unwrap(), expected);
+            let replaced = store.replace_if_current(&env, &ours, &next).unwrap();
+            assert_eq!(replaced, expected);
+            assert_eq!(store.delete_if_current(&env, &ours).unwrap(), expected);
+            assert_eq!(store.load_auth_session(&env).unwrap().as_ref(), on_disk);
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = TokenStore::at(dir.path().to_path_buf());
+        store.save_auth_session(&env, &ours).unwrap();
+        let replaced = store.replace_if_current(&env, &ours, &next).unwrap();
+        assert_eq!(replaced, Stored::Same);
+        assert_eq!(store.load_auth_session(&env).unwrap(), Some(next.clone()));
+        assert_eq!(store.delete_if_current(&env, &next).unwrap(), Stored::Same);
+        assert_eq!(store.load_auth_session(&env).unwrap(), None);
+    }
+
+    #[test]
+    fn a_change_waits_for_the_lock_and_gives_up_in_bounded_time() {
+        let env = Environment::Qa;
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = TokenStore::at(dir.path().to_path_buf());
+        let ours = session("me@example.com", "ours");
+        store.save_auth_session(&env, &ours).unwrap();
+        let held = lock_auth(dir.path(), &env).unwrap();
+        assert!(held.is_some());
+
+        let next = session("me@example.com", "next");
+        let err = store.replace_if_current(&env, &ours, &next).unwrap_err();
+        assert!(err.to_string().contains("another irkless process"), "{err}");
+        assert_eq!(store.load_auth_session(&env).unwrap(), Some(ours.clone()));
+
+        drop(held);
+        store.replace_if_current(&env, &ours, &next).unwrap();
+        assert_eq!(store.load_auth_session(&env).unwrap(), Some(next));
     }
 
     #[test]

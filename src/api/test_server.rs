@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::http::{Http, Limits};
@@ -94,6 +95,28 @@ pub(crate) async fn serve_raw(response: Vec<u8>) -> (String, JoinHandle<String>)
         raw
     });
     (format!("http://{addr}"), handle)
+}
+
+/// One-shot server that reports when the request has arrived, then waits for
+/// the go-ahead before answering: for what happens while a call is in flight.
+pub(crate) async fn serve_status_after(
+    status_line: &'static str,
+    body: &'static str,
+) -> (String, oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (received_tx, received_rx) = oneshot::channel();
+    let (answer_tx, answer_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let Some(mut socket) = accept(&listener).await else {
+            return;
+        };
+        read_request(&mut socket).await;
+        let _ = received_tx.send(());
+        let _ = answer_rx.await;
+        respond(&mut socket, status_line, body).await;
+    });
+    (format!("http://{addr}"), received_rx, answer_tx)
 }
 
 /// Accepts connections and never answers any of them.

@@ -1,0 +1,210 @@
+//! The signed-in session in memory and on disk: applying it, refreshing it,
+//! and noticing that another process signed out or signed in meanwhile.
+//!
+//! The file decides. A client that is about to refresh, or to store or
+//! discard what a refresh returned, first checks that the file still holds
+//! the session it started from. If the file is gone, or belongs to another
+//! account, this client is finished: it neither refreshes nor writes nor
+//! deletes. Its stale session stays in memory on purpose, so every later
+//! request is refused the same way instead of loading whoever signed in next.
+
+use super::Client;
+use super::token_store::{AuthSession, Stored};
+use super::wire::CognitoLoginResponse;
+use crate::environment::Environment;
+use anyhow::Result;
+use log::{debug, info, warn};
+
+/// Refresh this long before the token expires.
+const REFRESH_MARGIN_SECS: i64 = 120;
+
+/// How often one request follows a session another process keeps replacing.
+const MAX_ADOPTIONS: usize = 3;
+
+const REVOKED: &str = "Your session has been signed out: the server no longer accepts it. \
+     This happens after a password reset, or after signing out everywhere from another device. \
+     Run `irkless login` to sign in again.";
+
+const SIGNED_OUT: &str = "You are signed out: this profile's sign-in was removed, for example by \
+     `irkless logout` in another window. Run `irkless login` to sign in again.";
+
+const OTHER_ACCOUNT: &str = "This profile was signed in to a different account in another window, \
+     so this session has stopped. Restart irkless to use that account, or run `irkless login`.";
+
+impl Client {
+    /// Bearer token the Irkless API expects for a Cognito session.
+    ///
+    /// The backend only trusts the **`id_token`** (that's what the web app
+    /// sends); access tokens are rejected with 401. So we present the
+    /// `id_token`, falling back to the access token only if a session somehow
+    /// lacks one.
+    fn session_bearer(session: &AuthSession) -> String {
+        session
+            .id_token
+            .clone()
+            .unwrap_or_else(|| session.access_token.clone())
+    }
+
+    /// Store a new sign-in, replacing whatever the profile held.
+    pub(super) fn save_auth_session(&self, env: &Environment, session: &AuthSession) -> Result<()> {
+        self.token_store.save_auth_session(env, session)?;
+        self.apply_stored_session(session.clone());
+        Ok(())
+    }
+
+    pub(super) fn apply_stored_session(&self, session: AuthSession) {
+        if let Ok(mut guard) = self.token.lock() {
+            *guard = Some(Self::session_bearer(&session));
+        }
+        if let Ok(mut guard) = self.auth_session.lock() {
+            *guard = Some(session);
+        }
+    }
+
+    fn loaded_session(&self) -> Option<AuthSession> {
+        self.auth_session.lock().ok()?.clone()
+    }
+
+    /// The CURRENT access token — read after any refresh, never before.
+    pub(super) fn current_access_token(&self) -> Option<String> {
+        Some(self.loaded_session()?.access_token)
+    }
+
+    /// The bearer, but only while it is still valid.
+    ///
+    /// Anywhere the endpoint is public, a stale bearer is worse than none: the
+    /// authenticator rejects the request outright rather than falling through
+    /// to the unauthenticated path.
+    pub(super) fn unexpired_bearer(&self) -> Option<String> {
+        let session = self.loaded_session()?;
+        session
+            .is_live_at(chrono::Utc::now().timestamp())
+            .then(|| Self::session_bearer(&session))
+    }
+
+    pub(super) async fn refresh_token_if_due(&self) -> Result<()> {
+        let Some(env) = self.environment else {
+            return Ok(());
+        };
+        let mut session = match self.loaded_session() {
+            Some(session) => session,
+            None => {
+                let Some(stored) = self.token_store.load_auth_session(&env)? else {
+                    return Ok(());
+                };
+                self.apply_stored_session(stored.clone());
+                stored
+            }
+        };
+        for _ in 0..MAX_ADOPTIONS {
+            if session.is_live_at(chrono::Utc::now().timestamp() + REFRESH_MARGIN_SECS) {
+                return Ok(());
+            }
+            let replaced = match still_ours(self.token_store.compare(&env, &session)?)? {
+                Some(newer) => Some(newer),
+                None => match session.refresh_token.clone() {
+                    Some(token) => self.refresh_access_token(&env, &session, &token).await?,
+                    None => {
+                        debug!("Session expired and has no refresh token; re-login required");
+                        None
+                    }
+                },
+            };
+            let Some(newer) = replaced else {
+                return Ok(());
+            };
+            debug!("Another process renewed the session; using that one");
+            self.apply_stored_session(newer.clone());
+            session = newer;
+        }
+        Ok(())
+    }
+
+    /// Exchange the refresh token for new tokens and store them.
+    /// `Some`: another process stored a newer session for this account
+    /// meanwhile; the caller uses that one instead.
+    async fn refresh_access_token(
+        &self,
+        env: &Environment,
+        session: &AuthSession,
+        refresh_token: &str,
+    ) -> Result<Option<AuthSession>> {
+        let url = format!("{}/auth/cognito/refresh", self.base_url);
+        info!("Refreshing the access token for {}", session.email);
+        let body = serde_json::json!({
+            "email": session.email,
+            "refresh_token": refresh_token,
+        });
+        let resp = self.auth_request(&url)?.json(&body).send().await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            warn!("Token refresh failed: {status} - {body}");
+
+            // 401/403 is the server refusing the credential itself: revoked,
+            // or otherwise dead. It will never work again, so keeping it only
+            // produces an hourly failure the user cannot act on, with no hint
+            // that signing in would fix it.
+            //
+            // Narrow on purpose: a 5xx, a timeout or an offline laptop must
+            // NOT discard a perfectly good credential.
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                return self.discard_refused(env, session);
+            }
+
+            return Err(anyhow::anyhow!("Token refresh failed: {status}"));
+        }
+
+        let refreshed: CognitoLoginResponse = resp.json().await?;
+        let next = AuthSession {
+            email: session.email.clone(),
+            access_token: refreshed.access_token,
+            id_token: refreshed.id_token,
+            // The refresh response doesn't re-issue a refresh token; keep
+            // the one we just used.
+            refresh_token: Some(refresh_token.to_string()),
+            expires_at: Self::expires_at_from_now(refreshed.expires_in),
+        };
+        let found = self.token_store.replace_if_current(env, session, &next)?;
+        if let Some(newer) = still_ours(found)? {
+            return Ok(Some(newer));
+        }
+        self.apply_stored_session(next);
+        info!("Token refresh successful");
+        Ok(None)
+    }
+
+    /// The server refused `session`: remove it from disk, but only if the file
+    /// still holds that very session. `Some`: it holds a newer one for this
+    /// account, which was not refused.
+    fn discard_refused(
+        &self,
+        env: &Environment,
+        session: &AuthSession,
+    ) -> Result<Option<AuthSession>> {
+        match self.token_store.delete_if_current(env, session) {
+            Ok(Stored::Same) => {}
+            Ok(other) => return still_ours(other),
+            // Failing to tidy up must not mask the more useful error.
+            Err(e) => warn!("Could not remove the refused session: {e:#}"),
+        }
+        Err(anyhow::anyhow!(REVOKED))
+    }
+}
+
+/// `None`: the file still holds our session. `Some`: a newer one for the same
+/// account. Error: this client's sign-in is over.
+fn still_ours(stored: Stored) -> Result<Option<AuthSession>> {
+    match stored {
+        Stored::Same => Ok(None),
+        Stored::Newer(session) => Ok(Some(session)),
+        Stored::Gone => Err(anyhow::anyhow!(SIGNED_OUT)),
+        Stored::OtherAccount => Err(anyhow::anyhow!(OTHER_ACCOUNT)),
+    }
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

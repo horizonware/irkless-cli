@@ -9,6 +9,7 @@ mod export;
 pub(crate) use export::ExportBody;
 mod http;
 mod recurrence;
+mod session;
 #[cfg(test)]
 pub(crate) mod test_server;
 pub(crate) mod token_store;
@@ -136,42 +137,6 @@ impl Client {
         self
     }
 
-    fn set_token_inner(&self, token: String) {
-        if let Ok(mut guard) = self.token.lock() {
-            *guard = Some(token);
-        }
-    }
-
-    /// Bearer token the Irkless API expects for a Cognito session.
-    ///
-    /// The backend's `CognitoAuthenticator` asserts `token_use === 'id'`
-    /// — it only trusts the **`id_token`** (that's what the SPA sends);
-    /// access tokens are rejected with 401. So we present the `id_token`,
-    /// falling back to the access token only if a session somehow lacks
-    /// one.
-    fn session_bearer(session: &AuthSession) -> String {
-        session
-            .id_token
-            .clone()
-            .unwrap_or_else(|| session.access_token.clone())
-    }
-
-    fn save_auth_session(&self, env: &Environment, session: &AuthSession) -> Result<()> {
-        self.token_store.save_auth_session(env, session)?;
-        self.set_token_inner(Self::session_bearer(session));
-        if let Ok(mut guard) = self.auth_session.lock() {
-            *guard = Some(session.clone());
-        }
-        Ok(())
-    }
-
-    fn apply_stored_session(&self, session: AuthSession) {
-        self.set_token_inner(Self::session_bearer(&session));
-        if let Ok(mut guard) = self.auth_session.lock() {
-            *guard = Some(session);
-        }
-    }
-
     fn expires_at_from_now(expires_in: Option<i64>) -> i64 {
         chrono::Utc::now().timestamp() + expires_in.unwrap_or(3600)
     }
@@ -244,61 +209,6 @@ impl Client {
         };
         self.save_auth_session(env, &session)?;
         info!("Cognito login successful, session saved");
-        Ok(())
-    }
-
-    async fn refresh_access_token(
-        &self,
-        env: &Environment,
-        session: &AuthSession,
-        refresh_token: &str,
-    ) -> Result<()> {
-        let url = format!("{}/auth/cognito/refresh", self.base_url);
-        info!("Refreshing Cognito token for {}", session.email);
-        let body = serde_json::json!({
-            "email": session.email,
-            "refresh_token": refresh_token,
-        });
-        let resp = self.auth_request(&url)?.json(&body).send().await?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            warn!("Cognito token refresh failed: {status} - {body}");
-
-            // 401/403 is the server refusing the credential itself — revoked
-            // (a "sign out everywhere" from any device revokes native clients
-            // too, which is intended) or otherwise dead. It will never work
-            // again, so keeping it only produces an hourly failure the user
-            // cannot act on, with no hint that signing in would fix it.
-            //
-            // Narrow on purpose: a 5xx, a timeout or an offline laptop must
-            // NOT discard a perfectly good credential.
-            if status == reqwest::StatusCode::UNAUTHORIZED
-                || status == reqwest::StatusCode::FORBIDDEN
-            {
-                self.forget_session(env);
-                return Err(anyhow::anyhow!(
-                    "Your session has been signed out — the credential was revoked \
-                     (this happens when you sign out everywhere from another device). \
-                     Run `irkless login` to sign in again."
-                ));
-            }
-
-            return Err(anyhow::anyhow!("Token refresh failed: {status}"));
-        }
-
-        let refreshed: CognitoLoginResponse = resp.json().await?;
-        let next_session = AuthSession {
-            email: session.email.clone(),
-            access_token: refreshed.access_token,
-            id_token: refreshed.id_token,
-            // The refresh response doesn't re-issue a refresh token; keep
-            // the one we just used.
-            refresh_token: Some(refresh_token.to_string()),
-            expires_at: Self::expires_at_from_now(refreshed.expires_in),
-        };
-        self.save_auth_session(env, &next_session)?;
-        info!("Cognito token refresh successful");
         Ok(())
     }
 
@@ -394,44 +304,6 @@ impl Client {
         })
     }
 
-    async fn refresh_token_if_due(&self) -> Result<()> {
-        let Some(env) = self.environment else {
-            return Ok(());
-        };
-
-        let mut session = self
-            .auth_session
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
-        if session.is_none() {
-            session = self.token_store.load_auth_session(&env)?;
-            if let Some(ref loaded) = session {
-                self.set_token_inner(Self::session_bearer(loaded));
-                if let Ok(mut guard) = self.auth_session.lock() {
-                    *guard = Some(loaded.clone());
-                }
-            }
-        }
-
-        let Some(session) = session else {
-            return Ok(());
-        };
-        let refresh_margin_secs = 120;
-        if session.expires_at <= chrono::Utc::now().timestamp() + refresh_margin_secs {
-            match session.refresh_token.clone() {
-                Some(refresh_token) => {
-                    self.refresh_access_token(&env, &session, &refresh_token)
-                        .await?;
-                }
-                None => {
-                    debug!("Cognito session expired and has no refresh token; re-login required");
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) async fn get_current_user(&self) -> Result<User> {
         let url = format!("{}/users/me", self.base_url);
         debug!("Fetching current user from: {url}");
@@ -450,39 +322,6 @@ impl Client {
 
         let user: User = resp.json().await?;
         Ok(user)
-    }
-
-    /// Drop a credential the server has refused, from disk and from memory.
-    ///
-    /// Best-effort: failing to tidy up must not mask the auth error the caller
-    /// is about to see, which is the more useful of the two.
-    fn forget_session(&self, env: &Environment) {
-        if let Err(e) = self.token_store.delete_auth_session(env) {
-            warn!("Could not remove the revoked session file: {e}");
-        }
-        if let Ok(mut guard) = self.token.lock() {
-            *guard = None;
-        }
-        if let Ok(mut guard) = self.auth_session.lock() {
-            *guard = None;
-        }
-    }
-
-    /// The CURRENT access token — read after any refresh, never before.
-    fn current_access_token(&self) -> Option<String> {
-        Some(self.auth_session.lock().ok()?.clone()?.access_token)
-    }
-
-    /// The bearer, but only while it is still valid.
-    ///
-    /// Anywhere the endpoint is public, a stale bearer is worse than none: the
-    /// authenticator rejects the request outright rather than falling through
-    /// to the unauthenticated path.
-    fn unexpired_bearer(&self) -> Option<String> {
-        let session = self.auth_session.lock().ok()?.clone()?;
-        session
-            .is_live_at(chrono::Utc::now().timestamp())
-            .then(|| Self::session_bearer(&session))
     }
 
     /// Every API request starts here, so each carries the local date header
