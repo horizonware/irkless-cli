@@ -121,6 +121,7 @@ pub(crate) async fn process_next_mutation_in(
         // Taken by `run_direct_call` above; the compiler can't see that.
         PendingMutation::ImagePreview
         | PendingMutation::OpenAttachment(..)
+        | PendingMutation::SaveAttachment(..)
         | PendingMutation::UploadAttachment(..)
         | PendingMutation::DeleteAttachment(..)
         | PendingMutation::SetRecurrence(_)
@@ -463,6 +464,9 @@ async fn run_direct_call(
         PendingMutation::ImagePreview => image_preview(app, handler).await,
         PendingMutation::OpenAttachment(parent, attachment) => {
             open_attachment(app, handler, ui, parent, attachment).await;
+        }
+        PendingMutation::SaveAttachment(parent, attachment, target) => {
+            super::save_attachment::dispatch(app, handler, ui, parent, attachment, target).await;
         }
         PendingMutation::UploadAttachment(parent, path) => {
             upload_attachment(app, handler, ui, parent, path).await;

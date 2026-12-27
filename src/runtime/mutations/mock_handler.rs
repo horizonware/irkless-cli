@@ -94,6 +94,16 @@ impl MutationHandler for MockHandler {
         MutationOutcome::default()
     }
 
+    async fn handle_save_attachment(
+        &self,
+        _ctx: &MutationContext,
+        request: crate::app::attachments::save::SaveRequest,
+    ) -> MutationOutcome {
+        super::save_attachment::save(None, request)
+            .await
+            .unwrap_or_default()
+    }
+
     async fn handle_upload_attachment(
         &self,
         _ctx: &MutationContext,

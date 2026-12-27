@@ -10,14 +10,34 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::app::attachments::browser::Entry;
+use crate::app::attachments::PathPromptState;
+use crate::app::attachments::save::shown_name;
 use crate::core::attachments::MAX_ATTACHMENT_BYTES;
+use crate::models::Attachment;
 
 impl App {
+    /// What is being saved: its name on the server and its size.
+    fn saved_file_lines(&self, attachment: &Attachment) -> Vec<Line<'static>> {
+        let t = self.current_theme;
+        let mut lines = vec![Line::from(Span::styled(
+            format!(" {}", shown_name(attachment)),
+            Style::default()
+                .fg(t.text_primary)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        if let Some(size) = attachment.size.and_then(|n| u64::try_from(n).ok()) {
+            lines.push(Line::from(Span::styled(
+                format!(" {}", human_size(size)),
+                Style::default().fg(t.text_secondary),
+            )));
+        }
+        lines
+    }
+
     pub(super) fn render_attach_preview(
         &self,
         f: &mut ratatui::Frame,
-        entry: Option<&Entry>,
+        prompt: &PathPromptState,
         area: Rect,
     ) {
         let t = self.current_theme;
@@ -29,7 +49,16 @@ impl App {
                 ..symbols::border::PLAIN
             })
             .border_style(Style::default().fg(t.border_primary));
-        let Some(entry) = entry else {
+        if let Some(save) = &prompt.save {
+            f.render_widget(
+                Paragraph::new(self.saved_file_lines(&save.attachment))
+                    .wrap(Wrap { trim: false })
+                    .block(block),
+                area,
+            );
+            return;
+        }
+        let Some(entry) = prompt.selected_entry() else {
             f.render_widget(
                 Paragraph::new(Span::styled(
                     " No matches",

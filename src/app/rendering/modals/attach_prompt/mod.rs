@@ -1,6 +1,7 @@
 //! The "Attach file" picker: an editable `Path:` line over the folder it
 //! names (filtered by the segment being typed) and a preview of the selected
-//! entry. Keys are handled in `attachments/prompt.rs`.
+//! entry. Keys are handled in `attachments/prompt.rs`. The same picker, with
+//! folders only, asks where to save an attachment.
 
 mod preview;
 
@@ -35,20 +36,26 @@ impl App {
             screen,
         );
         f.render_widget(ratatui::widgets::Clear, popup_area);
+        let (title, keys) = if prompt.save.is_some() {
+            (
+                " Save attachment ",
+                " ↑↓ folders · Tab complete · → open · ← up · Enter save · Esc cancel ",
+            )
+        } else {
+            (
+                " Attach file ",
+                " ↑↓ select · Tab complete · → open · ← up · Enter attach · Esc cancel ",
+            )
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .title(Span::styled(
-                " Attach file ",
+                title,
                 Style::default()
                     .fg(t.accent_primary)
                     .add_modifier(Modifier::BOLD),
             ))
-            .title_bottom(
-                Line::from(
-                    " ↑↓ select · Tab complete · → open · ← up · Enter attach · Esc cancel ",
-                )
-                .centered(),
-            )
+            .title_bottom(Line::from(keys).centered())
             .border_style(Style::default().fg(t.accent_primary))
             .style(Style::default().bg(t.bg_app));
         let inner = block.inner(popup_area);
@@ -82,7 +89,7 @@ impl App {
             .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
             .split(rows[2]);
         let list_hit = self.render_attach_list(f, prompt, body[0]);
-        self.render_attach_preview(f, prompt.selected_entry(), body[1]);
+        self.render_attach_preview(f, prompt, body[1]);
         self.rects.attach_list = list_hit;
     }
 
@@ -97,7 +104,9 @@ impl App {
         {
             return Line::from(Span::styled(error, Style::default().fg(t.error)));
         }
-        let note = if listing.is_some_and(|l| l.truncated) {
+        let note = if prompt.save.is_some() {
+            "Choose a folder, or type another path. Never replaces a file.".to_string()
+        } else if listing.is_some_and(|l| l.truncated) {
             format!("Showing the first {MAX_ENTRIES} entries. Up to 100 MiB. Can't be undone.")
         } else {
             "Up to 100 MiB. Can't be undone.".to_string()
@@ -143,7 +152,7 @@ impl App {
             .highlight_symbol("›");
         // Stateful so the list scrolls to keep the selection on screen.
         let mut state = ListState::default();
-        if !empty {
+        if !empty && prompt.highlights() {
             state.select(Some(prompt.selected.min(matches.len() - 1)));
         }
         f.render_stateful_widget(list, area, &mut state);

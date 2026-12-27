@@ -1,0 +1,156 @@
+use std::path::Path;
+
+use tempfile::TempDir;
+
+use super::super::dispatch::process_next_mutation_in;
+use super::super::foreground::Wish;
+use super::super::store_handler::handler_tests::harness;
+use super::super::{MockHandler, StoreHandler};
+use super::*;
+use crate::api::test_server::{client_for, serve_nothing, serve_once};
+use crate::app::PendingMutation;
+
+struct Keys(Vec<Wish>);
+
+impl Foreground for Keys {
+    fn tick(&mut self, _: &mut App) -> Wish {
+        self.0.pop().unwrap_or(Wish::Continue)
+    }
+}
+
+fn attachment() -> Attachment {
+    serde_json::from_str(r#"{"id":"a1","filename":"run.sh"}"#).unwrap()
+}
+
+/// Queue a save of `attachment()` as `target` and run it. `wishes`: last first.
+async fn run(app: &mut App, handler: &dyn MutationHandler, target: &Path, wishes: &[Wish]) {
+    app.enqueue_mutation(PendingMutation::SaveAttachment(
+        AttachParent::Task("t1".to_string()),
+        attachment(),
+        target.to_path_buf(),
+    ));
+    let mut ui = Keys(wishes.to_vec());
+    let step = process_next_mutation_in(app, handler, &mut ui);
+    let limit = std::time::Duration::from_secs(20);
+    tokio::time::timeout(limit, step)
+        .await
+        .expect("it must end");
+}
+
+fn count(dir: &TempDir) -> usize {
+    std::fs::read_dir(dir.path()).unwrap().count()
+}
+
+fn said(app: &App) -> &str {
+    app.undo.feedback.as_deref().unwrap_or_default()
+}
+
+async fn online(status: &'static str, body: &'static str) -> (StoreHandler, App, Kept) {
+    let (mut handler, app, tmp, rx) = harness();
+    let (url, _server) = serve_once(status, body).await;
+    let (client, tokens) = client_for(url);
+    handler.client = Some(client);
+    (handler, app, (tmp, tokens, Box::new(rx)))
+}
+
+/// Folders and channels that must outlive the test.
+type Kept = (TempDir, TempDir, Box<dyn std::any::Any>);
+
+#[tokio::test]
+async fn a_download_lands_in_the_folder_and_says_where() {
+    let (handler, mut app, _kept) = online("200 OK", "#!/bin/sh").await;
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("run.sh");
+    run(&mut app, &handler, &target, &[]).await;
+
+    assert_eq!(std::fs::read(&target).unwrap(), b"#!/bin/sh");
+    assert_eq!(count(&dir), 1, "no temp file stays");
+    assert!(said(&app).starts_with("Saved: "), "{}", said(&app));
+    assert!(said(&app).ends_with("/run.sh"));
+    assert!(!app.sync.in_flight, "nothing to push");
+}
+
+#[tokio::test]
+async fn a_file_that_appeared_meanwhile_is_kept() {
+    let (handler, mut app, _kept) = online("200 OK", "new").await;
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("run.sh");
+    std::fs::write(&target, "old").unwrap();
+    run(&mut app, &handler, &target, &[]).await;
+
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(
+        std::fs::read(dir.path().join("run (2).sh")).unwrap(),
+        b"new"
+    );
+    assert!(said(&app).ends_with("/run (2).sh"), "{}", said(&app));
+}
+
+#[tokio::test]
+async fn a_refusal_or_a_missing_file_saves_nothing() {
+    for (status, words) in [
+        ("500 Internal Server Error", "Not saved: "),
+        ("404 Not Found", "run.sh"),
+    ] {
+        let (handler, mut app, _kept) = online(status, "{}").await;
+        let dir = TempDir::new().unwrap();
+        run(&mut app, &handler, &dir.path().join("run.sh"), &[]).await;
+        assert_eq!(count(&dir), 0);
+        assert!(said(&app).contains(words), "{}", said(&app));
+    }
+}
+
+#[tokio::test]
+async fn esc_cancels_and_quitting_twice_says_so_in_the_shell() {
+    for (wishes, quits) in [
+        (&[Wish::Cancel][..], false),
+        (&[Wish::Quit, Wish::Quit], true),
+    ] {
+        let (mut handler, mut app, _tmp, _rx) = harness();
+        let (url, _server) = serve_nothing().await;
+        let (client, _tokens) = client_for(url);
+        handler.client = Some(client);
+        let dir = TempDir::new().unwrap();
+        run(&mut app, &handler, &dir.path().join("run.sh"), wishes).await;
+        assert_eq!(count(&dir), 0);
+        assert_eq!(said(&app), "Cancelled; not saved: run.sh");
+        assert_eq!(app.loop_flags.should_quit, quits);
+        assert_eq!(app.attach.exit_notes.len(), usize::from(quits));
+    }
+}
+
+/// Quitting right after `Enter`: the save still runs, unlike an open.
+#[tokio::test]
+async fn a_queued_save_survives_quitting() {
+    let (handler, mut app, _kept) = online("200 OK", "x").await;
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("run.sh");
+    app.enqueue_mutation(PendingMutation::ImagePreview);
+    app.loop_flags.should_quit = true;
+    app.enqueue_mutation(PendingMutation::SaveAttachment(
+        AttachParent::Task("t1".to_string()),
+        attachment(),
+        target.clone(),
+    ));
+    app.drop_queued_reads();
+    process_next_mutation_in(&mut app, &handler, &mut Keys(vec![])).await;
+    assert!(target.exists());
+    assert!(app.attach.exit_notes[0].starts_with("Saved: "));
+}
+
+#[tokio::test]
+async fn without_a_server_only_a_cached_file_is_saved() {
+    let (_, mut app, _tmp, _rx) = harness();
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("run.sh");
+    run(&mut app, &MockHandler, &target, &[]).await;
+    assert!(said(&app).contains("needs a connection"), "{}", said(&app));
+    assert_eq!(count(&dir), 0);
+
+    app.image_preview.cache.insert(
+        crate::app::attachments::preview_cache_key("a1"),
+        b"cached".to_vec(),
+    );
+    run(&mut app, &MockHandler, &target, &[]).await;
+    assert_eq!(std::fs::read(&target).unwrap(), b"cached");
+}

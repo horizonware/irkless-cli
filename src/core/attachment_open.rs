@@ -236,7 +236,7 @@ const fn is_bidi_control(c: char) -> bool {
 }
 
 /// Windows device names, which can't be a file's stem whatever follows.
-fn is_reserved_windows_stem(stem: &str) -> bool {
+pub(crate) fn is_reserved_windows_stem(stem: &str) -> bool {
     let upper = stem.trim().to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((upper.starts_with("COM") || upper.starts_with("LPT"))

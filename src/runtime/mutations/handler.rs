@@ -59,6 +59,12 @@ pub(crate) trait MutationHandler {
         parent: AttachParent,
         attachment: Attachment,
     ) -> MutationOutcome;
+    /// Save an attachment to a file: from the cache, else downloaded.
+    async fn handle_save_attachment(
+        &self,
+        ctx: &MutationContext,
+        request: crate::app::attachments::save::SaveRequest,
+    ) -> MutationOutcome;
     /// Upload a file to a task / project: online-only, no undo entry.
     async fn handle_upload_attachment(
         &self,
