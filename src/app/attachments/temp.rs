@@ -40,6 +40,8 @@ pub(crate) struct ViewerFiles {
     dir: Option<PathBuf>,
     /// Attachment id → its written file, so reopening doesn't download twice.
     written: HashMap<String, PathBuf>,
+    /// The last numbered subfolder used; never reused within a run dir.
+    slots: u32,
     opener: Opener,
 }
 
@@ -65,6 +67,7 @@ impl ViewerFiles {
             root,
             dir: None,
             written: HashMap::new(),
+            slots: 0,
             opener,
         }
     }
@@ -93,7 +96,8 @@ impl ViewerFiles {
         bytes: &[u8],
     ) -> Result<PathBuf> {
         let dir = self.run_dir()?;
-        let slot = dir.join((self.written.len() + 1).to_string());
+        self.slots += 1;
+        let slot = dir.join(self.slots.to_string());
         create_private_dir(&slot)?;
         let path = slot.join(temp_file_name(filename, ext));
         let mut file = new_private_file(&path)?;
@@ -144,9 +148,20 @@ impl ViewerFiles {
         removed
     }
 
+    /// This run's directory, made on first use, and made again if something
+    /// (the OS cleaning its temp dir, another run's sweep) removed it.
     fn run_dir(&mut self) -> Result<PathBuf> {
         if let Some(dir) = &self.dir {
-            return Ok(dir.clone());
+            if fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+                return Ok(dir.clone());
+            }
+            log::warn!(
+                "attachment temp dir {} went away; making a new one",
+                dir.display()
+            );
+            self.dir = None;
+            self.written.clear();
+            self.slots = 0;
         }
         let dir = self
             .root
@@ -159,15 +174,15 @@ impl ViewerFiles {
 
 /// Create one directory, `0700`; fails if anything is already there.
 fn create_private_dir(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(path)
-        .with_context(|| format!("create attachment temp dir {}", path.display()))
+        fs::DirBuilder::new().mode(0o700).create(path)
+    };
+    // Windows: the user-profile temp dir's ACLs already keep it private.
+    #[cfg(not(unix))]
+    let created = fs::DirBuilder::new().create(path);
+    created.with_context(|| format!("create attachment temp dir {}", path.display()))
 }
 
 /// Create a new file, `0600`; fails if anything is already there.
@@ -262,6 +277,29 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(fs::read(&a).unwrap(), b"one");
         assert_eq!(fs::read(&b).unwrap(), b"two");
+    }
+
+    #[test]
+    fn a_file_or_run_dir_that_went_away_does_not_wedge_later_writes() {
+        let root = TempDir::new().unwrap();
+        let mut files = files(&root);
+        let a = files.write("a1", "a.pdf", "pdf", b"1").unwrap();
+        files.write("a2", "b.pdf", "pdf", b"2").unwrap();
+        // The first file is deleted behind our back, then rewritten.
+        fs::remove_file(&a).unwrap();
+        assert!(files.existing("a1").is_none());
+        files.write("a1", "a.pdf", "pdf", b"1").unwrap();
+        // A new attachment still gets a fresh slot.
+        let c = files.write("a3", "c.pdf", "pdf", b"3").unwrap();
+        assert_eq!(fs::read(&c).unwrap(), b"3");
+
+        // The whole run dir goes: the next write makes a new one.
+        let old = files.dir().unwrap().to_path_buf();
+        fs::remove_dir_all(&old).unwrap();
+        let d = files.write("a4", "d.pdf", "pdf", b"4").unwrap();
+        assert_ne!(files.dir().unwrap(), old);
+        assert_eq!(fs::read(&d).unwrap(), b"4");
+        assert!(files.existing("a2").is_none());
     }
 
     #[test]

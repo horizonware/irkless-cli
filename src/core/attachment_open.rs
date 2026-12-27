@@ -129,10 +129,13 @@ pub(crate) fn prepare_text(bytes: &[u8]) -> Result<TextDoc, NotText> {
         Err(_) => return Err(NotText),
     };
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    Ok(TextDoc {
-        lines: sanitize(text).split('\n').map(str::to_string).collect(),
-        truncated,
-    })
+    // An empty file has no lines, not one empty line.
+    let lines = if text.is_empty() {
+        Vec::new()
+    } else {
+        sanitize(text).split('\n').map(str::to_string).collect()
+    };
+    Ok(TextDoc { lines, truncated })
 }
 
 /// One line of untrusted text (a file name) made safe to draw: line breaks
@@ -151,7 +154,11 @@ pub(crate) fn sanitize(text: &str) -> String {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\u{1b}' => skip_escape(&mut chars),
+            '\u{1b}' => {
+                if skip_escape(&mut chars) {
+                    out.push('\n');
+                }
+            }
             '\r' => {
                 if chars.peek() != Some(&'\n') {
                     out.push('\n');
@@ -166,12 +173,18 @@ pub(crate) fn sanitize(text: &str) -> String {
     out
 }
 
-/// Consume the rest of an escape sequence whose `ESC` was just read.
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+/// Consume the rest of an escape sequence whose `ESC` was just read. An
+/// unterminated sequence ends at a line break, so a stray `ESC ]` can't
+/// swallow the rest of the file; returns true when it ended on one (the
+/// caller keeps the break).
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
     match chars.next() {
         // CSI: parameters and intermediates up to a final byte `@`..=`~`.
         Some('[') => {
             for c in chars.by_ref() {
+                if c == '\n' {
+                    return true;
+                }
                 if ('@'..='~').contains(&c) {
                     break;
                 }
@@ -180,6 +193,9 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
         // OSC / DCS / APC / PM / SOS: up to BEL or the string terminator.
         Some(']' | 'P' | '_' | '^' | 'X') => {
             while let Some(c) = chars.next() {
+                if c == '\n' {
+                    return true;
+                }
                 if c == '\u{7}' {
                     break;
                 }
@@ -189,9 +205,11 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
                 }
             }
         }
+        Some('\n') => return true,
         // Two-byte sequences (`ESC c`, `ESC 7`, …): the second char goes too.
         _ => {}
     }
+    false
 }
 
 const fn is_bidi_control(c: char) -> bool {
@@ -401,6 +419,20 @@ mod tests {
         assert_eq!(sanitize("a\u{1b}]52;c;Zm9v\u{1b}\\b"), "ab");
         assert_eq!(sanitize("\u{1b}cafter"), "after");
         assert_eq!(sanitize("tail\u{1b}"), "tail");
+    }
+
+    #[test]
+    fn an_unterminated_escape_ends_at_the_line_break() {
+        assert_eq!(sanitize("a\u{1b}]0;title\nrest\nmore"), "a\nrest\nmore");
+        assert_eq!(sanitize("a\u{1b}P1;2\nrest"), "a\nrest");
+        assert_eq!(sanitize("a\u{1b}[12\nrest"), "a\nrest");
+        assert_eq!(sanitize("a\u{1b}\nrest"), "a\nrest");
+    }
+
+    #[test]
+    fn an_empty_file_has_no_lines() {
+        assert_eq!(prepare_text(b"").unwrap().lines, Vec::<String>::new());
+        assert_eq!(prepare_text("\u{FEFF}".as_bytes()).unwrap().lines.len(), 0);
     }
 
     #[test]

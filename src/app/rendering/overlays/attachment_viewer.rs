@@ -117,6 +117,9 @@ mod tests {
         assert!(out.contains("of 4"), "100 chars wrap into 4 rows: {out}");
         let _ = screen(&mut app, 4, 3);
         let _ = screen(&mut app, 1, 1);
+
+        let mut app = app_with(b"");
+        assert!(screen(&mut app, 40, 10).contains("empty"));
     }
 
     #[test]
