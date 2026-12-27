@@ -178,6 +178,19 @@ impl PendingMutations {
         self.queue.retain(|mutation| !mutation.is_read());
     }
 
+    /// Take every queued upload out of the queue; their files, in order.
+    pub(crate) fn drop_uploads(&mut self) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        self.queue.retain(|mutation| match mutation {
+            PendingMutation::UploadAttachment(_, path) => {
+                files.push(path.clone());
+                false
+            }
+            _ => true,
+        });
+        files
+    }
+
     pub(crate) fn has_reorder_drop(&self) -> bool {
         self.queue
             .iter()

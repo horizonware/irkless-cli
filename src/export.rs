@@ -251,22 +251,25 @@ fn json_file_bytes(value: &serde_json::Value) -> Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-/// A locked account's 402 and an expired sign-in's 401, said plainly; every
-/// other error unchanged.
+/// A refused export said plainly, without the raw reply that `main` would
+/// print as its cause. A locked account's 402 and an expired sign-in's 401 get
+/// their own wording; any other refusal keeps the server's. An error that is
+/// not a refusal is unchanged. Never retried: each attempt counts against the
+/// server's limit.
 fn explain_refusal(err: anyhow::Error) -> anyhow::Error {
-    if err
-        .downcast_ref::<api::HttpStatusError>()
-        .is_some_and(|e| e.status == reqwest::StatusCode::UNAUTHORIZED)
-    {
-        return err.context(
-            "export refused: your sign-in has expired; run `irkless login` and try again",
+    let Some(refused) = err.downcast_ref::<api::HttpStatusError>() else {
+        return err;
+    };
+    if refused.status == reqwest::StatusCode::UNAUTHORIZED {
+        return anyhow::anyhow!(
+            "export refused: your sign-in has expired; run `irkless login` and try again"
         );
     }
     match api::account_refusal(&err, false) {
         Some(AccountStanding::Locked) => anyhow::anyhow!(
             "export refused: this account is locked. Subscribe in the Irkless web app to export your data again."
         ),
-        _ => err,
+        _ => anyhow::anyhow!("{err}"),
     }
 }
 

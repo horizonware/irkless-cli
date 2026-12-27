@@ -1,16 +1,23 @@
 //! Pending mutation dispatcher.
 
+use super::foreground::{Foreground, Transfer, wait_or_cancel};
 use super::{HistoryRequest, MutationHandler, QuickAddRequest, task_from_form};
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::MutationOutcome;
 use crate::app::{App, PendingMutation, ReorderDrop};
+use crate::core::attachment_open::sanitize_line;
 use crate::core::commands::{AreaReorderPatch, ProjectReorderPatch, TaskReorderPatch};
 use crate::undo::Direction;
 use std::time::Instant;
 
 /// Dispatch one queued mutation per call (the event loop calls it each tick);
-/// returns whether one was handled.
-pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationHandler) -> bool {
+/// returns whether one was handled. `ui` keeps the screen and keyboard going
+/// while a file transfer runs.
+pub(crate) async fn process_next_mutation_in(
+    app: &mut App,
+    handler: &dyn MutationHandler,
+    ui: &mut dyn Foreground,
+) -> bool {
     let Some(mutation) = app.take_next_mutation() else {
         app.loop_flags.dispatcher_wakeup = false;
         return false;
@@ -37,7 +44,7 @@ pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationH
     // Attachment calls, reads and repeat-rule writes queue no push, so
     // nothing would ever clear a raised `sync.in_flight`: leave it alone (and
     // keep undo unblocked).
-    let Some(mutation) = run_direct_call(app, handler, mutation).await else {
+    let Some(mutation) = run_direct_call(app, handler, ui, mutation).await else {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
         return true;
     };
@@ -449,19 +456,16 @@ async fn run_auto_logbook(app: &mut App, handler: &dyn MutationHandler, days: u3
 async fn run_direct_call(
     app: &mut App,
     handler: &dyn MutationHandler,
+    ui: &mut dyn Foreground,
     mutation: PendingMutation,
 ) -> Option<PendingMutation> {
     match mutation {
         PendingMutation::ImagePreview => image_preview(app, handler).await,
         PendingMutation::OpenAttachment(parent, attachment) => {
-            open_attachment(app, handler, parent, attachment).await;
+            open_attachment(app, handler, ui, parent, attachment).await;
         }
         PendingMutation::UploadAttachment(parent, path) => {
-            app.apply_outcome(
-                handler
-                    .handle_upload_attachment(&app.mutation_context(), parent, path)
-                    .await,
-            );
+            upload_attachment(app, handler, ui, parent, path).await;
         }
         PendingMutation::DeleteAttachment(parent, id) => {
             app.apply_outcome(
@@ -545,12 +549,62 @@ async fn image_preview(app: &mut App, handler: &dyn MutationHandler) {
     }
 }
 
+/// `UploadAttachment`. A cancelled one changes nothing here: the attachment
+/// is cached only once the server has confirmed it, and if the file did
+/// arrive the next sync brings it.
+async fn upload_attachment(
+    app: &mut App,
+    handler: &dyn MutationHandler,
+    ui: &mut dyn Foreground,
+    parent: crate::core::attachments::AttachParent,
+    path: std::path::PathBuf,
+) {
+    let name = shown_file_name(&path);
+    let transfer = Transfer {
+        status: &format!("Uploading (Esc cancels): {name}"),
+        finishing: Some("Finishing upload, then quitting. Esc cancels, q quits now"),
+        client: handler.image_client(),
+    };
+    let ctx = app.mutation_context();
+    let call = handler.handle_upload_attachment(&ctx, parent, path);
+    let outcome = wait_or_cancel(app, ui, transfer, call).await;
+    let quitting = app.loop_flags.should_quit;
+    if let Some(outcome) = outcome {
+        let attached = !outcome.effects.is_empty();
+        app.apply_outcome(outcome);
+        // The status line of an app that is closing is never read.
+        if quitting && !attached {
+            let why = app.undo.feedback.clone().unwrap_or_default();
+            app.attach
+                .exit_notes
+                .push(format!("Not attached: {name}: {why}"));
+        }
+        return;
+    }
+    if quitting {
+        app.attach.exit_notes.push(format!(
+            "Upload cancelled; the file may still have arrived: {name}"
+        ));
+        let unsent = app.drop_queued_uploads();
+        let unsent = unsent.iter().map(|path| shown_file_name(path));
+        let notes = unsent.map(|name| format!("Not uploaded: {name}"));
+        app.attach.exit_notes.extend(notes);
+    }
+    // The status line can be about 30 columns wide: what matters goes first.
+    app.undo.feedback = Some(format!("Cancelled; may have arrived: {name}"));
+}
+
+fn shown_file_name(path: &std::path::Path) -> String {
+    sanitize_line(&path.file_name().unwrap_or_default().to_string_lossy())
+}
+
 /// `OpenAttachment`: get the bytes (this run's written file, the image
 /// preview cache, else a download) and open them (`att-viewers`). A 404
 /// reconciles the parent exactly as the image preview does.
 async fn open_attachment(
     app: &mut App,
     handler: &dyn MutationHandler,
+    ui: &mut dyn Foreground,
     parent: crate::core::attachments::AttachParent,
     attachment: crate::models::Attachment,
 ) {
@@ -566,19 +620,26 @@ async fn open_attachment(
         app.undo.feedback = Some("Opening attachments needs a connection".to_string());
         return;
     };
-    // The download holds this loop (no key or redraw until it ends), so
-    // draw "Opening…" first: requeue once, download on the next tick. Reads
-    // are bounded: a size cap and a stall timeout.
+    // Draw "Opening…" first: requeue once, download on the next tick. Reads
+    // are bounded (a size cap and a stall timeout) and can be cancelled.
     if app.announce_download(&attachment) {
         app.requeue_mutation_front(PendingMutation::OpenAttachment(parent, attachment));
         return;
     }
     let limit = crate::app::attachments::viewer::download_limit(&attachment);
     let stall = crate::app::attachments::viewer::DOWNLOAD_STALL;
-    match client
-        .download_attachment(&attachment.id, limit, stall)
-        .await
-    {
+    let name = attachment.filename.as_deref().unwrap_or("attachment");
+    let transfer = Transfer {
+        status: &format!("Opening (Esc cancels): {}", sanitize_line(name)),
+        finishing: None,
+        client: Some(client),
+    };
+    let call = client.download_attachment(&attachment.id, limit, stall);
+    let Some(downloaded) = wait_or_cancel(app, ui, transfer, call).await else {
+        app.undo.feedback = Some("Download cancelled".to_string());
+        return;
+    };
+    match downloaded {
         Ok(download) => {
             if download.truncated {
                 log::debug!("download of {} stopped at the text cap", attachment.id);
@@ -597,6 +658,18 @@ async fn open_attachment(
             app.undo.feedback = Some(format!("Couldn't download the attachment: {e}"));
         }
     }
+}
+
+/// [`process_next_mutation_in`] with nobody at the keyboard.
+#[cfg(test)]
+pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationHandler) -> bool {
+    struct Unattended;
+    impl Foreground for Unattended {
+        fn tick(&mut self, _: &mut App) -> super::foreground::Wish {
+            super::foreground::Wish::Continue
+        }
+    }
+    process_next_mutation_in(app, handler, &mut Unattended).await
 }
 
 #[cfg(test)]

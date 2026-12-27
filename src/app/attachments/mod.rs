@@ -44,6 +44,9 @@ pub(crate) struct PathPromptState {
 /// Everything the attachment feature keeps on `App`.
 #[derive(Default)]
 pub(crate) struct AttachUi {
+    /// Lines to print in the shell once the app has closed: what became of
+    /// uploads the user didn't wait for.
+    pub(crate) exit_notes: Vec<String>,
     /// The sidebar project whose info pane the user moved into. `None` while
     /// the info pane shows the selected task.
     pub project_focus: Option<String>,

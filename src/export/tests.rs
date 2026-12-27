@@ -524,3 +524,50 @@ async fn expired_sign_in_points_at_login() {
     assert!(format!("{err:#}").contains("irkless login"), "{err:#}");
     assert!(entries(dir.path()).is_empty());
 }
+
+#[tokio::test]
+async fn a_busy_server_is_explained_and_asked_only_once() {
+    for zip in [false, true] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = requests.clone();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut socket, _)) = listener.accept().await {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"error":"export_unavailable","message":"Export could not be prepared right now."}"#;
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 300\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        let (client, _t) = client_for(base);
+
+        let err = export_with(
+            &client,
+            &args(ExportFormat::Json, zip, Some(dir.path().into()), false),
+        )
+        .await
+        .unwrap_err();
+        server.abort();
+
+        let shown = format!("{err:?}");
+        assert!(
+            shown.starts_with("Export could not be prepared right now. Try again in 5 minutes."),
+            "{shown}"
+        );
+        assert!(!shown.contains("export_unavailable"), "{shown}");
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(entries(dir.path()).is_empty());
+    }
+}

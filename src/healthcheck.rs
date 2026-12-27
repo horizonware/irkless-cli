@@ -235,6 +235,8 @@ pub(crate) async fn check_api_reachability(env: &Environment) -> CheckResult {
     let url = env.base_url();
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
+        // Any answer means reachable; don't go on to a host it names.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,
