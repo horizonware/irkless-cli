@@ -117,6 +117,8 @@ impl App {
             sync: SyncUi {
                 status: sync_status,
                 unsynced: 0,
+                refused: 0,
+                push_words: None,
                 trash_retention_days,
                 rank_gate: crate::core::rank::epoch::RankGate::new(),
                 account: crate::core::account::AccountStanding::Full,

@@ -300,7 +300,8 @@ async fn push_changes_upserts_dirty_task_and_marks_it_synced() {
         event_rx.try_recv(),
         Ok(SyncEvent::PushComplete {
             synced: 1,
-            failed: 0
+            failed: 0,
+            ..
         })
     ));
 

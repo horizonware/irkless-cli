@@ -471,3 +471,33 @@ async fn a_pull_does_not_put_a_deleted_tag_back_on_a_task() {
     assert!(store.load_workspace().unwrap().tasks[0].tags.is_empty());
     assert!(!store.set_aside_path().exists());
 }
+
+/// Rows that are stuck are told apart from those that go the next time, by
+/// name and with the reason.
+#[tokio::test]
+async fn a_pass_names_the_rows_only_the_user_can_fix() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    {
+        let store = service.store.lock().await;
+        store.add_entity(task(TASK_ID, "Refused")).unwrap();
+        store.add_entity(task(GONE_ID, &"x".repeat(300))).unwrap();
+        store.add_entity(task(FROM_SERVER, "Later")).unwrap();
+    }
+    refuse(&remote, TASK_ID, StatusCode::UNPROCESSABLE_ENTITY);
+    refuse(&remote, FROM_SERVER, StatusCode::BAD_GATEWAY);
+    let (tx, mut rx) = mpsc::channel(8);
+
+    service.push_changes(&tx).await.unwrap();
+
+    let Ok(SyncEvent::PushComplete {
+        failed, refused, ..
+    }) = rx.try_recv()
+    else {
+        panic!("no report");
+    };
+    assert_eq!(failed, 1);
+    assert_eq!(refused[0], "“Refused”: Refused for a test");
+    assert!(refused[1].starts_with("“xxx") && refused[1].contains("…”: "));
+    assert_eq!(refused.len(), 2);
+}

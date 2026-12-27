@@ -23,7 +23,17 @@ pub(super) async fn apply_sync_event(
             if let Some(store) = store
                 && let Some(notice) = store.lock().await.take_set_aside_notice()
             {
-                app.undo.feedback = Some(notice);
+                // The same sync may just have said something about the push.
+                let push_words = app.sync.push_words.take();
+                let shown = app
+                    .undo
+                    .feedback
+                    .take()
+                    .filter(|w| push_words.as_ref() == Some(w));
+                app.undo.feedback = Some(match shown {
+                    Some(words) => format!("{notice} · {words}"),
+                    None => notice,
+                });
             }
         }
         SyncEvent::AccountStanding(standing) => {
@@ -37,31 +47,63 @@ pub(super) async fn apply_sync_event(
             }));
             app.sync.account = standing;
         }
-        SyncEvent::PushComplete { synced, failed } => note_push(app, synced, failed),
+        SyncEvent::PushComplete {
+            synced,
+            failed,
+            refused,
+        } => note_push(app, synced, failed, &refused),
     }
 }
 
 /// Show how a push pass went. The status keeps saying "Sync failed" while
-/// rows are unsynced; the words appear once, when that starts. A lapsed
+/// rows are unsynced; the words appear once: when some start waiting for
+/// another try, and when there are more that only the user can fix. A lapsed
 /// account has its own notice.
-fn note_push(app: &mut App, synced: usize, failed: usize) {
-    if failed > 0 {
-        warn!("[event-loop] Push complete: {synced} synced, {failed} failed");
+fn note_push(app: &mut App, synced: usize, failed: usize, refused: &[String]) {
+    let unsynced = failed + refused.len();
+    if unsynced > 0 {
+        warn!("[event-loop] Push complete: {synced} synced, {unsynced} not");
     } else {
         debug!("[event-loop] Push complete: {synced} synced");
     }
-    if failed > 0 && app.sync.unsynced == 0 && app.sync.account.allows_writes() {
-        let what = if failed == 1 {
-            "1 change isn't".to_string()
-        } else {
-            format!("{failed} changes aren't")
-        };
-        app.undo.feedback = Some(format!(
-            "{what} synced yet; saved on this computer and will be retried"
-        ));
+    if app.sync.account.allows_writes() {
+        let mut words = Vec::new();
+        if refused.len() > app.sync.refused {
+            words.push(refused_words(refused));
+        }
+        if failed > 0 && app.sync.unsynced == 0 {
+            words.push(retried_words(failed));
+        }
+        if !words.is_empty() {
+            app.sync.push_words = Some(words.join(" · "));
+            app.undo.feedback.clone_from(&app.sync.push_words);
+        }
     }
-    app.sync.unsynced = failed;
+    app.sync.unsynced = unsynced;
+    app.sync.refused = refused.len();
     app.sync.status = app.sync.settled_status();
+}
+
+fn retried_words(failed: usize) -> String {
+    let what = if failed == 1 {
+        "1 change isn't".to_string()
+    } else {
+        format!("{failed} changes aren't")
+    };
+    format!("{what} synced yet; saved on this computer and will be retried")
+}
+
+/// What is stuck, why, and the way out: the first one is named, so that
+/// fixing it brings up the next.
+fn refused_words(refused: &[String]) -> String {
+    let first = refused.first().map(String::as_str).unwrap_or_default();
+    match refused.len() {
+        1 => format!("Can't sync {first}. It is only on this computer: edit or delete it"),
+        n => format!(
+            "Can't sync {n} changes, first {first}. They are only on this computer: \
+             edit or delete them"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -80,7 +122,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let store = Arc::new(Mutex::new(Store::new_at(tmp.path().to_path_buf()).unwrap()));
         let mut app = app();
-        let push = |synced, failed| SyncEvent::PushComplete { synced, failed };
+        let push = |synced, failed| SyncEvent::PushComplete {
+            synced,
+            failed,
+            refused: vec![],
+        };
 
         apply_sync_event(&mut app, Some(&store), push(2, 1)).await;
         assert_eq!(app.sync.status, SyncStatus::Failed);
@@ -104,6 +150,7 @@ mod tests {
         let held = SyncEvent::PushComplete {
             synced: 0,
             failed: 3,
+            refused: vec![],
         };
         apply_sync_event(&mut app, None, held).await;
         assert_eq!(app.undo.feedback, None);
@@ -130,5 +177,52 @@ mod tests {
         // A second signal has nothing to add.
         apply_sync_event(&mut app, Some(&store), SyncEvent::SetAside).await;
         assert_eq!(app.undo.feedback, Some(words));
+    }
+
+    #[tokio::test]
+    async fn a_refused_change_says_which_why_and_what_to_do() {
+        let mut app = app();
+        let push = |failed, refused: &[&str]| SyncEvent::PushComplete {
+            synced: 0,
+            failed,
+            refused: refused.iter().map(|r| (*r).to_string()).collect(),
+        };
+
+        apply_sync_event(&mut app, None, push(0, &["“Milk”: Title too long"])).await;
+        let words = app.undo.feedback.take().unwrap();
+        for part in ["“Milk”: Title too long", "edit or delete it"] {
+            assert!(words.contains(part), "{words}");
+        }
+        assert!(!words.contains("retried"), "{words}");
+        assert_eq!(app.sync.status, SyncStatus::Failed);
+
+        apply_sync_event(&mut app, None, push(0, &["“Milk”: Title too long"])).await;
+        assert_eq!(app.undo.feedback, None, "told once");
+
+        apply_sync_event(&mut app, None, push(1, &["“Milk”: Too long", "“Tea”: No"])).await;
+        let words = app.undo.feedback.take().unwrap();
+        assert!(words.contains("2 changes, first “Milk”"), "{words}");
+    }
+
+    /// Both come out of one sync: the second must not hide the first.
+    #[tokio::test]
+    async fn set_aside_words_join_the_ones_about_the_push() {
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(Mutex::new(Store::new_at(tmp.path().to_path_buf()).unwrap()));
+        let mut app = app();
+        let push = SyncEvent::PushComplete {
+            synced: 0,
+            failed: 2,
+            refused: vec![],
+        };
+        apply_sync_event(&mut app, Some(&store), push).await;
+        store.lock().await.note_set_aside(1);
+
+        apply_sync_event(&mut app, Some(&store), SyncEvent::SetAside).await;
+
+        let words = app.undo.feedback.unwrap();
+        assert!(
+            words.contains("1 change couldn't be synced") && words.contains("2 changes aren't")
+        );
     }
 }

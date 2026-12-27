@@ -164,6 +164,10 @@ pub(crate) struct SyncUi {
     /// Rows the last push pass left unsynced: the status stays "Sync failed"
     /// until a pass clears them, reloads included.
     pub unsynced: usize,
+    /// Of those, the ones only the user can fix.
+    pub refused: usize,
+    /// The words about them last put on the status line.
+    pub push_words: Option<String>,
     /// Resolved trash retention window (server header → config → 30). Drives
     /// the live/trashed partition and the "purges in N days" row metadata.
     pub trash_retention_days: u32,

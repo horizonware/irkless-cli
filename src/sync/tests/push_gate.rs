@@ -33,8 +33,13 @@ async fn watched(remote: &Arc<MockRemote>) -> (SyncService, PushGate, Arc<Atomic
 fn pushes(rx: &mut mpsc::Receiver<SyncEvent>) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     while let Ok(event) = rx.try_recv() {
-        if let SyncEvent::PushComplete { synced, failed } = event {
-            out.push((synced, failed));
+        if let SyncEvent::PushComplete {
+            synced,
+            failed,
+            refused,
+        } = event
+        {
+            out.push((synced, failed + refused.len()));
         }
     }
     out

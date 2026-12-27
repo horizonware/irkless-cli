@@ -53,9 +53,14 @@ const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 pub(crate) enum SyncEvent {
     /// Server data was merged — TUI should reload from store.
     ServerDataUpdated,
-    /// A push pass ended: how many rows landed, and how many are still
-    /// unsynced (offline, refused, invalid, held by the account).
-    PushComplete { synced: usize, failed: usize },
+    /// A push pass ended: how many rows landed, how many will be tried again
+    /// (offline, a busy server, a held account), and each one only the user
+    /// can fix (refused, invalid): its name and why.
+    PushComplete {
+        synced: usize,
+        failed: usize,
+        refused: Vec<String>,
+    },
     /// Changes were set aside, or couldn't be: the store has the words
     /// ([`Store::take_set_aside_notice`]).
     SetAside,

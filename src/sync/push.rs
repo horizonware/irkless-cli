@@ -55,7 +55,7 @@ fn refusal_message(err: &anyhow::Error) -> String {
 }
 
 /// Outcome of one push pass.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct PushTally {
     pub(super) synced: usize,
     /// Rows that may still get through later: network errors, a held or
@@ -76,6 +76,8 @@ pub(super) struct PushTally {
     /// Rows whose requests keep going unanswered, and the rows that need them
     /// on the server first: their turn comes in a later pass.
     pub(super) waiting: usize,
+    /// The refused and invalid rows, for the user: name and reason.
+    pub(super) stuck: Vec<String>,
     /// A request met an outage (no answer, 429, 503): the rest was not sent.
     pub(super) ended: bool,
 }
@@ -83,10 +85,37 @@ pub(super) struct PushTally {
 /// How long one request of a push pass may take.
 pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// A row only the user can fix: its title or name, and why it is stuck.
+fn stuck_row<T: StoredEntity>(row: &WithSync<T>, why: &str) -> String {
+    let fields = serde_json::to_value(&row.entity).unwrap_or_default();
+    let name = ["title", "name"]
+        .iter()
+        .find_map(|key| fields.get(key)?.as_str())
+        .unwrap_or_default();
+    let short: String = name.chars().take(MAX_NAME).collect();
+    let cut = if short.len() < name.len() { "…" } else { "" };
+    format!("“{short}{cut}”: {}", why.trim_end_matches('.'))
+}
+
+/// Longest name shown for a stuck row.
+const MAX_NAME: usize = 40;
+
 impl PushTally {
     /// Rows this pass left unsynced, whatever the reason.
     const fn unsynced(&self) -> usize {
         self.failed + self.refused + self.invalid + self.waiting
+    }
+
+    /// The server won't take this row as it is.
+    fn refuse<T: StoredEntity>(&mut self, row: &WithSync<T>, why: &str) {
+        self.refused += 1;
+        self.stuck.push(stuck_row(row, why));
+    }
+
+    /// The row breaks a rule the server has: never sent.
+    fn invalidate<T: StoredEntity>(&mut self, row: &WithSync<T>, why: &anyhow::Error) {
+        self.invalid += 1;
+        self.stuck.push(stuck_row(row, &why.to_string()));
     }
 }
 
@@ -179,18 +208,23 @@ impl SyncService {
     /// is still unsynced, or that is no longer so. Never waits for room in
     /// the channel; what couldn't be told is told after the next pass.
     fn report_push(&self, event_tx: &mpsc::Sender<SyncEvent>, tally: &PushTally) {
-        let (synced, failed) = (tally.synced, tally.unsynced());
-        if failed > 0 {
-            warn!("Push complete: {synced} synced, {failed} failed");
+        let (synced, unsynced) = (tally.synced, tally.unsynced());
+        if unsynced > 0 {
+            warn!("Push complete: {synced} synced, {unsynced} not");
         } else if synced > 0 {
-            info!("Push complete: {synced} synced, {failed} failed");
+            info!("Push complete: {synced} synced");
         }
-        let quiet = synced + failed + tally.rejected == 0;
+        let quiet = synced + unsynced + tally.rejected == 0;
         if quiet && !self.push_trouble.load(Ordering::Relaxed) {
             return;
         }
-        match event_tx.try_send(SyncEvent::PushComplete { synced, failed }) {
-            Ok(()) => self.push_trouble.store(failed > 0, Ordering::Relaxed),
+        let event = SyncEvent::PushComplete {
+            synced,
+            failed: tally.failed + tally.waiting,
+            refused: tally.stuck.clone(),
+        };
+        match event_tx.try_send(event) {
+            Ok(()) => self.push_trouble.store(unsynced > 0, Ordering::Relaxed),
             Err(e) => {
                 debug!("[sync] PushComplete not delivered: {e}");
                 self.push_trouble.store(true, Ordering::Relaxed);
@@ -256,7 +290,7 @@ impl SyncService {
                         T::KIND.as_store_name(),
                         entry.entity.id()
                     );
-                    tally.refused += 1;
+                    tally.refuse(entry, "it was deleted on another device");
                 }
                 SyncState::New | SyncState::Updated => {
                     if let Err(e) = validate(&entry.entity) {
@@ -265,7 +299,7 @@ impl SyncService {
                             T::KIND.as_store_name(),
                             entry.entity.id()
                         );
-                        tally.invalid += 1;
+                        tally.invalidate(entry, &e);
                         continue;
                     }
                     if entry.sync.is_local_only()
@@ -294,7 +328,7 @@ impl SyncService {
         let (name, id) = (T::KIND.as_store_name(), entity.id());
         if let Err(e) = validate_entity_id(name, id) {
             warn!("Skipping invalid local delete for {name} {id}: {e}");
-            tally.invalid += 1;
+            tally.invalidate(row, &e);
             return;
         }
         match self.bounded(self.remote.delete_entity(T::KIND, id)).await {
@@ -366,7 +400,8 @@ impl SyncService {
                     && is_rejected_request(&e) =>
             {
                 warn!("Server refused {name} {id}: {e}");
-                match self.set_aside_refused(row, &e).await {
+                let why = refusal_message(&e);
+                match self.set_aside_refused(row, why.clone()).await {
                     Ok(RefusedOutcome::SetAside) => {
                         tally.rejected += 1;
                         if kind == EntityKind::Tags {
@@ -374,10 +409,10 @@ impl SyncService {
                         }
                     }
                     Ok(RefusedOutcome::Missing) => {}
-                    Ok(RefusedOutcome::Kept) => tally.refused += 1,
+                    Ok(RefusedOutcome::Kept) => tally.refuse(row, &why),
                     Err(e) => {
                         warn!("Failed to set refused {name} {id} aside; kept: {e:#}");
-                        tally.refused += 1;
+                        tally.refuse(row, &why);
                     }
                 }
             }
@@ -430,7 +465,7 @@ impl SyncService {
         let end = PassEnd::of(err);
         tally.ended |= end.is_some();
         if is_rejected_request(err) {
-            tally.refused += 1;
+            tally.refuse(row, &refusal_message(err));
         } else if end.is_some_and(|end| self.late_rows().note(row, end)) {
             tally.waiting += 1;
         } else {
@@ -443,9 +478,8 @@ impl SyncService {
     async fn set_aside_refused<T: StoredEntity>(
         &self,
         row: &WithSync<T>,
-        err: &anyhow::Error,
+        message: String,
     ) -> Result<RefusedOutcome> {
-        let message = refusal_message(err);
         let store = self.store.lock().await;
         let outcome = store.set_aside_refused(&row.entity, &message)?;
         if outcome == RefusedOutcome::SetAside {
