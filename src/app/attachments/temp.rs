@@ -8,13 +8,14 @@
 //! allowlisted extension (`core::attachment_open::temp_file_name`).
 //!
 //! The system viewer opens the file asynchronously, so nothing is deleted
-//! when the opener returns. The run's directory goes when [`ViewerFiles`] is
-//! dropped (the app exits, whichever way it boots); directories a crashed run
-//! left behind are swept at the next start once they are two days old
-//! ([`ViewerFiles::sweep_stale`]). A run marks its directory alive (the
-//! `.alive` file's mtime) on every open, so another instance's sweep spares
-//! a long-running one. Only directories with the prefix are ever touched. A
-//! viewer still reading a file when the app quits may lose it.
+//! when the opener returns, nor when the app exits: a run directory that was
+//! handed to the system viewer outlives [`ViewerFiles`] (the viewer may still
+//! be reading it) and is swept at a later start once it is two days old
+//! ([`ViewerFiles::sweep_stale`]), as are directories a crashed run left
+//! behind. A directory nothing was opened from goes on drop. A run marks its
+//! directory alive (the `.alive` file's mtime) on every open, so another
+//! instance's sweep spares a long-running one. Only directories with the
+//! prefix are ever touched.
 //!
 //! Before the system viewer gets a file it is marked as downloaded (Mark of
 //! the Web): the quarantine xattr on macOS, the `Zone.Identifier` stream on
@@ -52,6 +53,8 @@ pub(crate) struct ViewerFiles {
     written: HashMap<String, PathBuf>,
     /// The last numbered subfolder used; never reused within a run dir.
     slots: u32,
+    /// A file in `dir` went to the system viewer: leave `dir` for the sweep.
+    handed_off: bool,
     opener: Opener,
 }
 
@@ -63,9 +66,15 @@ impl Default for ViewerFiles {
 
 impl Drop for ViewerFiles {
     fn drop(&mut self) {
-        if let Some(dir) = self.dir.take()
-            && let Err(e) = fs::remove_dir_all(&dir)
-        {
+        let Some(dir) = self.dir.take() else {
+            return;
+        };
+        if self.handed_off {
+            log::debug!(
+                "leaving attachment temp dir {} for a later sweep",
+                dir.display()
+            );
+        } else if let Err(e) = fs::remove_dir_all(&dir) {
             log::warn!("remove attachment temp dir {}: {e}", dir.display());
         }
     }
@@ -78,6 +87,7 @@ impl ViewerFiles {
             dir: None,
             written: HashMap::new(),
             slots: 0,
+            handed_off: false,
             opener,
         }
     }
@@ -118,9 +128,12 @@ impl ViewerFiles {
     }
 
     /// Hand `path` to the system viewer, marking the run dir alive first.
-    pub(crate) fn open(&self, path: &Path) -> std::io::Result<()> {
+    /// Once a hand-off succeeds the run dir is left for the sweep on drop.
+    pub(crate) fn open(&mut self, path: &Path) -> std::io::Result<()> {
         self.touch();
-        (self.opener)(path)
+        (self.opener)(path)?;
+        self.handed_off = true;
+        Ok(())
     }
 
     /// Set the run dir's `.alive` mark to now, so no other instance sweeps it.
@@ -199,6 +212,7 @@ impl ViewerFiles {
             self.dir = None;
             self.written.clear();
             self.slots = 0;
+            self.handed_off = false;
         }
         let dir = self
             .root
@@ -389,6 +403,40 @@ mod tests {
             default_opener(),
         ));
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    /// The system viewer opens a file asynchronously and may still be
+    /// reading it when the app quits: a dir it was handed outlives the drop
+    /// and is left for a later start's sweep.
+    #[test]
+    fn a_dir_handed_to_the_system_viewer_is_left_for_the_sweep() {
+        let root = TempDir::new().unwrap();
+        let mut files = ViewerFiles::new(root.path().to_path_buf(), Box::new(|_| Ok(())));
+        let path = files.write("a1", "r.pdf", "pdf", b"x").unwrap();
+        files.open(&path).unwrap();
+        let dir = files.dir().unwrap().to_path_buf();
+        drop(files);
+        assert!(path.is_file(), "the viewer may still be reading it");
+
+        let later = ViewerFiles::new(root.path().to_path_buf(), default_opener());
+        let now = SystemTime::now() + STALE_AFTER + Duration::from_secs(60);
+        assert_eq!(later.sweep_stale(STALE_AFTER, now), 1);
+        assert!(!dir.exists());
+    }
+
+    /// A failed hand-off left nothing for a viewer to read: still removed.
+    #[test]
+    fn a_dir_whose_open_failed_is_removed_on_drop() {
+        let root = TempDir::new().unwrap();
+        let mut files = ViewerFiles::new(
+            root.path().to_path_buf(),
+            Box::new(|_| Err(std::io::Error::other("no handler"))),
+        );
+        let path = files.write("a1", "r.pdf", "pdf", b"x").unwrap();
+        assert!(files.open(&path).is_err());
+        let dir = files.dir().unwrap().to_path_buf();
+        drop(files);
+        assert!(!dir.exists());
     }
 
     #[test]

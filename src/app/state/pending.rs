@@ -173,6 +173,11 @@ impl PendingMutations {
         self.queue.is_empty()
     }
 
+    /// Drop every queued read ([`PendingMutation::is_read`]); writes stay.
+    pub(crate) fn drop_reads(&mut self) {
+        self.queue.retain(|mutation| !mutation.is_read());
+    }
+
     pub(crate) fn has_reorder_drop(&self) -> bool {
         self.queue
             .iter()

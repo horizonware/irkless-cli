@@ -310,6 +310,12 @@ impl App {
         mutation
     }
 
+    /// Drop queued reads (quitting: they would only delay the exit).
+    pub(crate) fn drop_queued_reads(&mut self) {
+        self.pending_mutations.drop_reads();
+        self.loop_flags.dispatcher_wakeup = !self.pending_mutations.is_empty();
+    }
+
     pub(crate) fn has_pending_mutations(&self) -> bool {
         !self.pending_mutations.is_empty()
     }

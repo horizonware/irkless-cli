@@ -48,6 +48,10 @@ impl App {
     /// `g t` on the focused task: jump to its only tag, open the picker for
     /// several, or say why nothing happened.
     pub(crate) fn start_tag_jump(&mut self) {
+        // Inert in the read-mostly Trash view, like `g p`.
+        if self.is_trash_view() {
+            return;
+        }
         // The sidebar's cursor isn't on a task, whatever the task list holds.
         let id = if self.selected_column == 0 {
             None
@@ -440,5 +444,29 @@ mod tests {
         assert_eq!(sidebar_tag(&app).as_deref(), Some("deep"));
         assert!(!app.open_tag_view("gone"));
         assert_eq!(sidebar_tag(&app).as_deref(), Some("deep"), "unchanged");
+    }
+
+    /// Trash is read-mostly: `g t` is inert there, like `g p`, rather than
+    /// saying a tagged trashed task "has no tags".
+    #[test]
+    fn g_t_is_inert_in_trash() {
+        let home = tag("home", "home", None);
+        let mut gone = task("gone", None, &[&home]);
+        gone.is_trashed = true;
+        gone.trashed_batch_id = Some("batch-gone".to_string());
+        let mut app = App::new(vec![], vec![], vec![gone], vec![home], None);
+        press(&mut app, KeyCode::Char('7'));
+        app.selected_column = 1;
+        app.task_list.state.select(Some(0));
+        assert!(app.is_trash_view());
+        assert_eq!(app.focused_task_id().as_deref(), Some("gone"));
+
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Char('t'));
+
+        assert_eq!(app.undo.feedback, None);
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert!(app.is_trash_view(), "no jump out of Trash");
+        assert!(!app.chord.g, "chord consumed");
     }
 }

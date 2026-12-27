@@ -142,6 +142,7 @@ pub(crate) async fn run_event_loop(
             }
         }
 
+        prepare_quit(app);
         if app.loop_flags.dispatcher_wakeup || app.has_pending_mutations() {
             let _ = process_next_mutation(app, handler).await;
             // Catch tasks that just left the Inbox — handlers may edit
@@ -154,6 +155,16 @@ pub(crate) async fn run_event_loop(
         }
     }
     Ok(())
+}
+
+/// Quit waits for the queue to drain so no write is lost, but a queued read
+/// (an attachment open, an image preview, a template fetch) is worthless
+/// once the app is going: drop those instead of downloading a file and
+/// handing it to a viewer just before the run's temp dir is cleaned up.
+fn prepare_quit(app: &mut App) {
+    if app.loop_flags.should_quit {
+        app.drop_queued_reads();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,6 +522,43 @@ mod tests {
         assert_eq!(app.undo.feedback.as_deref(), Some(SYNC_STOPPED));
         assert_eq!(app.sync.status, SyncStatus::Failed);
         assert!(!BACKGROUND_PANIC.load(Ordering::Relaxed), "reported once");
+    }
+
+    /// `Enter` on an attachment then `q`: the queued open is a read, so
+    /// quitting drops it (no download, no system viewer racing the temp dir
+    /// cleanup) and keeps every queued write.
+    #[test]
+    fn quitting_drops_queued_reads_and_keeps_writes() {
+        use crate::app::PendingMutation;
+        use crate::core::attachments::AttachParent;
+        let mut app = blank_app();
+        let att = crate::models::Attachment {
+            id: "a1".to_string(),
+            filename: Some("report.pdf".to_string()),
+            file_path: None,
+            thumbnail_path: None,
+            mime_type: None,
+            size: None,
+            expires_at: None,
+            expired_at: None,
+        };
+        app.enqueue_mutation(PendingMutation::OpenAttachment(
+            AttachParent::Task("t1".to_string()),
+            att,
+        ));
+        app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
+        app.enqueue_mutation(PendingMutation::ImagePreview);
+
+        prepare_quit(&mut app);
+        assert!(app.has_pending_mutations(), "not quitting: nothing dropped");
+
+        app.loop_flags.should_quit = true;
+        prepare_quit(&mut app);
+        assert!(matches!(
+            app.take_next_mutation(),
+            Some(PendingMutation::ToggleFlag(_))
+        ));
+        assert!(!app.has_pending_mutations(), "both reads dropped");
     }
 
     #[test]

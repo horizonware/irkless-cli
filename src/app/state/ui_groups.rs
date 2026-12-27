@@ -3,6 +3,7 @@
 //! Split out of `app/mod.rs` (LOC budget); re-exported from `crate::app`.
 
 use chrono::NaiveDate;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -90,6 +91,20 @@ impl ChordState {
         self.m = false;
         self.z = false;
         self.c = false;
+    }
+
+    /// Drop the armed prefix unless `code` is one of its second keys
+    /// (`keymap::is_chord_second_key`). A key some handler claims without
+    /// looking at the chord (`t` = Today after `z`) would otherwise leave it
+    /// armed to swallow a later key (`z r`).
+    pub(crate) fn disarm_unless_second_key(&mut self, code: KeyCode) {
+        let Some(prefix) = self.armed_prefix() else {
+            return;
+        };
+        let continues = matches!(code, KeyCode::Char(ch) if crate::core::keymap::is_chord_second_key(prefix, ch));
+        if !continues {
+            self.clear();
+        }
     }
 
     /// The armed prefix as the character the user pressed, for the which-key

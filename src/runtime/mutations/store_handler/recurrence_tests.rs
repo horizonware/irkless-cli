@@ -307,3 +307,67 @@ async fn fetching_a_template_stores_it_and_opens_the_editor() {
     );
     assert!(store_task(&h).unwrap().recurrence.is_some());
 }
+
+/// An undo entry recorded before a rule write holds the template's old rule
+/// (replay puts whole snapshots). The write forgets such entries, as trash
+/// and the auto sweep do, so an undo never restores the old rule locally.
+async fn undo(h: &StoreHandler, app: &mut App) {
+    crate::runtime::mutations::dispatch::run_history(app, h, crate::undo::Direction::Undo).await;
+}
+
+fn record_edit(app: &mut App, before: &Task) {
+    let after = Task {
+        title: "Edited".into(),
+        ..before.clone()
+    };
+    let view = app.current_view_key();
+    app.undo.history.record(
+        view,
+        "Edit task",
+        vec![crate::undo::UndoOp::Update {
+            before: crate::undo::EntitySnapshot::Task(Box::new(before.clone())),
+            after: crate::undo::EntitySnapshot::Task(Box::new(after)),
+        }],
+    );
+}
+
+#[tokio::test]
+async fn an_undo_from_before_a_stop_never_brings_the_template_back() {
+    let (h, mut app, _tmp, _rx) = harness();
+    let template: Task = serde_json::from_str(TEMPLATE_JSON).unwrap();
+    let tpl = Task {
+        id: "tpl".into(),
+        ..template
+    };
+    h.store.lock().await.merge_delta(vec![tpl.clone()]).unwrap();
+    app.data.tasks.push(tpl.clone());
+    record_edit(&mut app, &tpl);
+
+    app.apply_outcome(
+        h.stop_recurrence_with(Some(&FakeApi::default()), "tpl".into())
+            .await,
+    );
+    undo(&h, &mut app).await;
+
+    let stored = h.store.lock().await.load_workspace().unwrap().tasks;
+    assert!(!stored.iter().any(|t| t.id == "tpl"), "not put back");
+    assert!(!app.data.tasks.iter().any(|t| t.id == "tpl"));
+}
+
+#[tokio::test]
+async fn an_undo_from_before_a_rule_set_keeps_the_new_rule() {
+    let (h, mut app, _tmp, _rx) = harness();
+    let before = store_task(&h).unwrap();
+    record_edit(&mut app, &before);
+
+    app.apply_outcome(
+        h.set_recurrence_with(Some(&FakeApi::default()), weekly_write())
+            .await,
+    );
+    undo(&h, &mut app).await;
+
+    let stored = store_task(&h).unwrap();
+    assert!(stored.is_template && stored.recurrence.is_some());
+    let cached = app.data.tasks.iter().find(|t| t.id == "t1").unwrap();
+    assert!(cached.recurrence.is_some());
+}
