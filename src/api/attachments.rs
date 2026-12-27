@@ -29,6 +29,24 @@ impl std::fmt::Display for AttachmentMissing {
 
 impl std::error::Error for AttachmentMissing {}
 
+/// A download went past its [`DownloadLimit::Refuse`] cap and was dropped.
+#[derive(Debug)]
+pub(crate) struct AttachmentTooLarge {
+    limit: usize,
+}
+
+impl std::fmt::Display for AttachmentTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The file is larger than {} MiB",
+            self.limit / (1024 * 1024)
+        )
+    }
+}
+
+impl std::error::Error for AttachmentTooLarge {}
+
 /// How much of a download to keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DownloadLimit {
@@ -167,7 +185,7 @@ impl Client {
             let room = cap.saturating_sub(bytes.len());
             if chunk.len() > room {
                 if let DownloadLimit::Refuse(_) = limit {
-                    anyhow::bail!("The file is larger than {} MiB", cap / (1024 * 1024));
+                    return Err(AttachmentTooLarge { limit: cap }.into());
                 }
                 bytes.extend_from_slice(&chunk[..room]);
                 return Ok(CappedDownload {
@@ -177,33 +195,6 @@ impl Client {
             }
             bytes.extend_from_slice(&chunk);
         }
-    }
-
-    /// `GET /api/attachments/{id}/download`: the file's bytes. A 404 is
-    /// [`AttachmentMissing`].
-    pub(crate) async fn fetch_attachment(&self, attachment_id: &str) -> Result<Vec<u8>> {
-        let url = format!("{}/attachments/{attachment_id}/download", self.base_url);
-        let resp = self
-            .authed_request_builder(reqwest::Method::GET, &url)
-            .await?
-            .send()
-            .await
-            .map_err(|e| anyhow::anyhow!(describe_send_error("Download", &e)))?;
-        let status = resp.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(AttachmentMissing.into());
-        }
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!(server_error_text(
-                "Download", status, &body
-            )));
-        }
-        Ok(resp
-            .bytes()
-            .await
-            .context("Download was cut short")?
-            .to_vec())
     }
 
     /// The parent's current attachment list, from its item GET
@@ -312,7 +303,10 @@ mod tests {
             serve_once("404 Not Found", r#"{"detail":"Attachment not found"}"#).await;
         let (client, _tokens) = client_for(base);
 
-        let err = client.fetch_attachment("a1").await.unwrap_err();
+        let err = client
+            .download_attachment("a1", DownloadLimit::Refuse(1024), STALL)
+            .await
+            .unwrap_err();
 
         assert!(err.downcast_ref::<AttachmentMissing>().is_some(), "{err:#}");
         assert!(

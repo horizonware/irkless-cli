@@ -4,7 +4,7 @@
 //! Data models are in the `models` module.
 
 mod attachments;
-pub(crate) use attachments::{AttachmentMissing, DownloadLimit};
+pub(crate) use attachments::{AttachmentMissing, AttachmentTooLarge, DownloadLimit};
 mod export;
 pub(crate) use export::ExportBody;
 mod recurrence;
