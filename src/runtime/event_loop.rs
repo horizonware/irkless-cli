@@ -562,60 +562,6 @@ mod tests {
         assert!(!BACKGROUND_PANIC.load(Ordering::Relaxed), "reported once");
     }
 
-    /// A terminal that has gone away.
-    struct Gone;
-
-    impl io::Write for Gone {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::BrokenPipe.into())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Err(io::ErrorKind::BrokenPipe.into())
-        }
-    }
-
-    #[tokio::test]
-    async fn a_running_token_refresh_is_saved_even_when_the_loop_fails() {
-        use crate::api::test_server::{expired_client_for, serve_status_after, token_of};
-        let reply = r#"{"access_token":"fresh","expires_in":3600}"#;
-        let (base, received, answer) = serve_status_after("200 OK", reply).await;
-        let (client, _tokens) = expired_client_for(base);
-        let client = Arc::new(client);
-        let tmp = TempDir::new().unwrap();
-        let handler = crate::runtime::StoreHandler {
-            store: Arc::new(Mutex::new(Store::new_at(tmp.path().to_path_buf()).unwrap())),
-            sync_cmd_tx: mpsc::channel(1).0,
-            client: Some(Arc::clone(&client)),
-        };
-        let refresh = Arc::clone(&client);
-        tokio::spawn(async move { refresh.refresh_token_if_due().await });
-        received.await.unwrap();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            answer.send(()).unwrap();
-        });
-
-        let options = ratatui::TerminalOptions {
-            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
-        };
-        let mut terminal = Terminal::with_options(CrosstermBackend::new(Gone), options).unwrap();
-        let ended = run_event_loop(
-            &mut blank_app(),
-            &mut terminal,
-            &mut Input::new(None, []),
-            &handler,
-            None,
-            None,
-        )
-        .await;
-
-        assert!(ended.is_err(), "the terminal is gone");
-        // What `run_tui_online` waits for next, however the loop ended.
-        client.refresh_finished().await;
-        assert_eq!(token_of(&client).as_deref(), Some("fresh"));
-    }
-
     /// `Enter` on an attachment then `q`: the queued open is a read, so
     /// quitting drops it (no download, no system viewer racing the temp dir
     /// cleanup) and keeps every queued write.

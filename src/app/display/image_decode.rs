@@ -443,7 +443,8 @@ mod tests {
         assert!(refused(4_000, 3_000, 33));
     }
 
-    /// Photos from phones pass, up to 48 megapixels, whatever the pane.
+    /// Photos from phones pass whatever the pane, up to 48 megapixels, or 12 for
+    /// a progressive one.
     #[test]
     fn a_jpeg_that_needs_too_much_memory_is_refused() {
         const FULL: &[u8] = &[0x11, 0x11, 0x11];
