@@ -208,3 +208,51 @@ async fn an_unreadable_session_file_is_left_alone() {
     assert_eq!(server.await.unwrap().len(), 0);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"email\":");
 }
+
+#[tokio::test]
+async fn a_new_refresh_token_from_the_server_is_stored_and_used() {
+    let rotated =
+        r#"{"access_token":"a2","id_token":"i2","refresh_token":"second","expires_in":1}"#;
+    let (base, server) = serve_seq(vec![rotated, REFRESHED]).await;
+    let (client, _dir) = expired_client(base);
+
+    client.refresh_token_if_due().await.unwrap();
+    let saved = stored(&client).unwrap();
+    assert_eq!(saved.refresh_token.as_deref(), Some("second"));
+
+    // Already due again; this reply names no refresh token, so it is kept.
+    client.refresh_token_if_due().await.unwrap();
+    let sent = server.await.unwrap();
+    assert!(
+        sent[1].contains(r#""refresh_token":"second""#),
+        "{}",
+        sent[1]
+    );
+    let saved = stored(&client).unwrap();
+    assert_eq!(saved.access_token, "fresh");
+    assert_eq!(saved.refresh_token.as_deref(), Some("second"));
+}
+
+/// Two processes used the same single-use refresh token. The one that lost
+/// is refused before the winner has saved its new session.
+#[tokio::test]
+async fn losing_the_race_for_a_single_use_refresh_token_is_not_a_sign_out() {
+    let (base, received, answer) =
+        serve_status_after("401 Unauthorized", r#"{"error":"invalid_credentials"}"#).await;
+    let (client, dir) = expired_client(base);
+    let store = super::super::TokenStore::at(dir.path().to_path_buf());
+    let ours = stored(&client).unwrap();
+    let winner = session("me@example.com", "winner", 3600);
+
+    let (result, replaced) = tokio::join!(client.refresh_token_if_due(), async {
+        received.await.unwrap();
+        answer.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        store.replace_if_current(&Environment::Qa, &ours, &winner)
+    });
+
+    assert_eq!(replaced.unwrap(), Stored::Same, "the winner could save");
+    result.expect("the winner's session is used");
+    assert_eq!(client.loaded_token().as_deref(), Some("winner-id"));
+    assert_eq!(stored(&client), Some(winner));
+}

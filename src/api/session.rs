@@ -14,9 +14,15 @@ use super::wire::CognitoLoginResponse;
 use crate::environment::Environment;
 use anyhow::Result;
 use log::{debug, info, warn};
+use std::time::Duration;
 
 /// Refresh this long before the token expires.
 const REFRESH_MARGIN_SECS: i64 = 120;
+
+/// How long a refused refresh waits for another process to store the session
+/// that replaced ours. A refresh token can be good for one use only, and the
+/// process that used it first may not have saved the new one yet.
+const REPLACEMENT_WAIT: Duration = Duration::from_secs(2);
 
 /// How often one request follows a session another process keeps replacing.
 const MAX_ADOPTIONS: usize = 3;
@@ -183,7 +189,7 @@ impl Client {
             if status == reqwest::StatusCode::UNAUTHORIZED
                 || status == reqwest::StatusCode::FORBIDDEN
             {
-                return self.discard_refused(env, session);
+                return self.discard_refused(env, session).await;
             }
 
             return Err(anyhow::anyhow!("Token refresh failed: {status}"));
@@ -194,9 +200,12 @@ impl Client {
             email: session.email.clone(),
             access_token: refreshed.access_token,
             id_token: refreshed.id_token,
-            // The refresh response doesn't re-issue a refresh token; keep
-            // the one we just used.
-            refresh_token: Some(refresh_token.to_string()),
+            // A server that issues a new refresh token retires the one we
+            // just used; one that doesn't expects us to keep it.
+            refresh_token: refreshed
+                .refresh_token
+                .filter(|token| !token.is_empty())
+                .or_else(|| Some(refresh_token.to_string())),
             expires_at: Self::expires_at_from_now(refreshed.expires_in),
         };
         let found = self.token_store.replace_if_current(env, session, &next)?;
@@ -211,11 +220,19 @@ impl Client {
     /// The server refused `session`: remove it from disk, but only if the file
     /// still holds that very session. `Some`: it holds a newer one for this
     /// account, which was not refused.
-    fn discard_refused(
+    async fn discard_refused(
         &self,
         env: &Environment,
         session: &AuthSession,
     ) -> Result<Option<AuthSession>> {
+        let step = Duration::from_millis(100);
+        let mut waited = Duration::ZERO;
+        while waited < REPLACEMENT_WAIT
+            && matches!(self.token_store.compare(env, session), Ok(Stored::Same))
+        {
+            tokio::time::sleep(step).await;
+            waited += step;
+        }
         match self.token_store.delete_if_current(env, session) {
             Ok(Stored::Same) => {}
             Ok(other) => return still_ours(other),
