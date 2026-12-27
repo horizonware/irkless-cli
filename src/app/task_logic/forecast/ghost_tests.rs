@@ -296,3 +296,63 @@ fn a_list_of_repeats_only_is_not_empty_and_stays_faded_without_colour() {
         );
     }
 }
+
+#[test]
+fn trailing_repeats_and_a_repeats_only_list_never_take_the_cursor() {
+    let mut app = forecast(vec![
+        task("a", json!({"dueDate": day(0)})),
+        series("s", json!({}), json!({})),
+    ]);
+    let items = app.get_grouped_tasks();
+    let real = items
+        .iter()
+        .position(|i| matches!(i, DisplayItem::Task(_)))
+        .unwrap();
+    assert!(
+        matches!(items.last(), Some(DisplayItem::Ghost(_))),
+        "repeats trail"
+    );
+    app.task_list.state.select(Some(real));
+    for keys in [&['j'][..], &['G'], &['j', 'j', 'j'], &['k'], &['g', 'g']] {
+        for c in keys {
+            app.handle_key(key(*c));
+        }
+        let at = app.task_list.state.selected();
+        assert!(
+            at.and_then(|i| items.get(i))
+                .is_none_or(|i| i.is_selectable(false)),
+            "{keys:?} left the cursor on {at:?}"
+        );
+        assert_eq!(app.focused_task_id().as_deref(), Some("a"), "{keys:?}");
+    }
+
+    let mut only = forecast(vec![series("s", json!({}), json!({}))]);
+    let items = only.get_grouped_tasks();
+    for keys in [&['j'][..], &['G'], &['k'], &['g', 'g'], &[' '], &['e']] {
+        for c in keys {
+            only.handle_key(key(*c));
+        }
+        let at = only.task_list.state.selected();
+        assert!(
+            at.and_then(|i| items.get(i))
+                .is_none_or(|i| !matches!(i, DisplayItem::Ghost(_))),
+            "{keys:?} left the cursor on a repeat ({at:?})"
+        );
+        assert!(only.focused_task_id().is_none());
+    }
+    assert!(only.pending_mutations.is_empty());
+    assert!(only.modals.task_form.is_none());
+}
+
+#[test]
+fn a_rebuild_never_clamps_the_cursor_onto_a_trailing_repeat() {
+    let mut app = forecast(vec![
+        task("a", json!({"dueDate": day(0)})),
+        series("s", json!({}), json!({})),
+    ]);
+    let items = app.get_grouped_tasks();
+    // A cursor past the end (the list shrank) clamps to the last row: a repeat.
+    app.task_list.state.select(Some(items.len() + 5));
+    app.rebuild_sidebar();
+    assert_eq!(app.focused_task_id().as_deref(), Some("a"));
+}

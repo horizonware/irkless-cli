@@ -55,11 +55,15 @@ const WEEKDAY_CODES: [(&str, Weekday); 7] = [
 ];
 
 /// The RFC 5545 two-letter code of a weekday.
+// future: conformance-only until after-completion / rule writes run client-side.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn weekday_code(day: Weekday) -> &'static str {
     WEEKDAY_CODES[day.num_days_from_monday() as usize].0
 }
 
 /// `MO` … `SU`, else `None`.
+// future: conformance-only until after-completion / rule writes run client-side.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn weekday_from_code(code: &str) -> Option<Weekday> {
     WEEKDAY_CODES
         .iter()
@@ -440,6 +444,8 @@ pub(crate) fn parse_rule(text: &str) -> Result<Rule> {
 // ─── format ─────────────────────────────────────────────────────────────────
 
 /// The canonical string of a rule (validates first).
+// future: conformance-only until after-completion / rule writes run client-side.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_rule(input: &Rule) -> Result<String> {
     let rule = validate_rule(input)?;
     let mut out = vec![format!("FREQ={}", rule.freq.as_str())];

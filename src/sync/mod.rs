@@ -574,13 +574,9 @@ impl SyncService {
         }
 
         match self.check_for_changes().await {
-            // A new rank epoch or data generation, or rows cached in an
-            // older shape, replace the delta pull with a resync.
-            Ok(new_etag)
-                if self.pending_epoch.is_some()
-                    || self.pending_generation.is_some()
-                    || self.store_shape < STORE_SHAPE =>
-            {
+            // A new rank epoch or data generation replaces the delta pull
+            // with a resync.
+            Ok(new_etag) if self.pending_epoch.is_some() || self.pending_generation.is_some() => {
                 let (epoch, generation) = (self.pending_epoch, self.pending_generation);
                 match self
                     .resync_snapshot(event_tx, epoch, generation, new_etag)
@@ -591,20 +587,48 @@ impl SyncService {
                     Err(e) => warn!("Resync failed (retried next poll): {e}"),
                 }
             }
-            Ok(Some(new_etag)) => match self.fetch_and_merge(event_tx, Some(new_etag)).await {
+            // Rows cached in an older shape: a resync too, but one that
+            // can't land yet (a push still pending, a held account) must not
+            // stop the delta pulls; it is retried next poll.
+            Ok(new_etag) if self.store_shape < STORE_SHAPE => {
+                match self
+                    .resync_snapshot(event_tx, None, None, new_etag.clone())
+                    .await
+                {
+                    Ok(true) => notify_store_current(event_tx),
+                    Ok(false) => self.pull_if_changed(event_tx, new_etag).await,
+                    Err(e) => {
+                        warn!("Store-shape resync failed (retried next poll): {e}");
+                        self.pull_if_changed(event_tx, new_etag).await;
+                    }
+                }
+            }
+            Ok(new_etag) => self.pull_if_changed(event_tx, new_etag).await,
+            Err(e) if self.adopt_read_refusal(event_tx, &e).await => {}
+            Err(e) => {
+                debug!("Check for changes failed (offline?): {e}");
+            }
+        }
+    }
+
+    /// The status poll's outcome without a resync: a new `ETag` pulls the
+    /// delta; none means the store is current if the `ETag` matched.
+    async fn pull_if_changed(
+        &mut self,
+        event_tx: &mpsc::Sender<SyncEvent>,
+        new_etag: Option<String>,
+    ) {
+        match new_etag {
+            Some(new_etag) => match self.fetch_and_merge(event_tx, Some(new_etag)).await {
                 Ok(true) => notify_store_current(event_tx),
                 Ok(false) => {}
                 Err(e) => warn!("Fetch/merge failed: {e}"),
             },
-            Ok(None) => {
+            None => {
                 debug!("No server changes");
                 if self.etag_matched {
                     notify_store_current(event_tx);
                 }
-            }
-            Err(e) if self.adopt_read_refusal(event_tx, &e).await => {}
-            Err(e) => {
-                debug!("Check for changes failed (offline?): {e}");
             }
         }
     }

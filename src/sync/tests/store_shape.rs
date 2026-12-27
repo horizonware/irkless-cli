@@ -71,11 +71,12 @@ async fn a_fresh_install_needs_no_resync() {
 }
 
 #[tokio::test]
-async fn a_failed_push_defers_the_shape_resync() {
+async fn a_failed_push_defers_the_shape_resync_but_not_the_pull() {
     let remote = Arc::new(MockRemote::default());
     let (mut service, _tmp) = harness(remote.clone());
     service.store_shape = 0;
     *remote.upsert_fails.lock().unwrap() = true;
+    *remote.etag.lock().unwrap() = Some("server-v2".to_string());
     service
         .store
         .lock()
@@ -88,4 +89,18 @@ async fn a_failed_push_defers_the_shape_resync() {
 
     assert_eq!(*remote.full_fetches.lock().unwrap(), 0, "deferred");
     assert_eq!(service.store_shape, 0, "still pending");
+    assert_eq!(
+        remote.fetch_since.lock().unwrap().len(),
+        1,
+        "the delta pull still runs, so a held resync never stops pulls"
+    );
+
+    *remote.upsert_fails.lock().unwrap() = false;
+    service.sync_cycle(&tx).await;
+    assert_eq!(
+        *remote.full_fetches.lock().unwrap(),
+        1,
+        "lands once the push does"
+    );
+    assert_eq!(service.store_shape, STORE_SHAPE);
 }
