@@ -253,6 +253,47 @@ fn logbook_view() {
     insta::assert_snapshot!(text(&render(&mut app, WIDE)));
 }
 
+/// Logbook headings are calendar periods, so every row, task or project,
+/// names its completion day at the right edge; a long title gives way to it.
+#[test]
+fn logbook_rows_name_their_completion_day() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut logged = mk_project("p-old", "Old launch", None, "0|h");
+    logged.is_completed = true;
+    logged.is_logged = true;
+    logged.completed_at = Some("2001-03-05T10:00:00Z".into());
+    let long = "An extremely long logged task title that cannot possibly fit the pane";
+    let tasks = vec![mk_task(
+        "t-long",
+        long,
+        serde_json::json!({
+            "isCompleted": true, "isLogged": true,
+            "completedAt": "2001-03-04T10:00:00Z", "order": "0|m",
+        }),
+    )];
+    let mut app = App::new(vec![], vec![logged], tasks, vec![], None);
+    app.selected_column = 0;
+    app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
+    open(
+        &mut app,
+        &SidebarItem::LogbookFilter(LogbookDateFilter::All, "All Logged".into(), 2),
+    );
+    for size in [WIDE, NARROW] {
+        let screen = text(&render(&mut app, size));
+        let row = |needle: &str| {
+            screen
+                .lines()
+                .find(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("no {needle} row:\n{screen}"))
+                .to_string()
+        };
+        // The day closes the row, just inside the pane border.
+        assert!(row("Old launch").contains(" 2001│"), "{screen}");
+        assert!(row("An extremely").contains(" 2001│"), "{screen}");
+        assert!(!screen.contains(long), "the long title is truncated");
+    }
+}
+
 #[test]
 fn empty_state() {
     let mut app = App::new(vec![], vec![], vec![], vec![], None);
