@@ -7,7 +7,10 @@ mod attachments;
 pub(crate) use attachments::{AttachmentMissing, AttachmentTooLarge, DownloadLimit};
 mod export;
 pub(crate) use export::ExportBody;
+mod http;
 mod recurrence;
+mod refusal;
+pub(crate) mod session;
 #[cfg(test)]
 pub(crate) mod test_server;
 pub(crate) mod token_store;
@@ -19,6 +22,7 @@ use crate::core::sanitize::sanitize_line;
 use crate::environment::Environment;
 use crate::models::{Area, Project, Tag, Task, User};
 use anyhow::{Context, Result};
+use http::{AUTH_TIMEOUT, Http, Lane};
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fs;
@@ -104,22 +108,30 @@ pub(crate) struct EmptyTrashResult {
 #[allow(clippy::struct_field_names)]
 pub(crate) struct Client {
     base_url: String,
-    client: reqwest::Client,
+    /// `Err`: the HTTP clients couldn't be set up (no usable TLS); every
+    /// request reports it.
+    http: std::result::Result<Http, String>,
     environment: Option<Environment>,
     token: Mutex<Option<String>>,
     auth_session: Mutex<Option<AuthSession>>,
     token_store: TokenStore,
+    /// The session the server last refused to refresh. Not asked again.
+    refused_session: Mutex<Option<AuthSession>>,
+    /// Token refreshes running now: see [`Client::is_refreshing`].
+    refreshing: std::sync::atomic::AtomicUsize,
 }
 
 impl Client {
     pub(crate) fn new(base_url: String) -> Self {
         Self {
             base_url,
-            client: reqwest::Client::new(),
+            http: Http::new().map_err(|e| e.to_string()),
             environment: None,
             token: Mutex::new(None),
             auth_session: Mutex::new(None),
             token_store: TokenStore::default(),
+            refused_session: Mutex::new(None),
+            refreshing: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -133,40 +145,13 @@ impl Client {
         self
     }
 
-    fn set_token_inner(&self, token: String) {
-        if let Ok(mut guard) = self.token.lock() {
-            *guard = Some(token);
-        }
-    }
-
-    /// Bearer token the Irkless API expects for a Cognito session.
-    ///
-    /// The backend's `CognitoAuthenticator` asserts `token_use === 'id'`
-    /// — it only trusts the **`id_token`** (that's what the SPA sends);
-    /// access tokens are rejected with 401. So we present the `id_token`,
-    /// falling back to the access token only if a session somehow lacks
-    /// one.
-    fn session_bearer(session: &AuthSession) -> String {
-        session
-            .id_token
-            .clone()
-            .unwrap_or_else(|| session.access_token.clone())
-    }
-
-    fn save_auth_session(&self, env: &Environment, session: &AuthSession) -> Result<()> {
-        self.token_store.save_auth_session(env, session)?;
-        self.set_token_inner(Self::session_bearer(session));
-        if let Ok(mut guard) = self.auth_session.lock() {
-            *guard = Some(session.clone());
-        }
-        Ok(())
-    }
-
-    fn apply_stored_session(&self, session: AuthSession) {
-        self.set_token_inner(Self::session_bearer(&session));
-        if let Ok(mut guard) = self.auth_session.lock() {
-            *guard = Some(session);
-        }
+    /// A client for `session` that keeps it in memory only: it can refresh and
+    /// sign out, and can never put a session back on disk.
+    pub(crate) fn detached(base_url: String, env: Environment, session: AuthSession) -> Self {
+        let mut client = Self::new(base_url).with_environment(env);
+        client.token_store = TokenStore::nowhere();
+        client.apply_stored_session(session);
+        client
     }
 
     fn expires_at_from_now(expires_in: Option<i64>) -> i64 {
@@ -199,23 +184,7 @@ impl Client {
         password: &str,
         env: &Environment,
     ) -> Result<()> {
-        let url = format!("{}/auth/cognito/login", self.base_url);
-        info!("Attempting Cognito login for: {email}");
-        let body = serde_json::json!({ "email": email, "password": password });
-        let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&body)
-            .send()
-            .await?;
-
-        if !resp.status().is_success() {
-            return Err(response_error("Cognito login POST /auth/cognito/login", resp).await);
-        }
-
-        let cognito_resp: CognitoLoginResponse = resp
-            .json()
-            .await
-            .context("Failed to parse Cognito login response")?;
+        let cognito_resp = self.request_login(email, password).await?;
 
         // Cognito doesn't always hand back a refresh token. When it does,
         // use it. When it doesn't, carry over a previously-stored refresh
@@ -248,70 +217,26 @@ impl Client {
         Ok(())
     }
 
-    async fn refresh_access_token(
-        &self,
-        env: &Environment,
-        session: &AuthSession,
-        refresh_token: &str,
-    ) -> Result<()> {
-        let url = format!("{}/auth/cognito/refresh", self.base_url);
-        info!("Refreshing Cognito token for {}", session.email);
-        let body = serde_json::json!({
-            "email": session.email,
-            "refresh_token": refresh_token,
-        });
-        let resp = self
-            .request(reqwest::Method::POST, &url)
-            .json(&body)
-            .send()
-            .await?;
+    /// Exchange a password for tokens; stores nothing.
+    async fn request_login(&self, email: &str, password: &str) -> Result<CognitoLoginResponse> {
+        let url = format!("{}/auth/cognito/login", self.base_url);
+        info!("Attempting Cognito login for: {email}");
+        let body = serde_json::json!({ "email": email, "password": password });
+        let resp = self.auth_request(&url)?.json(&body).send().await?;
+
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            warn!(
-                "Cognito token refresh failed: {status} - {}",
-                shown_body(&body)
-            );
-
-            // 401/403 is the server refusing the credential itself — revoked
-            // (a "sign out everywhere" from any device revokes native clients
-            // too, which is intended) or otherwise dead. It will never work
-            // again, so keeping it only produces an hourly failure the user
-            // cannot act on, with no hint that signing in would fix it.
-            //
-            // Narrow on purpose: a 5xx, a timeout or an offline laptop must
-            // NOT discard a perfectly good credential.
-            if status == reqwest::StatusCode::UNAUTHORIZED
-                || status == reqwest::StatusCode::FORBIDDEN
-            {
-                self.forget_session(env);
-                return Err(anyhow::anyhow!(
-                    "Your session has been signed out — the credential was revoked \
-                     (this happens when you sign out everywhere from another device). \
-                     Run `irkless login` to sign in again."
-                ));
-            }
-
-            return Err(anyhow::anyhow!("Token refresh failed: {status}"));
+            // Only the wording: the typed cause would print the raw reply
+            // under it.
+            let refused = refusal::explained("Sign-in", resp).await;
+            return Err(anyhow::anyhow!("{refused}"));
         }
 
-        let refreshed: CognitoLoginResponse = resp.json().await?;
-        let next_session = AuthSession {
-            email: session.email.clone(),
-            access_token: refreshed.access_token,
-            id_token: refreshed.id_token,
-            // The refresh response doesn't re-issue a refresh token; keep
-            // the one we just used.
-            refresh_token: Some(refresh_token.to_string()),
-            expires_at: Self::expires_at_from_now(refreshed.expires_in),
-        };
-        self.save_auth_session(env, &next_session)?;
-        info!("Cognito token refresh successful");
-        Ok(())
+        resp.json()
+            .await
+            .context("Failed to parse Cognito login response")
     }
 
-    /// Revoke this device's credential at the identity provider, then let the
-    /// caller forget it.
+    /// Ask the server to revoke this device's credential.
     ///
     /// Deliberately does NOT go through `authed_request_builder`: that would
     /// refresh the access token first, and this endpoint is `PUBLIC_ACCESS`
@@ -332,8 +257,9 @@ impl Client {
     /// stored session rows for an authenticated caller. Without one the Cognito
     /// token is still revoked, which is the part that matters.
     ///
-    /// Returns whether a refresh token was actually presented for revocation —
-    /// the caller reports "revoked" or "cleared locally" on the strength of it.
+    /// Returns whether a refresh token was actually presented. A success says
+    /// only that the server took the request: it answers 200 even when the
+    /// identity provider refused to revoke the token.
     pub(crate) async fn logout(&self, refresh_token: Option<&str>) -> Result<bool> {
         let url = format!("{}/auth/logout", self.base_url);
         let body = refresh_token.map_or_else(
@@ -341,19 +267,14 @@ impl Client {
             |token| serde_json::json!({ "refresh_token": token }),
         );
 
-        let mut request = self.request(reqwest::Method::POST, &url).json(&body);
+        let mut request = self.auth_request(&url)?.json(&body);
         if let Some(token) = self.unexpired_bearer() {
             request = request.bearer_auth(token);
         }
 
         let resp = request.send().await?;
         if !resp.status().is_success() {
-            let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!(
-                "Logout failed: {status} - {}",
-                shown_body(&detail)
-            ));
+            return Err(anyhow::anyhow!("the server answered {}", resp.status()));
         }
 
         Ok(refresh_token.is_some())
@@ -382,17 +303,13 @@ impl Client {
             .current_access_token()
             .ok_or_else(|| anyhow::anyhow!("no access token available; run irkless login"))?;
         let resp = request
+            .timeout(AUTH_TIMEOUT)
             .json(&serde_json::json!({ "access_token": access_token }))
             .send()
             .await?;
 
         if !resp.status().is_success() {
-            let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!(
-                "Sign out everywhere failed: {status} - {}",
-                shown_body(&detail)
-            ));
+            return Err(anyhow::anyhow!("the server answered {}", resp.status()));
         }
 
         // Missing fields default (see `SignOutEverywhereResult`), but a body
@@ -403,44 +320,6 @@ impl Client {
             warn!("sign-out-everywhere: unreadable 200 body: {e}");
             anyhow::anyhow!("the server's reply couldn't be read")
         })
-    }
-
-    async fn refresh_token_if_due(&self) -> Result<()> {
-        let Some(env) = self.environment else {
-            return Ok(());
-        };
-
-        let mut session = self
-            .auth_session
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
-        if session.is_none() {
-            session = self.token_store.load_auth_session(&env)?;
-            if let Some(ref loaded) = session {
-                self.set_token_inner(Self::session_bearer(loaded));
-                if let Ok(mut guard) = self.auth_session.lock() {
-                    *guard = Some(loaded.clone());
-                }
-            }
-        }
-
-        let Some(session) = session else {
-            return Ok(());
-        };
-        let refresh_margin_secs = 120;
-        if session.expires_at <= chrono::Utc::now().timestamp() + refresh_margin_secs {
-            match session.refresh_token.clone() {
-                Some(refresh_token) => {
-                    self.refresh_access_token(&env, &session, &refresh_token)
-                        .await?;
-                }
-                None => {
-                    debug!("Cognito session expired and has no refresh token; re-login required");
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(crate) async fn get_current_user(&self) -> Result<User> {
@@ -463,48 +342,32 @@ impl Client {
         Ok(user)
     }
 
-    /// Drop a credential the server has refused, from disk and from memory.
-    ///
-    /// Best-effort: failing to tidy up must not mask the auth error the caller
-    /// is about to see, which is the more useful of the two.
-    fn forget_session(&self, env: &Environment) {
-        if let Err(e) = self.token_store.delete_auth_session(env) {
-            warn!("Could not remove the revoked session file: {e}");
-        }
-        if let Ok(mut guard) = self.token.lock() {
-            *guard = None;
-        }
-        if let Ok(mut guard) = self.auth_session.lock() {
-            *guard = None;
-        }
-    }
-
-    /// The CURRENT access token — read after any refresh, never before.
-    fn current_access_token(&self) -> Option<String> {
-        Some(self.auth_session.lock().ok()?.clone()?.access_token)
-    }
-
-    /// The bearer, but only while it is still valid.
-    ///
-    /// Anywhere the endpoint is public, a stale bearer is worse than none: the
-    /// authenticator rejects the request outright rather than falling through
-    /// to the unauthenticated path.
-    fn unexpired_bearer(&self) -> Option<String> {
-        let session = self.auth_session.lock().ok()?.clone()?;
-        session
-            .is_live_at(chrono::Utc::now().timestamp())
-            .then(|| Self::session_bearer(&session))
-    }
-
     /// Every API request starts here, so each carries the local date header
     /// (read per request: a session can outlive midnight) and identifies
     /// this client (`CLIENT_HEADER`, `User-Agent`).
-    fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
-        self.client
+    fn request(
+        &self,
+        lane: Lane,
+        method: reqwest::Method,
+        url: &str,
+    ) -> Result<reqwest::RequestBuilder> {
+        let http = self
+            .http
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("could not set up the HTTP client: {e}"))?;
+        Ok(http
+            .lane(lane)
             .request(method, url)
             .header(reqwest::header::USER_AGENT, user_agent_value())
             .header(CLIENT_HEADER, client_header_value())
-            .header(LOCAL_DATE_HEADER, local_date_header_value())
+            .header(LOCAL_DATE_HEADER, local_date_header_value()))
+    }
+
+    /// A sign-in request: no bearer, bounded as a whole.
+    fn auth_request(&self, url: &str) -> Result<reqwest::RequestBuilder> {
+        Ok(self
+            .request(Lane::Standard, reqwest::Method::POST, url)?
+            .timeout(AUTH_TIMEOUT))
     }
 
     fn loaded_token(&self) -> Option<String> {
@@ -516,11 +379,20 @@ impl Client {
         method: reqwest::Method,
         url: &str,
     ) -> Result<reqwest::RequestBuilder> {
+        self.authed_request_on(Lane::Standard, method, url).await
+    }
+
+    async fn authed_request_on(
+        &self,
+        lane: Lane,
+        method: reqwest::Method,
+        url: &str,
+    ) -> Result<reqwest::RequestBuilder> {
         self.refresh_token_if_due().await?;
         let token = self
             .loaded_token()
             .ok_or_else(|| anyhow::anyhow!("authentication required; run irkless login"))?;
-        Ok(self.request(method, url).bearer_auth(token))
+        Ok(self.request(lane, method, url)?.bearer_auth(token))
     }
 
     /// Fetch all entities in one call via the sync endpoint.
@@ -744,6 +616,7 @@ pub(crate) struct HttpStatusError {
 
 impl std::fmt::Display for HttpStatusError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let operation = sanitize_line(&self.operation);
         if self.status == reqwest::StatusCode::UPGRADE_REQUIRED {
             // The server's minimum-version gate: say what to do, not the body.
             let minimum = serde_json::from_str::<serde_json::Value>(&self.body)
@@ -751,8 +624,7 @@ impl std::fmt::Display for HttpStatusError {
                 .and_then(|v| v.get("minimumVersion")?.as_str().map(str::to_string));
             write!(
                 f,
-                "{} failed: this version of the Irkless CLI ({}) is no longer supported; please upgrade",
-                self.operation,
+                "{operation} failed: this version of the Irkless CLI ({}) is no longer supported; please upgrade",
                 env!("CARGO_PKG_VERSION")
             )?;
             return match minimum {
@@ -760,10 +632,18 @@ impl std::fmt::Display for HttpStatusError {
                 None => Ok(()),
             };
         }
+        if self.status.is_redirection() {
+            // Never followed (see `http`), so the body says nothing useful.
+            return write!(
+                f,
+                "{operation} failed: the server answered with a redirect ({}), which the CLI does not follow",
+                self.status
+            );
+        }
         write!(
             f,
             "{} failed: {}; response body: {}",
-            sanitize_line(&self.operation),
+            operation,
             self.status,
             sanitize_line(&self.body)
         )

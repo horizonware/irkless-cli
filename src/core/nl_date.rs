@@ -33,6 +33,15 @@
 
 use chrono::{Datelike, NaiveDate, TimeZone, Utc, Weekday};
 
+use crate::core::month::{add_days, is_storable};
+
+/// Longest run of digits handed to the fallback: enough for any date or
+/// time, too short to overflow its arithmetic.
+const MAX_FALLBACK_DIGITS: usize = 6;
+
+/// Longest run of letters handed to the fallback.
+const MAX_FALLBACK_LETTERS: usize = 15;
+
 /// What a date field's raw text means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateInput {
@@ -65,7 +74,8 @@ pub(crate) fn interpret(input: &str, today: NaiveDate) -> DateInput {
         .or_else(|| keyword(&text, today))
         .or_else(|| weekday(&text, today))
         .or_else(|| offset(&text, today))
-        .or_else(|| fallback(raw, today));
+        .or_else(|| fallback(raw, today))
+        .filter(|date| is_storable(*date));
     match resolved {
         Some(date) => DateInput::Resolved(date),
         None => DateInput::Unparsed,
@@ -253,13 +263,13 @@ fn offset(text: &str, today: NaiveDate) -> Option<NaiveDate> {
         "a" | "an" | "one" => 1,
         n => n.parse().ok()?,
     };
-    let count = if back { -count } else { count };
+    let count = if back { count.checked_neg()? } else { count };
     match unit.trim_end_matches('s') {
-        "day" => Some(today + chrono::Duration::days(count)),
-        "week" => Some(today + chrono::Duration::days(count * 7)),
-        "fortnight" => Some(today + chrono::Duration::days(count * 14)),
+        "day" => add_days(today, count),
+        "week" => add_days(today, count.checked_mul(7)?),
+        "fortnight" => add_days(today, count.checked_mul(14)?),
         "month" => add_months(today, count),
-        "year" => add_months(today, count * 12),
+        "year" => add_months(today, count.checked_mul(12)?),
         _ => None,
     }
 }
@@ -273,16 +283,46 @@ fn fallback(raw: &str, today: NaiveDate) -> Option<NaiveDate> {
     }
     let noon = today.and_hms_opt(12, 0, 0)?;
     let now = Utc.from_utc_datetime(&noon);
-    interim::parse_date_string(raw, now, interim::Dialect::Uk)
+    interim::parse_date_string(&fallback_text(raw)?, now, interim::Dialect::Uk)
         .ok()
         .map(|dt| dt.date_naive())
+}
+
+/// `raw` in a form `interim` can't panic on, or `None` when there is none. It
+/// does unchecked arithmetic on the numbers it reads, and after a number it
+/// asserts that a word is lower case and at most 15 letters. Only the `T` of
+/// `2026-09-01T10:00` has to be a capital, and a space does the same job.
+fn fallback_text(raw: &str) -> Option<String> {
+    let digits = |run: &str| run.len() > MAX_FALLBACK_DIGITS;
+    let letters = |run: &str| run.len() > MAX_FALLBACK_LETTERS;
+    if raw.split(|c: char| !c.is_ascii_digit()).any(digits)
+        || raw.split(|c: char| !c.is_ascii_alphabetic()).any(letters)
+    {
+        return None;
+    }
+    let mut text = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut after_number = false;
+    while let Some(c) = chars.next() {
+        let separator = c == 'T' && after_number && chars.peek().is_some_and(char::is_ascii_digit);
+        text.push(if separator {
+            ' '
+        } else {
+            c.to_ascii_lowercase()
+        });
+        if !c.is_whitespace() {
+            after_number = c.is_ascii_digit();
+        }
+    }
+    Some(text)
 }
 
 /// Shift by whole months, keeping the day of month where the target month is
 /// long enough and clamping to its last day where it isn't (31 Jan + 1 month
 /// = 28/29 Feb).
 pub(crate) fn add_months(date: NaiveDate, months: i64) -> Option<NaiveDate> {
-    let zero_based = i64::from(date.year()) * 12 + i64::from(date.month0()) + months;
+    let zero_based =
+        (i64::from(date.year()) * 12 + i64::from(date.month0())).checked_add(months)?;
     let year = i32::try_from(zero_based.div_euclid(12)).ok()?;
     let month = u32::try_from(zero_based.rem_euclid(12)).ok()? + 1;
     let day = date.day().min(days_in_month(year, month)?);
@@ -290,14 +330,8 @@ pub(crate) fn add_months(date: NaiveDate, months: i64) -> Option<NaiveDate> {
 }
 
 pub(crate) fn days_in_month(year: i32, month: u32) -> Option<u32> {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
     let first = NaiveDate::from_ymd_opt(year, month, 1)?;
-    let next_first = NaiveDate::from_ymd_opt(next_year, next_month, 1)?;
-    u32::try_from((next_first - first).num_days()).ok()
+    Some(u32::from(first.num_days_in_month()))
 }
 
 #[cfg(test)]
@@ -327,6 +361,127 @@ mod tests {
     fn blank_input_is_empty_not_unparsed() {
         assert_eq!(on(""), DateInput::Empty);
         assert_eq!(on("   "), DateInput::Empty);
+    }
+
+    #[test]
+    fn a_date_outside_years_1_to_9999_is_unparsed() {
+        for text in [
+            "in 9999999999999 days",
+            "9999999999999 days ago",
+            "in 999999999 weeks",
+            "in 9223372036854775807 weeks",
+            "in 9223372036854775807 fortnights",
+            "-9223372036854775808 days ago",
+            "in 9223372036854775807 months",
+            "in 9223372036854775807 years",
+            "in 25769803776 months",
+            "in 300000 years",
+            "in 9000 years",
+            "3000 years ago",
+            "99999999999999999999 days",
+            "9999999999999999 hours",
+            "in 9999999999999 mins",
+            "in 999999 centuries",
+            "0000-01-01",
+            "+10000-01-01",
+            "-0001-01-01",
+            "1 jan 99999999999",
+        ] {
+            assert_eq!(on(text), DateInput::Unparsed, "{text}");
+        }
+        assert_eq!(date("9999-12-31"), ymd(9999, 12, 31));
+        assert_eq!(date("0001-01-01"), ymd(1, 1, 1));
+        assert_eq!(date("in 5000 weeks"), ymd(2122, 5, 31));
+    }
+
+    #[test]
+    fn capitals_after_a_number_read_as_lower_case() {
+        for text in [
+            "friday 5PM",
+            "tomorrow 9AM",
+            "2026-08-02 5PM",
+            "FRIDAY 5 Pm",
+            "friday 5P",
+            "2026-09-01 10:00Z",
+            "SEPT5",
+            "1 SEPT",
+        ] {
+            assert_eq!(on(text), on(&text.to_lowercase()), "{text}");
+        }
+        assert_eq!(date("friday 5PM"), ymd(2026, 8, 7));
+        assert_eq!(date("SEPT5"), ymd(2026, 9, 5));
+        assert_eq!(on("T5"), DateInput::Unparsed);
+        for text in ["2026-09-01T10:00", "2026-09-01T10:00:00Z"] {
+            assert_eq!(date(text), ymd(2026, 9, 1), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_word_is_unparsed() {
+        assert_eq!(on("friday 5 abcdefghijklmnop"), DateInput::Unparsed);
+        assert_eq!(on("5 ABCDEFGHIJKLMNOPQRSTUVWXYZ"), DateInput::Unparsed);
+    }
+
+    /// Any text can be typed, and the form reads it on every draw.
+    #[test]
+    fn random_text_never_panics() {
+        const PARTS: [&str; 40] = [
+            "friday",
+            "FRI",
+            "sept",
+            "May",
+            "next",
+            "last",
+            "ago",
+            "in",
+            "a",
+            "T",
+            "t",
+            "Z",
+            "PM",
+            "am",
+            "P",
+            "days",
+            "Weeks",
+            "hours",
+            "years",
+            "month",
+            "abcdefghijklmnopq",
+            "0",
+            "5",
+            "12",
+            "31",
+            "99",
+            "2026",
+            "999999",
+            "9999999",
+            "-",
+            "/",
+            ":",
+            ".",
+            ",",
+            "+",
+            " ",
+            " ",
+            " ",
+            "é",
+            "\u{212A}",
+        ];
+        // xorshift64, fixed seed.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).unwrap() % n
+        };
+        for _ in 0..20_000 {
+            let len = 1 + below(9);
+            let text: String = (0..len).map(|_| PARTS[below(PARTS.len())]).collect();
+            if let Some(day) = on(&text).date() {
+                assert!(is_storable(day), "{text:?}");
+            }
+        }
     }
 
     #[test]

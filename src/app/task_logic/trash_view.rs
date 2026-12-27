@@ -6,6 +6,8 @@
 //! Reads only `data.trashed_tasks` / `data.trashed_projects` — the live
 //! vectors never contain trashed rows (see `WorkspaceCache`).
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Local, Utc};
 
 use super::super::{App, DisplayItem, SidebarItem, SidebarView, TrashBand};
@@ -211,6 +213,8 @@ impl App {
         if rows.is_empty() {
             return vec![DisplayItem::Hint(trash_band_empty_hint(scope))];
         }
+        let children = self.nested_trash_children();
+        let mut seen = HashSet::new();
         let mut items = Vec::with_capacity(rows.len());
         for (_, item) in rows {
             let parent = match &item {
@@ -219,25 +223,28 @@ impl App {
             };
             items.push(item);
             if let Some(parent) = parent {
-                self.push_nested_trash_children(&parent, &mut items);
+                push_nested_trash_children(&parent, &children, &mut seen, &mut items);
             }
         }
         items
     }
 
-    /// Append `parent`'s same-batch trashed children (rank order), depth-first.
-    fn push_nested_trash_children(&self, parent: &str, items: &mut Vec<DisplayItem>) {
-        let mut children: Vec<&Task> = self
-            .data
-            .trashed_tasks
-            .iter()
-            .filter(|t| t.parent_id.as_deref() == Some(parent) && self.trash_row_is_nested(t))
-            .collect();
-        children.sort_by(|a, b| crate::core::rank::compare_by_rank(*a, *b));
-        for child in children {
-            items.push(DisplayItem::Task(Box::new(child.clone())));
-            self.push_nested_trash_children(&child.id, items);
+    /// Same-batch trashed children by parent id, last-ranked first (the order
+    /// `push_nested_trash_children` takes them off its stack).
+    fn nested_trash_children(&self) -> HashMap<&str, Vec<&Task>> {
+        let mut children: HashMap<&str, Vec<&Task>> = HashMap::new();
+        for task in &self.data.trashed_tasks {
+            if let Some(parent) = task.parent_id.as_deref()
+                && self.trash_row_is_nested(task)
+            {
+                children.entry(parent).or_default().push(task);
+            }
         }
+        for nested in children.values_mut() {
+            nested.sort_by(|a, b| crate::core::rank::compare_by_rank(*a, *b));
+            nested.reverse();
+        }
+        children
     }
 
     fn matches_project_filter_input(&self, project: &Project) -> bool {
@@ -348,6 +355,24 @@ fn trash_band_empty_hint(scope: TrashScope<'_>) -> String {
         TrashScope::Band(TrashBand::All) | TrashScope::Batch(_) => "here",
     };
     format!("Nothing trashed {when}.")
+}
+
+/// Append the rows nested under `parent`, depth-first. An id in `seen` is not
+/// listed again, so repeated ids and parent loops end.
+fn push_nested_trash_children<'a>(
+    parent: &str,
+    children: &HashMap<&str, Vec<&'a Task>>,
+    seen: &mut HashSet<&'a str>,
+    items: &mut Vec<DisplayItem>,
+) {
+    let mut pending = children.get(parent).cloned().unwrap_or_default();
+    while let Some(child) = pending.pop() {
+        if child.id == parent || !seen.insert(&child.id) {
+            continue;
+        }
+        items.push(DisplayItem::Task(Box::new(child.clone())));
+        pending.extend(children.get(child.id.as_str()).into_iter().flatten());
+    }
 }
 
 #[cfg(test)]

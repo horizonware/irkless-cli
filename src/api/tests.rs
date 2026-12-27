@@ -280,11 +280,9 @@ async fn spawn_status_server(
 }
 
 #[tokio::test]
-async fn a_revoked_credential_is_forgotten_and_explained() {
-    // Signing out everywhere from any device revokes native clients too
-    // (intended, confirmed by Ryan 2026-09-18). Before this, the CLI kept
-    // the dead file and failed hourly with a bare "Token refresh failed:
-    // 401" that never mentioned signing in.
+async fn a_revoked_credential_is_explained() {
+    // Signing out everywhere from any device revokes this client too. A bare
+    // "Token refresh failed: 401" never mentioned signing in.
     let token_dir = tempfile::TempDir::new().unwrap();
     let (base_url, server) = spawn_status_server(
         "401 Unauthorized",
@@ -309,14 +307,6 @@ async fn a_revoked_credential_is_forgotten_and_explained() {
     assert!(
         err.to_string().contains("irkless login"),
         "the message must tell the user what to do: {err}"
-    );
-    assert!(
-        client
-            .token_store
-            .load_auth_session(&Environment::Qa)
-            .unwrap()
-            .is_none(),
-        "a revoked credential must not be kept"
     );
 }
 
@@ -456,12 +446,10 @@ async fn sign_out_everywhere_rejects_an_unreadable_body_but_defaults_missing_fie
 
 fn test_client(base_url: String, token_dir: std::path::PathBuf) -> Client {
     Client {
-        base_url,
-        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        http: Ok(http::Http::for_tests(http::Limits::DEFAULT)),
         environment: Some(Environment::Qa),
-        token: std::sync::Mutex::new(None),
-        auth_session: std::sync::Mutex::new(None),
         token_store: TokenStore::at(token_dir),
+        ..Client::new(base_url)
     }
 }
 
@@ -641,24 +629,13 @@ fn a_server_reply_is_shown_without_control_characters_but_kept_as_sent() {
     assert_eq!(http.body, HOSTILE_BODY);
 
     let err = response_error_from_parts(
-        "sync",
+        "sync\u{1b}[2J",
         reqwest::StatusCode::UPGRADE_REQUIRED,
         r#"{"minimumVersion":"9\u001b[2J.0"}"#,
     );
-    assert!(
-        err.to_string().ends_with("upgrade to 9.0 or later"),
-        "{err}"
-    );
-}
-
-#[tokio::test]
-async fn a_failed_logout_shows_the_reply_without_control_characters() {
-    let (base, _server) =
-        super::test_server::serve_once("500 Internal Server Error", HOSTILE_BODY).await;
-    let dir = tempfile::TempDir::new().unwrap();
-    let client = test_client(base, dir.path().to_path_buf());
-    let err = client.logout(None).await.unwrap_err();
-    assert!(err.to_string().ends_with(HOSTILE_SHOWN), "{err:?}");
+    let shown = err.to_string();
+    assert!(shown.starts_with("sync failed: "), "{shown}");
+    assert!(shown.ends_with("upgrade to 9.0 or later"), "{shown}");
 }
 
 #[test]

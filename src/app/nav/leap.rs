@@ -14,6 +14,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{
     App, DisplayItem, InputMode, LeapMatch, LeapState, LeapTarget, SidebarItem, SidebarView,
 };
+use crate::core::tag_tree::TagTree;
 use crate::emoji::normalize_emoji_for_display;
 
 /// Label alphabet for disambiguation. First match gets `a`, second `b`, ...
@@ -210,11 +211,12 @@ impl App {
         // The sidebar list widget uses an offset-managed scroll; we don't
         // expose an offset here (keeping leap simple). In practice the sidebar
         // rarely scrolls. Clip to visible rows.
+        let tree = TagTree::new(&self.data.tags);
         for (i, item) in self.sidebar.items.iter().enumerate() {
             if (i as u16) >= sidebar_visible_h {
                 break;
             }
-            let Some(haystack) = sidebar_haystack(self, item) else {
+            let Some(haystack) = sidebar_haystack(self, &tree, item) else {
                 continue;
             };
             if let Some(raw) = raw_match_for_haystack(
@@ -375,7 +377,7 @@ fn assign_labels(raw: Vec<RawMatch>) -> Vec<LeapMatch> {
 /// Returning the rendered string means `screen_x = sidebar_x0 + width(prefix)`
 /// where `prefix` is the byte-range before the match inside this haystack —
 /// no per-variant prefix-offset table needed.
-fn sidebar_haystack(app: &App, item: &SidebarItem) -> Option<String> {
+fn sidebar_haystack(app: &App, tree: &TagTree<'_>, item: &SidebarItem) -> Option<String> {
     // Leading icon glyphs are 1-cell in unicode-width terms; the renderer
     // pairs each with a trailing space so visual width stays consistent.
     if let Some(label) = item
@@ -407,13 +409,12 @@ fn sidebar_haystack(app: &App, item: &SidebarItem) -> Option<String> {
             let circle = '\u{25CB}';
             format!(" {} {}", circle, normalize_emoji_for_display(&p.name))
         }),
-        SidebarItem::Tag(id) if app.sidebar.view == SidebarView::Tags => {
-            app.data.tags.iter().find(|t| &t.id == id).map(|t| {
-                let depth = app.get_tag_depth(id);
-                let indent = "  ".repeat(depth);
-                format!("{}\u{F02B} {}", indent, t.name)
-            })
-        }
+        SidebarItem::Tag(id) if app.sidebar.view == SidebarView::Tags => app
+            .data
+            .tags
+            .iter()
+            .find(|t| &t.id == id)
+            .map(|t| format!("{}\u{F02B} {}", tree.indent(id), t.name)),
         SidebarItem::Collection(id) if app.sidebar.view == SidebarView::Collections => {
             // Mirrors render_sidebar: uniform folder glyph + space + name.
             app.data

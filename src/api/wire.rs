@@ -51,6 +51,16 @@ pub(crate) struct SignOutEverywhereResult {
     pub sessions_revoked: i64,
     #[serde(default)]
     pub cognito_signed_out: bool,
+    /// Connected apps that were disconnected too. Absent on servers that
+    /// don't do that yet; anything but a count reads as absent.
+    #[serde(default, deserialize_with = "count_or_absent")]
+    pub mcp_grants_revoked: Option<u64>,
+}
+
+fn count_or_absent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_u64())
 }
 
 #[cfg(test)]
@@ -70,6 +80,28 @@ mod tests {
         assert_eq!(sync.tasks.len(), 1);
         assert_eq!(sync.projects.len(), 1);
         assert!(sync.areas.is_empty());
+    }
+    #[test]
+    fn disconnected_apps_are_optional_and_never_fail_the_reply() {
+        for (body, expected) in [
+            (r#"{"cognito_signed_out":true}"#, None),
+            (
+                r#"{"cognito_signed_out":true,"mcp_grants_revoked":2}"#,
+                Some(2),
+            ),
+            (
+                r#"{"cognito_signed_out":true,"mcp_grants_revoked":null}"#,
+                None,
+            ),
+            (
+                r#"{"cognito_signed_out":true,"mcp_grants_revoked":true}"#,
+                None,
+            ),
+        ] {
+            let result: SignOutEverywhereResult = serde_json::from_str(body).unwrap();
+            assert!(result.cognito_signed_out);
+            assert_eq!(result.mcp_grants_revoked, expected, "{body}");
+        }
     }
     #[test]
     fn test_sync_data_empty_response() {
