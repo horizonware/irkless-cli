@@ -191,17 +191,23 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// Take the lock that makes a check of the auth file and the change that
 /// depends on it one step across processes. Released when the returned file
 /// is dropped. The lock file itself is never deleted: a second one would be a
-/// second lock. `None`: this filesystem has no file locks, so a change made
-/// by another process between the check and the write can be overwritten.
+/// second lock. `None`: the file can't be opened or this filesystem has no
+/// file locks. Going on is better than refusing to sign in or refresh: all it
+/// risks is overwriting a change another process makes in the instant between
+/// the check and the write.
 fn lock_auth(token_dir: &Path, env: &Environment) -> Result<Option<File>> {
     let path = token_dir.join(format!("auth.{}.lock", env.label()));
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options
-        .open(&path)
-        .with_context(|| format!("Failed to open {}", path.display()))?;
+    let file = match options.open(&path) {
+        Ok(file) => file,
+        Err(e) => {
+            warn!("Going on without the lock {}: {e}", path.display());
+            return Ok(None);
+        }
+    };
     let deadline = Instant::now() + LOCK_WAIT;
     loop {
         match file.try_lock() {
@@ -454,6 +460,24 @@ mod tests {
         drop(held);
         store.replace_if_current(&env, &ours, &next).unwrap();
         assert_eq!(store.load_auth_session(&env).unwrap(), Some(next));
+    }
+
+    #[test]
+    fn a_lock_file_that_cannot_be_opened_blocks_nothing() {
+        let env = Environment::Qa;
+        let dir = tempfile::TempDir::new().unwrap();
+        // A directory in its place can't be opened for writing on any system.
+        fs::create_dir(dir.path().join("auth.qa.lock")).unwrap();
+        let store = TokenStore::at(dir.path().to_path_buf());
+        let ours = session("me@example.com", "ours");
+        let next = session("me@example.com", "next");
+
+        store.save_auth_session(&env, &ours).unwrap();
+        let replaced = store.replace_if_current(&env, &ours, &next).unwrap();
+        assert_eq!(replaced, Stored::Same);
+        assert_eq!(store.load_auth_session(&env).unwrap(), Some(next.clone()));
+        assert_eq!(store.delete_if_current(&env, &next).unwrap(), Stored::Same);
+        assert_eq!(store.load_auth_session(&env).unwrap(), None);
     }
 
     #[test]
