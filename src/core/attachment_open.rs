@@ -1,0 +1,435 @@
+//! How an attachment may be opened (`att-viewers`): read in the app as text,
+//! handed to the system viewer, or refused. Pure: no I/O, no spawning.
+//!
+//! The decision is made from the stored filename's last extension only,
+//! lowercased, against two fixed allowlists; anything else (executables,
+//! scripts, HTML, no extension, `x.pdf.app`) is refused. The server's MIME
+//! type is a guess, and the operating system opens a file by its extension,
+//! so the MIME type can only veto the in-app text view (a binary type on a
+//! `.txt` name); it never widens what may be opened. Text shown in the app
+//! is capped, must be UTF-8, and is stripped of control characters and
+//! terminal escape sequences, because the file content is untrusted.
+
+/// Read in the in-app viewer. `svg` is XML that a browser would run script
+/// in, so it is shown as text rather than handed to the system viewer.
+const TEXT_EXTENSIONS: [&str; 13] = [
+    "txt", "text", "md", "markdown", "csv", "tsv", "json", "log", "yaml", "yml", "toml", "xml",
+    "svg",
+];
+
+/// Handed to the system viewer: documents, images, audio and video that the
+/// platform opens in a viewer, never formats that run code (no macro-enabled
+/// Office types, no HTML, no scripts, no installers).
+const SYSTEM_EXTENSIONS: [&str; 22] = [
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "mp3", "m4a", "wav", "mp4", "mov", "docx",
+    "xlsx", "pptx", "odt", "ods", "odp", "rtf", "pages", "numbers", "key",
+];
+
+/// The most text the viewer shows; longer files are cut with a note.
+pub(crate) const TEXT_CAP_BYTES: usize = 1024 * 1024;
+
+/// How many leading bytes are checked for NUL, the mark of a binary file.
+const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+
+/// Spaces a tab expands to in the viewer.
+const TAB_WIDTH: usize = 4;
+
+/// What opening an attachment does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenKind {
+    /// The in-app read-only text viewer.
+    Text,
+    /// The system viewer; carries the allowlisted extension (from the table,
+    /// never the server's string) the temp file is written with.
+    System(&'static str),
+    /// Never opened: not on either allowlist.
+    Blocked,
+}
+
+/// The last extension of `filename`, lowercased: the text after the final
+/// `.` of its last path segment. `None` without one, for a dotfile with no
+/// other dot (`.bashrc`), a trailing dot, or anything but ASCII letters and
+/// digits after the dot (`x.pdf ` with a trailing space).
+pub(crate) fn extension(filename: &str) -> Option<String> {
+    let name = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.trim_start_matches('.').is_empty()
+        || ext.is_empty()
+        || !ext.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some(ext.to_ascii_lowercase())
+}
+
+/// Decide how an attachment named `filename` (MIME type `mime`) opens.
+pub(crate) fn classify(filename: Option<&str>, mime: Option<&str>) -> OpenKind {
+    let Some(ext) = filename.and_then(extension) else {
+        return OpenKind::Blocked;
+    };
+    if TEXT_EXTENSIONS.contains(&ext.as_str()) {
+        return if mime.is_some_and(is_binary_mime) {
+            OpenKind::Blocked
+        } else {
+            OpenKind::Text
+        };
+    }
+    SYSTEM_EXTENSIONS
+        .iter()
+        .find(|allowed| **allowed == ext)
+        .map_or(OpenKind::Blocked, |allowed| OpenKind::System(allowed))
+}
+
+/// A MIME type that names binary content, which a text name must not carry.
+fn is_binary_mime(mime: &str) -> bool {
+    let mime = mime.trim().to_ascii_lowercase();
+    if mime.starts_with("image/svg") {
+        return false;
+    }
+    ["image/", "audio/", "video/", "font/"]
+        .iter()
+        .any(|p| mime.starts_with(p))
+        || matches!(
+            mime.as_str(),
+            "application/pdf"
+                | "application/zip"
+                | "application/x-msdownload"
+                | "application/x-executable"
+                | "application/x-mach-binary"
+                | "application/vnd.microsoft.portable-executable"
+        )
+}
+
+/// Text ready for the viewer: sanitised lines, and whether it was cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TextDoc {
+    pub lines: Vec<String>,
+    pub truncated: bool,
+}
+
+/// Why bytes can't be shown as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NotText;
+
+/// The first [`TEXT_CAP_BYTES`] of `bytes` as viewer lines. Refuses invalid
+/// UTF-8 and files with NUL bytes near the start; a cut that splits a
+/// character drops the partial character.
+pub(crate) fn prepare_text(bytes: &[u8]) -> Result<TextDoc, NotText> {
+    let truncated = bytes.len() > TEXT_CAP_BYTES;
+    let shown = &bytes[..bytes.len().min(TEXT_CAP_BYTES)];
+    if shown[..shown.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
+        return Err(NotText);
+    }
+    let text = match std::str::from_utf8(shown) {
+        Ok(text) => text,
+        // Only the cut may end mid-character; anything else is not UTF-8.
+        Err(e) if truncated && e.error_len().is_none() => {
+            std::str::from_utf8(&shown[..e.valid_up_to()]).map_err(|_| NotText)?
+        }
+        Err(_) => return Err(NotText),
+    };
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    Ok(TextDoc {
+        lines: sanitize(text).split('\n').map(str::to_string).collect(),
+        truncated,
+    })
+}
+
+/// One line of untrusted text (a file name) made safe to draw: line breaks
+/// become spaces, the rest as [`sanitize`].
+pub(crate) fn sanitize_line(text: &str) -> String {
+    sanitize(text).replace('\n', " ")
+}
+
+/// Make untrusted text safe to draw in a terminal. Escape sequences (CSI,
+/// OSC and two-byte `ESC x`) are dropped whole; CRLF and lone CR become LF;
+/// tabs expand to spaces; every other C0/C1 control, DEL and the bidi
+/// override/isolate marks (which can reorder what the eye sees) become
+/// U+FFFD.
+pub(crate) fn sanitize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => skip_escape(&mut chars),
+            '\r' => {
+                if chars.peek() != Some(&'\n') {
+                    out.push('\n');
+                }
+            }
+            '\n' => out.push('\n'),
+            '\t' => out.extend(std::iter::repeat_n(' ', TAB_WIDTH)),
+            c if c.is_control() || is_bidi_control(c) => out.push('\u{FFFD}'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Consume the rest of an escape sequence whose `ESC` was just read.
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.next() {
+        // CSI: parameters and intermediates up to a final byte `@`..=`~`.
+        Some('[') => {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        }
+        // OSC / DCS / APC / PM / SOS: up to BEL or the string terminator.
+        Some(']' | 'P' | '_' | '^' | 'X') => {
+            while let Some(c) = chars.next() {
+                if c == '\u{7}' {
+                    break;
+                }
+                if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                    chars.next();
+                    break;
+                }
+            }
+        }
+        // Two-byte sequences (`ESC c`, `ESC 7`, …): the second char goes too.
+        _ => {}
+    }
+}
+
+const fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The file name a downloaded attachment is written under: the stored
+/// name's last segment without its extension, reduced to ASCII letters,
+/// digits, `-`, `_` and spaces (anything else becomes `_`), at most 60
+/// chars, then `.` and the allowlisted `ext`. Never a path component.
+pub(crate) fn temp_file_name(filename: &str, ext: &str) -> String {
+    let name = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let cleaned: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    let cleaned = cleaned.trim_matches([' ', '_', '-']);
+    let stem = if cleaned.is_empty() {
+        "attachment"
+    } else {
+        cleaned
+    };
+    format!("{stem}.{ext}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_types_open_in_the_app() {
+        for name in [
+            "a.txt", "a.md", "a.csv", "a.json", "a.log", "a.yaml", "a.yml", "a.toml", "a.xml",
+            "a.tsv", "logo.svg",
+        ] {
+            assert_eq!(classify(Some(name), None), OpenKind::Text, "{name}");
+        }
+    }
+
+    #[test]
+    fn allowlisted_types_open_in_the_system_viewer() {
+        assert_eq!(classify(Some("Scan.pdf"), None), OpenKind::System("pdf"));
+        assert_eq!(
+            classify(Some("clip.mov"), Some("video/quicktime")),
+            OpenKind::System("mov")
+        );
+        for ext in SYSTEM_EXTENSIONS {
+            assert_eq!(
+                classify(Some(&format!("f.{ext}")), None),
+                OpenKind::System(ext)
+            );
+        }
+    }
+
+    #[test]
+    fn executables_scripts_and_markup_are_refused() {
+        for name in [
+            "x.app",
+            "x.sh",
+            "x.command",
+            "x.exe",
+            "x.bat",
+            "x.ps1",
+            "x.py",
+            "x.js",
+            "x.jar",
+            "x.dmg",
+            "x.pkg",
+            "x.html",
+            "x.htm",
+            "x.terminal",
+            "x.webloc",
+            "x.docm",
+            "x.xlsm",
+            "x.scpt",
+            "x.workflow",
+            "x.desktop",
+            "x.lnk",
+            "x.url",
+            "x.zip",
+        ] {
+            assert_eq!(classify(Some(name), None), OpenKind::Blocked, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_last_extension_decides_whatever_its_case() {
+        assert_eq!(classify(Some("x.pdf.app"), None), OpenKind::Blocked);
+        assert_eq!(classify(Some("x.txt.sh"), None), OpenKind::Blocked);
+        assert_eq!(classify(Some("x.app.pdf"), None), OpenKind::System("pdf"));
+        assert_eq!(classify(Some("REPORT.PDF"), None), OpenKind::System("pdf"));
+        assert_eq!(classify(Some("Notes.Md"), None), OpenKind::Text);
+        assert_eq!(classify(Some("X.APP"), None), OpenKind::Blocked);
+    }
+
+    #[test]
+    fn no_extension_or_a_malformed_one_is_refused() {
+        for name in [
+            "README",
+            ".bashrc",
+            ".pdf",
+            "x.",
+            "x.pdf ",
+            "x.p df",
+            "x.pdf\u{0}",
+        ] {
+            assert_eq!(classify(Some(name), None), OpenKind::Blocked, "{name:?}");
+        }
+        assert_eq!(classify(None, Some("application/pdf")), OpenKind::Blocked);
+        assert_eq!(classify(Some(""), None), OpenKind::Blocked);
+    }
+
+    #[test]
+    fn a_path_in_the_name_counts_only_its_last_segment() {
+        assert_eq!(classify(Some("a.pdf/run.sh"), None), OpenKind::Blocked);
+        assert_eq!(
+            classify(Some("..\\x.app\\y.pdf"), None),
+            OpenKind::System("pdf")
+        );
+        assert_eq!(extension("dir.d/README"), None);
+    }
+
+    #[test]
+    fn the_mime_type_only_vetoes_text() {
+        // A binary MIME type on a text name: refused, not shown as text.
+        assert_eq!(
+            classify(Some("a.txt"), Some("image/png")),
+            OpenKind::Blocked
+        );
+        assert_eq!(
+            classify(Some("a.txt"), Some("application/x-msdownload")),
+            OpenKind::Blocked
+        );
+        assert_eq!(
+            classify(Some("a.svg"), Some("image/svg+xml")),
+            OpenKind::Text
+        );
+        assert_eq!(
+            classify(Some("a.md"), Some("text/markdown")),
+            OpenKind::Text
+        );
+        // It never widens: a text MIME type doesn't make a script openable.
+        assert_eq!(
+            classify(Some("run.sh"), Some("text/plain")),
+            OpenKind::Blocked
+        );
+        assert_eq!(
+            classify(Some("README"), Some("text/plain")),
+            OpenKind::Blocked
+        );
+    }
+
+    #[test]
+    fn valid_utf8_becomes_lines() {
+        let doc = prepare_text("a\r\nb\nc\rd".as_bytes()).unwrap();
+        assert_eq!(doc.lines, ["a", "b", "c", "d"]);
+        assert!(!doc.truncated);
+        let doc = prepare_text("\u{FEFF}héllo".as_bytes()).unwrap();
+        assert_eq!(doc.lines, ["héllo"]);
+    }
+
+    #[test]
+    fn invalid_utf8_or_nul_bytes_are_not_text() {
+        assert_eq!(prepare_text(&[b'a', 0xff, b'b']), Err(NotText));
+        assert_eq!(prepare_text(b"PK\x03\x04\x00\x00"), Err(NotText));
+        assert_eq!(
+            prepare_text(&[0xe2, 0x82]),
+            Err(NotText),
+            "cut short, untruncated"
+        );
+    }
+
+    #[test]
+    fn text_over_the_cap_is_cut_at_a_character_boundary() {
+        let mut bytes = vec![b'a'; TEXT_CAP_BYTES - 1];
+        bytes.extend("€tail".as_bytes()); // `€` is 3 bytes and straddles the cap.
+        let doc = prepare_text(&bytes).unwrap();
+        assert!(doc.truncated);
+        assert_eq!(doc.lines.len(), 1);
+        assert_eq!(doc.lines[0].len(), TEXT_CAP_BYTES - 1);
+
+        let exact = vec![b'b'; TEXT_CAP_BYTES];
+        assert!(!prepare_text(&exact).unwrap().truncated);
+        // Invalid bytes before the cut still refuse.
+        let mut bad = vec![0xff];
+        bad.extend(vec![b'a'; TEXT_CAP_BYTES + 5]);
+        assert_eq!(prepare_text(&bad), Err(NotText));
+    }
+
+    #[test]
+    fn escape_sequences_are_dropped_whole() {
+        assert_eq!(sanitize("\u{1b}[31mred\u{1b}[0m"), "red");
+        assert_eq!(sanitize("\u{1b}[2J\u{1b}[1;1Hx"), "x");
+        // OSC 8 hyperlink and OSC 52 clipboard write, BEL- and ST-terminated.
+        assert_eq!(
+            sanitize("\u{1b}]8;;https://evil\u{7}link\u{1b}]8;;\u{7}"),
+            "link"
+        );
+        assert_eq!(sanitize("a\u{1b}]52;c;Zm9v\u{1b}\\b"), "ab");
+        assert_eq!(sanitize("\u{1b}cafter"), "after");
+        assert_eq!(sanitize("tail\u{1b}"), "tail");
+    }
+
+    #[test]
+    fn other_controls_and_bidi_overrides_become_replacement_chars() {
+        assert_eq!(
+            sanitize("a\u{7}b\u{8}c\u{7f}d"),
+            "a\u{FFFD}b\u{FFFD}c\u{FFFD}d"
+        );
+        // C1 CSI (U+009B) is a single-char escape on some terminals.
+        assert_eq!(sanitize("x\u{9b}31my"), "x\u{FFFD}31my");
+        assert_eq!(sanitize("ab\u{202E}cd\u{2066}"), "ab\u{FFFD}cd\u{FFFD}");
+        assert_eq!(sanitize("\tx"), "    x");
+        assert_eq!(sanitize_line("two\nlines\u{1b}[1m"), "two lines");
+    }
+
+    #[test]
+    fn temp_names_keep_only_the_stem_and_the_allowlisted_extension() {
+        assert_eq!(temp_file_name("Q3 report.PDF", "pdf"), "Q3 report.pdf");
+        assert_eq!(temp_file_name("../../etc/passwd.pdf", "pdf"), "passwd.pdf");
+        assert_eq!(temp_file_name("..\\evil\\x.pdf", "pdf"), "x.pdf");
+        assert_eq!(temp_file_name("a.b.c.png", "png"), "a_b_c.png");
+        assert_eq!(
+            temp_file_name("résumé;rm -rf.docx", "docx"),
+            "r_sum__rm -rf.docx"
+        );
+        assert_eq!(temp_file_name("...pdf", "pdf"), "attachment.pdf");
+        assert_eq!(temp_file_name("", "pdf"), "attachment.pdf");
+        assert_eq!(temp_file_name("-n.pdf", "pdf"), "n.pdf");
+        let long = format!("{}.pdf", "x".repeat(200));
+        assert_eq!(temp_file_name(&long, "pdf").len(), 64);
+    }
+}

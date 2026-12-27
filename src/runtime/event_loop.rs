@@ -43,6 +43,14 @@ pub(crate) async fn run_event_loop(
     const REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
     let mut last_full_redraw = std::time::Instant::now();
     let no_color = crate::theme::no_color::no_color_from_env();
+    // Attachment files a crashed run left for the system viewer.
+    let swept = app.attach.files.sweep_stale(
+        crate::app::attachments::temp::STALE_AFTER,
+        std::time::SystemTime::now(),
+    );
+    if swept > 0 {
+        log::info!("Removed {swept} stale attachment temp dir(s)");
+    }
 
     loop {
         note_background_panic(app);

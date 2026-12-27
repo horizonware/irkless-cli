@@ -146,7 +146,8 @@ impl App {
             | InputMode::ConfirmDelete
             | InputMode::CompleteParent
             | InputMode::CompleteProject
-            | InputMode::PlanPicker => {}
+            | InputMode::PlanPicker
+            | InputMode::AttachmentViewer => {}
         }
     }
 

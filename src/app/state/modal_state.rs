@@ -52,6 +52,8 @@ pub(crate) enum InputMode {
     AttachPrompt,
     /// The Repeat editor (`repeat.form`, `add-cli-repeat-rules`).
     RepeatForm,
+    /// The read-only text viewer of an attachment (`attach.viewer`).
+    AttachmentViewer,
 }
 
 /// The defer prompt of a move into the Upcoming status group: natural-

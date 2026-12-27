@@ -55,6 +55,8 @@ pub(crate) enum Mode {
     AttachPrompt,
     /// The Repeat editor.
     RepeatForm,
+    /// The read-only text viewer of an attachment.
+    AttachmentViewer,
     /// The Today-slot picker.
     PlanPicker,
     /// The create-plan popover.

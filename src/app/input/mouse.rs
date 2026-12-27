@@ -31,6 +31,15 @@ impl App {
             return;
         }
 
+        if matches!(self.input_mode, InputMode::AttachmentViewer) {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => self.scroll_attachment_viewer(-3),
+                MouseEventKind::ScrollDown => self.scroll_attachment_viewer(3),
+                _ => {}
+            }
+            return;
+        }
+
         if !matches!(
             self.input_mode,
             InputMode::Normal | InputMode::MoveTask | InputMode::CreateTask

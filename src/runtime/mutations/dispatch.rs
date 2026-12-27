@@ -129,6 +129,9 @@ pub(crate) async fn process_next_mutation(app: &mut App, handler: &dyn MutationH
                 }
             }
         },
+        PendingMutation::OpenAttachment(parent, attachment) => {
+            open_attachment(app, handler, parent, attachment).await;
+        }
         // Taken by `run_direct_call` above; the compiler can't see that.
         PendingMutation::UploadAttachment(..)
         | PendingMutation::DeleteAttachment(..)
@@ -502,6 +505,43 @@ fn clamp_sidebar_selection(app: &mut App) {
     }
 }
 
+/// `OpenAttachment`: get the bytes (this run's written file, the image
+/// preview cache, else a download) and open them (`att-viewers`). A 404
+/// reconciles the parent exactly as the image preview does.
+async fn open_attachment(
+    app: &mut App,
+    handler: &dyn MutationHandler,
+    parent: crate::core::attachments::AttachParent,
+    attachment: crate::models::Attachment,
+) {
+    if app.attach.files.existing(&attachment.id).is_some() {
+        app.show_fetched_attachment(&attachment, None);
+        return;
+    }
+    if let Some(bytes) = app.cached_attachment_bytes(&attachment) {
+        app.show_fetched_attachment(&attachment, Some(&bytes));
+        return;
+    }
+    let Some(client) = handler.image_client() else {
+        app.undo.feedback = Some("Opening attachments needs a connection".to_string());
+        return;
+    };
+    match client.fetch_attachment(&attachment.id).await {
+        Ok(bytes) => app.show_fetched_attachment(&attachment, Some(&bytes)),
+        Err(e) if e.downcast_ref::<crate::api::AttachmentMissing>().is_some() => {
+            app.apply_outcome(
+                handler
+                    .handle_missing_attachment(&app.mutation_context(), parent, attachment)
+                    .await,
+            );
+        }
+        Err(e) => {
+            log::warn!("download attachment {}: {e:#}", attachment.id);
+            app.undo.feedback = Some(format!("Couldn't download the attachment: {e}"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,5 +718,61 @@ mod tests {
         assert!(app.loop_flags.should_quit);
         assert!(!app.loop_flags.dispatcher_wakeup);
         assert!(app.data.tasks[0].is_flagged);
+    }
+
+    #[tokio::test]
+    async fn open_attachment_uses_cached_bytes_and_needs_a_client_otherwise() {
+        use crate::app::attachments::temp::ViewerFiles;
+        use crate::core::attachments::AttachParent;
+        let att = |id: &str, name: &str| crate::models::Attachment {
+            id: id.to_string(),
+            filename: Some(name.to_string()),
+            file_path: None,
+            thumbnail_path: None,
+            mime_type: None,
+            size: None,
+            expires_at: None,
+            expired_at: None,
+        };
+        let parent = AttachParent::Task("t1".to_string());
+
+        // No client (the mock handler), nothing cached: a clear message.
+        let mut app = app_with_task();
+        app.enqueue_mutation(PendingMutation::OpenAttachment(
+            parent.clone(),
+            att("a1", "notes.md"),
+        ));
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert_eq!(
+            app.undo.feedback.as_deref(),
+            Some("Opening attachments needs a connection")
+        );
+        assert!(matches!(app.input_mode, crate::app::InputMode::Normal));
+
+        // Bytes the image preview already holds open without a download.
+        let root = tempfile::TempDir::new().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&seen);
+        app.attach.files = ViewerFiles::new(
+            root.path().to_path_buf(),
+            Box::new(move |p| {
+                sink.lock().unwrap().push(p.to_path_buf());
+                Ok(())
+            }),
+        );
+        app.image_preview.cache.insert(
+            crate::app::attachments::preview_cache_key("a2"),
+            b"\x89PNG".to_vec(),
+        );
+        app.enqueue_mutation(PendingMutation::OpenAttachment(
+            parent,
+            att("a2", "photo.png"),
+        ));
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert_eq!(
+            app.undo.feedback.as_deref(),
+            Some("Opened photo.png in the system viewer")
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

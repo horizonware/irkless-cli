@@ -161,6 +161,8 @@ impl App {
                     && matches!(self.info.items.get(i), Some(InfoItem::AttachFile))
                 {
                     self.open_attach_prompt();
+                } else if self.open_selected_attachment() {
+                    // An attachment row: opened, or refused with a reason.
                 } else if self.selected_column == 2
                     && let Some(i) = self.info.state.selected()
                     && matches!(self.info.items.get(i), Some(InfoItem::Notes))

@@ -63,6 +63,9 @@ pub(crate) enum PendingMutation {
     DeleteArea(String, DeleteAreaMode),
     UpdateNotes(String, String),
     ImagePreview,
+    /// Download an attachment and open it (`att-viewers`): the text viewer
+    /// or the system viewer. A read: never queued offline, never undoable.
+    OpenAttachment(AttachParent, crate::models::Attachment),
     /// Upload a file to a task / project (`add-cli-attachments`): online-only,
     /// outside the `ChangeSet` / undo path.
     UploadAttachment(AttachParent, PathBuf),
@@ -129,7 +132,10 @@ pub(crate) enum PendingMutation {
 impl PendingMutation {
     /// Reads only: allowed while the account is read-only or locked.
     pub(crate) const fn is_read(&self) -> bool {
-        matches!(self, Self::ImagePreview | Self::FetchTemplateOf(_))
+        matches!(
+            self,
+            Self::ImagePreview | Self::OpenAttachment(..) | Self::FetchTemplateOf(_)
+        )
     }
 }
 

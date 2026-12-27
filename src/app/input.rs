@@ -192,6 +192,7 @@ impl App {
             InputMode::DeferPrompt => KeyMode::DeferPrompt,
             InputMode::AttachPrompt => KeyMode::AttachPrompt,
             InputMode::RepeatForm => KeyMode::RepeatForm,
+            InputMode::AttachmentViewer => KeyMode::AttachmentViewer,
             InputMode::PlanPicker => KeyMode::PlanPicker,
             InputMode::PlanCreate => KeyMode::PlanCreate,
         }
@@ -257,6 +258,7 @@ impl App {
             InputMode::DeferPrompt => self.handle_defer_prompt_key(key),
             InputMode::AttachPrompt => self.handle_attach_prompt_key(key),
             InputMode::RepeatForm => self.handle_repeat_form_key(key),
+            InputMode::AttachmentViewer => self.handle_attachment_viewer_key(key),
             InputMode::PlanPicker => self.handle_plan_picker_key(key),
             InputMode::PlanCreate => self.handle_plan_create_key(key),
             InputMode::EditingNotes => self.handle_editing_notes_key(key),
