@@ -125,4 +125,17 @@ pub(crate) struct PersistentSyncState {
     /// the local data was last synchronised with. `None` until reported.
     #[serde(default)]
     pub data_generation: Option<u64>,
+    /// The [`STORE_SHAPE`] the cached rows were last fully pulled in. Absent
+    /// (0) on a state written before the marker existed.
+    #[serde(default)]
+    pub store_shape: u32,
 }
+
+/// The shape of the rows this build keeps. A sync state with rows pulled in
+/// an older shape takes one full-snapshot resync, because a delta pull never
+/// resends a row that hasn't changed, so old rows would never gain the new
+/// fields.
+///
+/// - 1: `occurrenceDate` on tasks, `exdates` / `stoppedAt` on a template's
+///   rule (`cli-forecast-ghosts`).
+pub(crate) const STORE_SHAPE: u32 = 1;

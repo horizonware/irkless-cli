@@ -33,7 +33,7 @@ mod conformance;
 mod tests;
 
 pub(crate) use date::{format_iso, parse_iso};
-pub(crate) use dates::{dates_for, next_after_completion, parse_anchor};
+pub(crate) use dates::{dates_for, lead_days, next_after_completion, parse_anchor};
 pub(crate) use error::ErrorCode;
 pub(crate) use expand::{Window, occurrences};
 pub(crate) use materialise::{

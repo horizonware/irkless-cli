@@ -29,6 +29,7 @@
 
 mod body;
 pub(crate) mod engine;
+pub(crate) mod ghosts;
 pub(crate) mod nl;
 mod rrule;
 mod summary;

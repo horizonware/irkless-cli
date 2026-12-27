@@ -12,6 +12,7 @@ mod account;
 mod data_generation;
 mod recovery;
 mod store_current;
+mod store_shape;
 
 #[derive(Default)]
 struct MockRemote {

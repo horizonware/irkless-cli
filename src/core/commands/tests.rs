@@ -30,6 +30,7 @@ pub(super) fn task(id: &str) -> Task {
         is_template: false,
         template_id: None,
         instance_number: None,
+        occurrence_date: None,
         recurrence: None,
         notes: None,
         tags: vec![],
