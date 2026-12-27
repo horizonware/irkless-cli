@@ -30,7 +30,7 @@ pub(crate) enum ExportFormat {
     JsonBrief,
     /// Tasks as a spreadsheet
     Csv,
-    /// Everything, as XML
+    /// Everything, as XML with the main fields only
     Xml,
     /// The complete Irkless backup, the format the web app can import
     Backup,

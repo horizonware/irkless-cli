@@ -12,6 +12,24 @@ use serde_json::Value;
 
 use super::{Client, response_error};
 
+/// Every data type the server exports. Sent explicitly: left out, the server
+/// defaults to tasks, projects, areas and tags only (no collections, plans or
+/// attachment records). The backup format ignores it (always complete); csv
+/// reads only the tasks.
+const ALL_DATA_TYPES: [&str; 7] = [
+    "tasks",
+    "projects",
+    "areas",
+    "tags",
+    "collections",
+    "plans",
+    "attachments",
+];
+
+fn request_body(format: &str) -> Value {
+    serde_json::json!({ "format": format, "dataTypes": ALL_DATA_TYPES })
+}
+
 /// What `/export/data` carried: the payload and the server's file name.
 #[derive(Debug)]
 pub(crate) struct ExportPayload {
@@ -34,7 +52,7 @@ impl Client {
         let resp = self
             .authed_request_builder(reqwest::Method::POST, &url)
             .await?
-            .json(&serde_json::json!({ "format": format }))
+            .json(&request_body(format))
             .send()
             .await
             .with_context(|| format!("export request to {url} failed"))?;
@@ -55,7 +73,7 @@ impl Client {
         let resp = self
             .authed_request_builder(reqwest::Method::POST, &url)
             .await?
-            .json(&serde_json::json!({ "format": format }))
+            .json(&request_body(format))
             .send()
             .await
             .with_context(|| format!("export request to {url} failed"))?;
@@ -136,7 +154,11 @@ mod tests {
         assert_eq!(payload.body, ExportBody::Text("t\n".into()));
         let raw = seen.await.unwrap();
         assert!(raw.starts_with("POST /export/data "), "{raw}");
-        assert!(raw.contains(r#"{"format":"csv"}"#), "{raw}");
+        assert!(raw.contains(r#""format":"csv""#), "{raw}");
+        assert!(
+            raw.contains(r#""dataTypes":["tasks","projects","areas","tags","collections","plans","attachments"]"#),
+            "{raw}"
+        );
         let lower = raw.to_ascii_lowercase();
         assert!(lower.contains("authorization: bearer tok"), "{raw}");
         assert!(lower.contains("x-irkless-client: cli/"), "{raw}");

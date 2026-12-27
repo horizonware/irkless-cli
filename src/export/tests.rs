@@ -239,7 +239,7 @@ async fn data_export_into_a_directory_uses_the_server_name() {
     let value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(value["tasks"][0]["title"], "t");
-    assert!(seen.await.unwrap().contains(r#"{"format":"json-full"}"#));
+    assert!(seen.await.unwrap().contains(r#""format":"json-full""#));
 }
 
 #[tokio::test]
@@ -328,7 +328,7 @@ async fn zip_streams_to_the_content_disposition_name() {
     assert_eq!(entries(dir.path()).len(), 1);
     let raw = seen.await.unwrap();
     assert!(raw.starts_with("POST /export/zip "), "{raw}");
-    assert!(raw.contains(r#"{"format":"irkless"}"#), "{raw}");
+    assert!(raw.contains(r#""format":"irkless""#), "{raw}");
 }
 
 #[tokio::test]
