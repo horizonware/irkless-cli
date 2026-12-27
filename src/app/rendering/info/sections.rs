@@ -307,16 +307,17 @@ impl App {
         }
         // Completed date (for logged/completed tasks)
         if let Some(completed) = &task.completed_at {
-            let date_str = completed.split('T').next().unwrap_or(completed);
+            // The local day, as the Logbook files it (`parse_completed_date`).
+            let date_str = Self::parse_completed_date(completed).map_or_else(
+                || completed.split('T').next().unwrap_or(completed).to_string(),
+                |day| day.format("%Y-%m-%d").to_string(),
+            );
             date_lines.push(Line::from(vec![
                 Span::styled(
                     "Completed    ",
                     Style::default().fg(self.current_theme.text_tertiary),
                 ),
-                Span::styled(
-                    date_str.to_string(),
-                    Style::default().fg(self.current_theme.success),
-                ),
+                Span::styled(date_str, Style::default().fg(self.current_theme.success)),
             ]));
         }
         date_lines.extend(self.info_repeat_lines(task));
@@ -408,10 +409,10 @@ impl App {
                 .fg(self.current_theme.text_tertiary),
         ))];
         for (idx, att) in attachments.iter().enumerate() {
-            let name = att
-                .filename
-                .clone()
-                .unwrap_or_else(|| "Unknown".to_string());
+            // Server data: never let control characters reach the terminal.
+            let name = crate::core::attachment_open::sanitize_line(
+                att.filename.as_deref().unwrap_or("Unknown"),
+            );
             let is_selected = matches!(selected, Some(InfoItem::Attachment(sel)) if *sel == idx);
             lines.push(Line::from(attachment_row_spans(
                 att,

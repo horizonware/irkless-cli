@@ -3,9 +3,9 @@
 //! Everything that turns a single [`DisplayItem`] into a `ListItem` lives here:
 //! the group-header and hint variants, the task row itself (branch guide, flag,
 //! status glyph, defer badge, title, progress badge, tag pills, departure
-//! reason, due date), and the width arithmetic that decides how much of the
-//! title survives. The caller in `super` owns the frame; this module owns the
-//! row.
+//! reason, due date or Logbook day), and the width arithmetic that decides
+//! how much of the title survives. The caller in `super` owns the frame; this
+//! module owns the row.
 //!
 //! Width units are **inconsistent by inheritance** and deliberately left that
 //! way: the title budget compares byte lengths (`title.len()`), the progress
@@ -24,7 +24,9 @@ use crate::app::{App, DisplayItem, hex_to_color};
 use crate::core::subtasks::subtask_progress;
 use crate::emoji::normalize_emoji_for_display;
 use crate::models::Task;
+use logbook_day::logbook_completion_day;
 
+mod logbook_day;
 mod logged_project;
 mod someday_project;
 
@@ -379,7 +381,7 @@ impl App {
         let indent_extra = if is_child { 2 } else { 0 };
         let mut line_parts = self.task_row_lead(t, ctx, dim, is_child);
 
-        let widths = self.task_row_widths(t);
+        let widths = self.task_row_widths(t, ctx.logbook_view);
 
         // Parent progress badge " n/m" (add-subtask-ui D2), shown on top-level
         // rows that have children. Collapsed groups (Enter toggle) mark it with
@@ -576,7 +578,8 @@ impl App {
     }
 
     /// Widths reserved around the title, so it can be truncated to fit.
-    fn task_row_widths(&self, t: &Task) -> RowWidths {
+    /// In the Logbook the due slot holds the completion day instead.
+    fn task_row_widths(&self, t: &Task, logbook_view: bool) -> RowWidths {
         let defer = if t.is_completed {
             0
         } else if let Some(ref sd) = t.start_date
@@ -601,7 +604,10 @@ impl App {
                 + t.tags.len().saturating_sub(1)
         };
 
-        let due = if !t.is_completed
+        let logbook_day = logbook_completion_day(logbook_view, t.completed_at.as_deref());
+        let due = if let Some(day) = logbook_day {
+            day.width() + 1
+        } else if !t.is_completed
             && let Some(due_date) = t.due_date.as_ref()
         {
             let formatted = self.format_due_label(due_date);
@@ -631,8 +637,7 @@ impl App {
         }
     }
 
-    /// The right-aligned due-date block. Pads out to the pane edge, so nothing
-    /// may be appended after it.
+    /// Right-aligned due date (Logbook: completion day); pads to the edge.
     fn push_due_block(
         &self,
         line_parts: &mut Vec<Span<'static>>,
@@ -641,6 +646,10 @@ impl App {
         dim: Modifier,
         left_width: usize,
     ) {
+        if let Some(day) = logbook_completion_day(ctx.logbook_view, t.completed_at.as_deref()) {
+            line_parts.extend(self.trailing_day_spans(day, ctx.available_width, left_width, dim));
+            return;
+        }
         if t.is_completed {
             return;
         }

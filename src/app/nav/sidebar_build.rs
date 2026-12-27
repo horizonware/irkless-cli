@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 
 use crate::app::{App, DisplayItem, LogbookDateFilter, ReviewCategory, SidebarItem, SidebarView};
-use crate::core::month;
 use crate::models::{Area, Collection, Project, Tag, Task};
 
 impl App {
@@ -93,60 +92,42 @@ impl App {
         projects: &[Project],
         _active_filter: &LogbookDateFilter,
     ) -> Vec<SidebarItem> {
-        use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
+        Self::build_logbook_sidebar_at(tasks, projects, &chrono::Local::now())
+    }
 
-        let now = Local::now().naive_local();
-        let today = now.date();
+    /// The Logbook filters with their counts seen at `now`, in `now`'s zone,
+    /// by the same rule as the list they narrow (`App::logbook_ranges`):
+    /// cascaded subtasks, which have no rows, are not counted either.
+    pub(in crate::app) fn build_logbook_sidebar_at<Tz: chrono::TimeZone>(
+        tasks: &[Task],
+        projects: &[Project],
+        now: &chrono::DateTime<Tz>,
+    ) -> Vec<SidebarItem> {
+        use crate::app::task_logic::is_cascaded_into_logged_parent;
+        use crate::core::calendar_periods::completion_day;
 
-        // Monday-based week start
-        let days_since_monday = today.weekday().num_days_from_monday();
-        let week_start = today - chrono::Duration::days(i64::from(days_since_monday));
-
-        let month_start = month::month_start(today);
-        let last_month_start = month::prev_month_start(today);
-        let year_start = month::year_start(today);
-        let last_year_start = month::year_start(year_start - chrono::Days::new(1));
-
-        let parse_completed = |completed_at: Option<&String>| -> Option<NaiveDate> {
-            completed_at.and_then(|s| {
-                NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f%z")
-                    .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%z"))
-                    .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.fZ"))
-                    .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%SZ"))
-                    .map(|dt| dt.date())
-                    .ok()
-                    .or_else(|| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
-            })
-        };
+        let tz = now.timezone();
+        let ranges = Self::logbook_ranges(now.date_naive());
+        let day = |stamp: Option<&str>| stamp.and_then(|s| completion_day(s, &tz));
 
         // Count logged tasks and logged projects per filter — one badge, as the
         // Trash bands fold both.
-        let logged: Vec<(NaiveDate,)> = tasks
+        let logged: Vec<chrono::NaiveDate> = tasks
             .iter()
-            .filter(|t| t.is_logged && t.completed_at.is_some())
-            .filter_map(|t| parse_completed(t.completed_at.as_ref()).map(|d| (d,)))
+            .filter(|t| t.is_logged && !is_cascaded_into_logged_parent(tasks, t))
+            .filter_map(|t| day(t.completed_at.as_deref()))
             .chain(
                 projects
                     .iter()
                     .filter(|p| crate::core::project_state::is_in_logbook(p))
-                    .filter_map(|p| parse_completed(p.completed_at.as_ref()).map(|d| (d,))),
+                    .filter_map(|p| day(p.completed_at.as_deref())),
             )
             .collect();
 
         let count = |filter: &LogbookDateFilter| -> usize {
             logged
                 .iter()
-                .filter(|(d,)| match filter {
-                    LogbookDateFilter::ThisWeek => *d >= week_start,
-                    LogbookDateFilter::ThisMonth => {
-                        d.year() == today.year() && d.month() == today.month()
-                    }
-                    LogbookDateFilter::LastMonth => *d >= last_month_start && *d < month_start,
-                    LogbookDateFilter::YearSoFar => *d >= year_start,
-                    LogbookDateFilter::LastYear => *d >= last_year_start && *d < year_start,
-                    LogbookDateFilter::Older => *d < last_year_start,
-                    LogbookDateFilter::All => true,
-                })
+                .filter(|d| ranges.matches(filter, **d))
                 .count()
         };
 

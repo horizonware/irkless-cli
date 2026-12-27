@@ -37,6 +37,8 @@ use crate::undo::{self, Direction};
 #[cfg(test)]
 mod area_cue_tests;
 #[cfg(test)]
+mod attachment_open_tests;
+#[cfg(test)]
 mod attachment_tests;
 #[cfg(test)]
 mod auto_logbook_tests;
@@ -429,6 +431,38 @@ impl MutationHandler for StoreHandler {
             }
         };
         super::handler::finish_auto_logbook(outcome, logged, days)
+    }
+
+    /// A Today-slot selection flips `isActive` on the STORE's plans, not
+    /// `ctx`'s: App's cache may predate a pull that changed a plan's members,
+    /// and writing that stale copy back would drop them.
+    async fn handle_write_plans(
+        &self,
+        ctx: &MutationContext,
+        mut write: app::PlanWrite,
+    ) -> MutationOutcome {
+        if let Some(select) = &write.select {
+            let stored = {
+                let store = self.store.lock().await;
+                store
+                    .load_workspace_kinds(WorkspaceKinds {
+                        tasks: false,
+                        projects: false,
+                        areas: false,
+                        tags: false,
+                        plans: true,
+                    })
+                    .context("Failed to load the store's plans for the Today slot")
+            };
+            match stored {
+                Ok(stored) => {
+                    write.changes =
+                        crate::core::plans::select(&stored.plans, select.plan_id.as_deref());
+                }
+                Err(e) => return MutationOutcome::save_failed(&e),
+            }
+        }
+        super::handler::write_plans(self, ctx, write).await
     }
 
     async fn handle_create_task(&self, ctx: &MutationContext, new_task: Task) -> MutationOutcome {

@@ -40,12 +40,24 @@ pub(crate) enum PendingCreateEntity {
 }
 
 /// A plan write (`cli-plans`): whole plans computed by `core::plans`, one
-/// undo entry, never a task write. `feedback` is the status line on success.
+/// undo entry (unless `record_undo` is off), never a task write. `feedback`
+/// is the status line on success.
 #[derive(Clone, Debug)]
 pub(crate) struct PlanWrite {
     pub label: String,
     pub changes: crate::core::commands::ChangeSet,
     pub feedback: Option<String>,
+    /// `false`: lands with no undo entry (the `g p` swap, like web's).
+    pub record_undo: bool,
+    /// A Today-slot selection. The store handler re-derives `changes` from
+    /// its own plans, so only `isActive` moves.
+    pub select: Option<SlotSelect>,
+}
+
+/// What a Today-slot write puts in the slot: a plan, or Today (`None`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlotSelect {
+    pub plan_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -63,6 +75,9 @@ pub(crate) enum PendingMutation {
     DeleteArea(String, DeleteAreaMode),
     UpdateNotes(String, String),
     ImagePreview,
+    /// Download an attachment and open it (`att-viewers`): the text viewer
+    /// or the system viewer. A read: never queued offline, never undoable.
+    OpenAttachment(AttachParent, crate::models::Attachment),
     /// Upload a file to a task / project (`add-cli-attachments`): online-only,
     /// outside the `ChangeSet` / undo path.
     UploadAttachment(AttachParent, PathBuf),
@@ -129,7 +144,10 @@ pub(crate) enum PendingMutation {
 impl PendingMutation {
     /// Reads only: allowed while the account is read-only or locked.
     pub(crate) const fn is_read(&self) -> bool {
-        matches!(self, Self::ImagePreview | Self::FetchTemplateOf(_))
+        matches!(
+            self,
+            Self::ImagePreview | Self::OpenAttachment(..) | Self::FetchTemplateOf(_)
+        )
     }
 }
 

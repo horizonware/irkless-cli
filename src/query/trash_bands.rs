@@ -2,19 +2,22 @@
 //! `trash-view.ts` `isInTrashBand` / `countTrashBands` /
 //! `filterTrashRowsByBand`).
 //!
-//! Bands are cumulative and use the viewer's local calendar: Last hour is the
-//! past 60 minutes, Today is since local midnight, This week since Monday
-//! 00:00, This month since the 1st 00:00, Older is everything before the 1st.
+//! Bands are cumulative and use the viewer's local calendar
+//! (`core::calendar_periods`): Last hour is the past 60 minutes, Today is
+//! since local midnight, This week since 00:00 on the week's first day
+//! (Monday), This month since 00:00 on the 1st or on the week's first day,
+//! whichever is earlier, so This week is always inside This month. Older is
+//! everything before This month.
 //! A missing or unparseable stamp reads as "now" — trashed locally, not yet
 //! round-tripped — so it sits in every band but Older. A future stamp (clock
 //! skew) is less than an hour old and lands in Last hour.
 //!
 //! Pure: callers pass `now` in the zone whose calendar applies.
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Offset, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Offset, TimeZone, Utc};
 
 use super::trash::parse_trashed_at;
-use crate::core::month::month_start;
+use crate::core::calendar_periods::{DEFAULT_WEEK_START, cumulative_starts};
 
 /// A Trash sidebar band, in sidebar order (All last, as in the Logbook).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,17 +60,14 @@ pub(crate) fn is_in_band<Tz: TimeZone>(
 ) -> bool {
     let now_utc = now.with_timezone(&Utc);
     let t = stamp.and_then(parse_trashed_at).unwrap_or(now_utc);
-    let today = now.date_naive();
+    let starts = cumulative_starts(now.date_naive(), DEFAULT_WEEK_START);
     match band {
         TrashBand::All => true,
         TrashBand::LastHour => now_utc - t < Duration::hours(1),
-        TrashBand::Today => t >= local_midnight(now, today),
-        TrashBand::ThisWeek => {
-            let monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
-            t >= local_midnight(now, monday)
-        }
-        TrashBand::ThisMonth => t >= local_midnight(now, month_start(today)),
-        TrashBand::Older => t < local_midnight(now, month_start(today)),
+        TrashBand::Today => t >= local_midnight(now, starts.today),
+        TrashBand::ThisWeek => t >= local_midnight(now, starts.week),
+        TrashBand::ThisMonth => t >= local_midnight(now, starts.month),
+        TrashBand::Older => t < local_midnight(now, starts.month),
     }
 }
 
@@ -178,6 +178,30 @@ mod tests {
             [ThisMonth, All]
         );
         assert_eq!(bands_of(Some("2026-08-31T23:59:59+02:00")), [Older, All]);
+    }
+
+    #[test]
+    fn a_week_that_began_last_month_is_inside_this_month() {
+        // Spec scenario: Fri 2 Oct 2026, the week began Mon 28 Sep.
+        let friday = DateTime::parse_from_rfc3339("2026-10-02T12:00:00+02:00").unwrap();
+        let of = |stamp: &str| -> Vec<TrashBand> {
+            TrashBand::SIDEBAR_ORDER
+                .into_iter()
+                .filter(|b| is_in_band(Some(stamp), *b, &friday))
+                .collect()
+        };
+        assert_eq!(of("2026-09-28T09:00:00+02:00"), [ThisWeek, ThisMonth, All]);
+        assert_eq!(of("2026-09-28T00:00:00+02:00"), [ThisWeek, ThisMonth, All]);
+        assert_eq!(of("2026-09-27T23:59:59+02:00"), [Older, All]);
+        assert_eq!(of("2026-09-27T10:00:00+02:00"), [Older, All]);
+        let stamps = [
+            Some("2026-09-28T09:00:00+02:00"),
+            Some("2026-09-27T10:00:00+02:00"),
+            Some("2026-10-01T10:00:00+02:00"),
+        ];
+        let week = count_in_band(stamps, ThisWeek, &friday);
+        let month = count_in_band(stamps, ThisMonth, &friday);
+        assert_eq!((week, month), (2, 2));
     }
 
     #[test]

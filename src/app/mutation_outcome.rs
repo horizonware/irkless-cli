@@ -234,6 +234,7 @@ impl App {
         self.replace_projects(workspace.projects);
         self.data.tags = workspace.tags;
         self.data.plans = workspace.plans;
+        self.remember_slot_plan();
         // Tasks last: departure reasons resolve project/area names from the app.
         self.replace_tasks(workspace.tasks);
     }

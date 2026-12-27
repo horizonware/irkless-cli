@@ -5,7 +5,7 @@
 //! Keys live in `input/plans.rs`, rendering in `rendering/modals/plans.rs`.
 
 use super::task_logic::plan_view::plan_label;
-use super::{App, DisplayItem, InputMode, PendingMutation, PlanWrite, SidebarItem};
+use super::{App, DisplayItem, InputMode, PendingMutation, PlanWrite, SidebarItem, SlotSelect};
 use crate::core::commands::ChangeSet;
 use crate::core::plans::{self, PlanRowSource};
 use crate::models::Plan;
@@ -109,27 +109,82 @@ impl App {
     pub(crate) fn choose_plan_entry(&mut self, entry: &PickerEntry) {
         self.modals.plan_picker = None;
         self.input_mode = InputMode::Normal;
+        if *entry == PickerEntry::Create {
+            self.modals.plan_create = Some(PlanCreateState::default());
+            self.input_mode = InputMode::PlanCreate;
+            return;
+        }
+        self.select_slot(entry, true);
+    }
+
+    /// Put `entry` (Today or a plan) in the Today slot: one slot write, with
+    /// an undo entry only when `record_undo`. The current entry writes nothing.
+    fn select_slot(&mut self, entry: &PickerEntry, record_undo: bool) {
         let (target, label) = match entry {
-            PickerEntry::Create => {
-                self.modals.plan_create = Some(PlanCreateState::default());
-                self.input_mode = InputMode::PlanCreate;
-                return;
-            }
+            PickerEntry::Create => return,
             PickerEntry::Today => (None, "Today".to_string()),
             PickerEntry::Plan(id) => match self.data.plans.iter().find(|p| p.id == *id) {
-                Some(p) => (Some(id.as_str()), p.name.clone()),
+                Some(p) => (Some(id.clone()), p.name.clone()),
                 None => return,
             },
         };
-        let changes = plans::select(&self.data.plans, target);
+        let changes = plans::select(&self.data.plans, target.as_deref());
         if changes.is_empty() {
             return;
         }
-        self.write_plans(
-            "Choose Today slot",
+        self.enqueue_mutation(PendingMutation::WritePlans(PlanWrite {
+            label: "Choose Today slot".to_string(),
             changes,
-            format!("{label} fills the Today slot"),
-        );
+            feedback: Some(format!("{label} fills the Today slot")),
+            record_undo,
+            select: Some(SlotSelect { plan_id: target }),
+        }));
+    }
+
+    /// `g p` (`plans-slot-toggle`; web: double-click the Today row): a plan
+    /// in the slot → Today; Today → the last plan the slot held on this
+    /// device. The picker's slot write minus the undo entry, then the slot row. A swap
+    /// that can't happen writes nothing and says why; a remembered plan that
+    /// no longer resolves is dropped.
+    pub(crate) fn toggle_today_slot(&mut self) {
+        if !self.data.plans_enabled {
+            self.undo.feedback = Some("Plans aren't available here".to_string());
+            return;
+        }
+        let target = if self.slot_plan().is_some() {
+            PickerEntry::Today
+        } else {
+            let last = self.sidebar.last_slot_plan.clone();
+            match last {
+                Some(id) if self.data.plans.iter().any(|p| p.id == id) => PickerEntry::Plan(id),
+                stale => {
+                    if stale.is_some() {
+                        self.sidebar.last_slot_plan = None;
+                        self.save_workspace();
+                    }
+                    self.undo.feedback =
+                        Some("No plan to swap to — Return on Today picks one".to_string());
+                    return;
+                }
+            }
+        };
+        // No undo entry (web records none): replaying a swap's older plan
+        // snapshot would drop members added since.
+        self.select_slot(&target, false);
+        self.goto_gtd_view(&SidebarItem::Today);
+    }
+
+    /// Record the plan the slot shows now (picker, create, swap, undo, or a
+    /// selection synced from another device) as the `g p` target. Today in
+    /// the slot, or plans off, forgets nothing.
+    pub(crate) fn remember_slot_plan(&mut self) {
+        let Some(id) = self.slot_plan().map(|p| p.id.clone()) else {
+            return;
+        };
+        if self.sidebar.last_slot_plan.as_deref() != Some(id.as_str()) {
+            self.sidebar.last_slot_plan = Some(id);
+            self.save_workspace();
+        }
     }
 
     /// Save the create popover; a blank name keeps it open and says so.
@@ -263,6 +318,8 @@ impl App {
             label: label.to_string(),
             changes,
             feedback: Some(feedback),
+            record_undo: true,
+            select: None,
         }));
     }
 
@@ -281,5 +338,154 @@ impl App {
                 .unwrap_or_default(),
             PickerEntry::Create => "+ Create plan…".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::{App, PendingMutation, SidebarItem, SidebarView};
+    use crate::core::workspace::WorkspaceData;
+    use crate::models::Plan;
+
+    fn plan(id: &str, active: bool) -> Plan {
+        Plan {
+            id: id.into(),
+            name: id.into(),
+            is_active: active,
+            sort_order: i64::from(id.as_bytes()[0]),
+            ..Plan::default()
+        }
+    }
+
+    /// Lists view on Inbox, plans loaded the way the event loop does it.
+    fn app(plans: Vec<Plan>, enabled: bool) -> App {
+        let mut app = App::new(vec![], vec![], vec![], vec![], None);
+        app.sidebar.view = SidebarView::Lists;
+        app.rebuild_sidebar();
+        app.sidebar.index = 0;
+        app.selected_column = 0;
+        app.set_plans(plans, enabled);
+        app
+    }
+
+    /// Land the queued plan write the way a sync pull would hand it back.
+    fn land(app: &mut App) {
+        let Some(PendingMutation::WritePlans(w)) = app.take_next_mutation() else {
+            panic!("expected a plan write");
+        };
+        let mut plans = app.data.plans.clone();
+        for next in w.changes.updated_plans {
+            match plans.iter_mut().find(|p| p.id == next.id) {
+                Some(slot) => *slot = next,
+                None => plans.push(next),
+            }
+        }
+        app.set_plans(plans, true);
+    }
+
+    fn slot_id(app: &App) -> Option<String> {
+        app.slot_plan().map(|p| p.id.clone())
+    }
+
+    #[test]
+    fn a_plan_in_the_slot_swaps_to_today_and_back() {
+        let mut app = app(vec![plan("a", true), plan("b", false)], true);
+        app.toggle_today_slot();
+        land(&mut app);
+        assert_eq!(slot_id(&app), None, "Today holds the slot");
+        assert_eq!(app.sidebar.last_slot_plan.as_deref(), Some("a"));
+
+        app.toggle_today_slot();
+        land(&mut app);
+        assert_eq!(slot_id(&app).as_deref(), Some("a"), "back to the last plan");
+    }
+
+    #[test]
+    fn the_swap_goes_to_the_slot_row() {
+        let mut app = app(vec![plan("a", true)], true);
+        assert!(matches!(
+            app.sidebar.items.get(app.sidebar.index),
+            Some(SidebarItem::Inbox)
+        ));
+        app.toggle_today_slot();
+        assert!(matches!(
+            app.sidebar.items.get(app.sidebar.index),
+            Some(SidebarItem::Today | SidebarItem::Plan(_))
+        ));
+        assert_eq!(app.selected_column, 1);
+    }
+
+    #[test]
+    fn a_plan_active_at_startup_or_synced_in_is_remembered() {
+        let mut app = app(vec![plan("a", true), plan("b", false)], true);
+        assert_eq!(app.sidebar.last_slot_plan.as_deref(), Some("a"));
+        // Another device picks b: the next pull records it.
+        app.set_plans(vec![plan("a", false), plan("b", true)], true);
+        assert_eq!(app.sidebar.last_slot_plan.as_deref(), Some("b"));
+        // Today on the server forgets nothing.
+        app.set_plans(vec![plan("a", false), plan("b", false)], true);
+        assert_eq!(app.sidebar.last_slot_plan.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_landed_plan_write_is_remembered() {
+        let mut app = app(vec![plan("a", false)], true);
+        assert_eq!(app.sidebar.last_slot_plan, None);
+        app.apply_workspace(WorkspaceData {
+            plans: vec![plan("a", true)],
+            ..WorkspaceData::default()
+        });
+        assert_eq!(app.sidebar.last_slot_plan.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn today_with_no_last_plan_writes_nothing_and_says_why() {
+        let mut app = app(vec![plan("a", false)], true);
+        app.toggle_today_slot();
+        assert!(app.take_next_mutation().is_none());
+        assert!(
+            app.undo
+                .feedback
+                .as_deref()
+                .is_some_and(|f| f.contains("No plan"))
+        );
+    }
+
+    #[test]
+    fn a_last_plan_deleted_elsewhere_is_dropped() {
+        let mut app = app(vec![plan("a", false)], true);
+        app.sidebar.last_slot_plan = Some("gone".into());
+        app.toggle_today_slot();
+        assert!(app.take_next_mutation().is_none());
+        assert_eq!(app.sidebar.last_slot_plan, None);
+        assert!(app.undo.feedback.is_some());
+    }
+
+    #[test]
+    fn plans_disabled_writes_nothing_and_keeps_the_memory() {
+        let mut app = app(vec![plan("a", true)], false);
+        app.sidebar.last_slot_plan = Some("a".into());
+        app.toggle_today_slot();
+        assert!(app.take_next_mutation().is_none());
+        assert_eq!(app.sidebar.last_slot_plan.as_deref(), Some("a"));
+        assert!(app.undo.feedback.is_some());
+    }
+
+    #[test]
+    fn outside_the_lists_sidebar_the_swap_writes_but_stays_put() {
+        // No Today row to land on (like `P` / `t`): the write's status line
+        // says what happened.
+        let mut app = app(vec![plan("a", true)], true);
+        app.sidebar.view = SidebarView::Tags;
+        app.rebuild_sidebar();
+        app.selected_column = 0;
+        let index = app.sidebar.index;
+        app.toggle_today_slot();
+        let Some(PendingMutation::WritePlans(w)) = app.take_next_mutation() else {
+            panic!("expected a plan write");
+        };
+        assert_eq!(w.feedback.as_deref(), Some("Today fills the Today slot"));
+        assert_eq!(app.sidebar.view, SidebarView::Tags);
+        assert_eq!((app.sidebar.index, app.selected_column), (index, 0));
     }
 }

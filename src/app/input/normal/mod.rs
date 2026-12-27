@@ -38,10 +38,11 @@ impl App {
         }
 
         // `g` arms a chord whose second key is `g` (top), `x` (open notes
-        // link) or `t` (go to the task's tag). Any other key disarms it, so a
-        // stray `g` never turns a later `x` (mark) into `g x`, a later `t`
-        // (Today) into `g t`, or a later `g` into `g g`.
-        if self.chord.g && !matches!(key.code, KeyCode::Char('g' | 'x' | 't')) {
+        // link), `t` (go to the task's tag) or `p` (swap Today ⇄ last plan).
+        // Any other key disarms it, so a stray `g` never turns a later `x`
+        // (mark) into `g x`, a later `t` (Today) into `g t`, a later `p` (add
+        // to plan) into `g p`, or a later `g` into `g g`.
+        if self.chord.g && !matches!(key.code, KeyCode::Char('g' | 'x' | 't' | 'p')) {
             self.chord.g = false;
         }
 
@@ -657,5 +658,62 @@ mod tests {
         app.handle_normal_key(key(KeyCode::Char('g')));
         app.handle_normal_key(key(KeyCode::Char('x')));
         assert_eq!(app.undo.feedback.as_deref(), Some("No task selected"));
+    }
+
+    fn active_plan(id: &str) -> crate::models::Plan {
+        crate::models::Plan {
+            id: id.into(),
+            name: id.into(),
+            is_active: true,
+            ..crate::models::Plan::default()
+        }
+    }
+
+    #[test]
+    fn g_p_swaps_the_today_slot_and_never_adds_to_the_plan() {
+        let mut app = app_with_task();
+        app.set_plans(vec![active_plan("a")], true);
+        app.selected_column = 1;
+        app.task_list.state.select(Some(0));
+        app.handle_normal_key(key(KeyCode::Char('g')));
+        app.handle_normal_key(key(KeyCode::Char('p')));
+        let Some(PendingMutation::WritePlans(w)) = app.take_next_mutation() else {
+            panic!("g p writes the slot");
+        };
+        assert!(w.changes.updated_plans.iter().all(|p| !p.is_active));
+        assert!(
+            w.changes
+                .updated_plans
+                .iter()
+                .all(|p| p.task_ids.is_empty())
+        );
+        assert!(!app.chord.g);
+    }
+
+    #[test]
+    fn a_key_between_g_and_p_disarms_the_swap() {
+        let mut app = app_with_task();
+        app.set_plans(vec![active_plan("a")], true);
+        app.selected_column = 1;
+        app.task_list.state.select(Some(0));
+        app.handle_normal_key(key(KeyCode::Char('g')));
+        app.handle_normal_key(key(KeyCode::Char('a')));
+        app.handle_normal_key(key(KeyCode::Char('p')));
+        // Bare `p` adds the task to the plan: membership, not the slot.
+        let Some(PendingMutation::WritePlans(w)) = app.take_next_mutation() else {
+            panic!("bare p writes the plan");
+        };
+        assert_eq!(w.changes.updated_plans[0].task_ids, vec!["t1".to_string()]);
+        assert!(w.changes.updated_plans[0].is_active);
+    }
+
+    #[test]
+    fn g_p_is_inert_in_trash_and_leaves_no_chord_armed() {
+        let mut app = app_in_trash(vec![trashed("t1")]);
+        app.set_plans(vec![active_plan("a")], true);
+        app.handle_normal_key(key(KeyCode::Char('g')));
+        app.handle_normal_key(key(KeyCode::Char('p')));
+        assert!(app.take_next_mutation().is_none());
+        assert!(!app.chord.g);
     }
 }

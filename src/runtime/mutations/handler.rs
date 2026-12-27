@@ -489,27 +489,15 @@ pub(crate) trait MutationHandler {
         }
         outcome
     }
-    /// Persist whole plans (`cli-plans`): one undo entry, pushed by sync.
+    /// Persist whole plans (`cli-plans`): one undo entry (unless the write
+    /// opts out), pushed by sync. The mock lands `write.changes` as computed
+    /// against `ctx`; the store re-derives a slot selection first.
     async fn handle_write_plans(
         &self,
         ctx: &MutationContext,
         write: app::PlanWrite,
     ) -> MutationOutcome {
-        let mut outcome = if write.changes.is_empty() {
-            MutationOutcome::default()
-        } else {
-            let mut workspace = ctx.workspace.clone();
-            plans::apply_changes(&mut workspace.plans, &write.changes);
-            let commit = Commit::new(&write.label, workspace, write.changes).rebuilding_sidebar();
-            self.commit(ctx, commit).await
-        };
-        // The write's own words only when it landed (a failure says so).
-        if !outcome.is_failure()
-            && let Some(text) = write.feedback
-        {
-            outcome.feedback = Some(Feedback::Notice(text));
-        }
-        outcome
+        write_plans(self, ctx, write).await
     }
     async fn handle_cleanup_logbook(&self, ctx: &MutationContext) -> MutationOutcome {
         let now = chrono::Utc::now().to_rfc3339();
@@ -616,6 +604,35 @@ pub(super) fn logged_ids(changes: &ChangeSet) -> Vec<(EntityKind, String)> {
         .collect();
     ids.sort_by(|a, b| (a.0.as_store_name(), &a.1).cmp(&(b.0.as_store_name(), &b.1)));
     ids
+}
+
+/// Land a plan write: `write.changes` over `ctx`'s plans, its undo entry
+/// only when `write.record_undo`, its status line only once it landed.
+pub(super) async fn write_plans<H: MutationHandler + ?Sized>(
+    handler: &H,
+    ctx: &MutationContext,
+    write: app::PlanWrite,
+) -> MutationOutcome {
+    let mut outcome = if write.changes.is_empty() {
+        MutationOutcome::default()
+    } else {
+        let mut workspace = ctx.workspace.clone();
+        plans::apply_changes(&mut workspace.plans, &write.changes);
+        let commit = Commit::new(&write.label, workspace, write.changes).rebuilding_sidebar();
+        let commit = if write.record_undo {
+            commit
+        } else {
+            commit.unrecorded()
+        };
+        handler.commit(ctx, commit).await
+    };
+    // The write's own words only when it landed (a failure says so).
+    if !outcome.is_failure()
+        && let Some(text) = write.feedback
+    {
+        outcome.feedback = Some(Feedback::Notice(text));
+    }
+    outcome
 }
 
 /// The auto-logbook outcome, whichever handler wrote it: no undo entry,
