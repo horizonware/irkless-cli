@@ -34,7 +34,7 @@ use crate::api::{Client, SyncStatusProbe};
 use crate::core::account::AccountStanding;
 use crate::core::entity::EntityKind;
 use crate::core::rank::epoch::{RankGate, parse_rank_epoch, rank_bucket_of};
-use crate::core::sync_metadata::PersistentSyncState;
+use crate::core::sync_metadata::{PersistentSyncState, STORE_SHAPE};
 use crate::core::workspace::WorkspaceData;
 use crate::store::Store;
 use payload::UpsertPayload;
@@ -153,6 +153,9 @@ pub(crate) struct SyncService {
     data_generation: Option<u64>,
     /// A new data generation seen on the status poll, awaiting a resync.
     pending_generation: Option<u64>,
+    /// The [`STORE_SHAPE`] the cached rows were pulled in; older → one
+    /// full-snapshot resync.
+    store_shape: u32,
     /// Shared with the TUI: held while a rank epoch resync runs.
     rank_gate: RankGate,
     /// The plans capability gate (`cli-plans` D1): the last pull carried a
@@ -181,6 +184,7 @@ impl SyncService {
             pending_epoch: None,
             data_generation: None,
             pending_generation: None,
+            store_shape: STORE_SHAPE,
             rank_gate: RankGate::new(),
             plans_enabled: false,
             tag_refusals: std::sync::Mutex::new(Vec::new()),
@@ -214,6 +218,13 @@ impl SyncService {
         self.rank_epoch = state.rank_epoch.as_deref().and_then(parse_rank_epoch);
         self.plans_enabled = state.plans_enabled;
         self.data_generation = state.data_generation;
+        // No cursor yet = nothing cached: the first pull brings every row
+        // in the current shape.
+        self.store_shape = if self.last_sync_time.is_some() {
+            state.store_shape
+        } else {
+            STORE_SHAPE
+        };
         Ok(())
     }
 
@@ -228,6 +239,7 @@ impl SyncService {
             rank_epoch: self.rank_epoch.map(String::from),
             plans_enabled: self.plans_enabled,
             data_generation: self.data_generation,
+            store_shape: self.store_shape,
         })
     }
 
@@ -289,7 +301,8 @@ impl SyncService {
             .find(|bucket| *bucket != known)
     }
 
-    /// Full resync, for a new rank epoch and / or data generation: freeze
+    /// Full resync, for a new rank epoch and / or data generation, or rows
+    /// cached in an older [`STORE_SHAPE`]: freeze
     /// rank generation → push every pending change → only once that landed,
     /// merge a full snapshot (rows with unpushed changes are kept by the
     /// merge; synced rows it lacks are dropped) → remember the epoch and
@@ -359,6 +372,7 @@ impl SyncService {
             self.data_generation = Some(generation);
             self.pending_generation = None;
         }
+        self.store_shape = STORE_SHAPE;
         self.save_state().await?;
         info!("[sync] Resynced (rank epoch {epoch:?}, data generation {generation:?})");
         notify_reload(event_tx).await;
@@ -573,20 +587,48 @@ impl SyncService {
                     Err(e) => warn!("Resync failed (retried next poll): {e}"),
                 }
             }
-            Ok(Some(new_etag)) => match self.fetch_and_merge(event_tx, Some(new_etag)).await {
+            // Rows cached in an older shape: a resync too, but one that
+            // can't land yet (a push still pending, a held account) must not
+            // stop the delta pulls; it is retried next poll.
+            Ok(new_etag) if self.store_shape < STORE_SHAPE => {
+                match self
+                    .resync_snapshot(event_tx, None, None, new_etag.clone())
+                    .await
+                {
+                    Ok(true) => notify_store_current(event_tx),
+                    Ok(false) => self.pull_if_changed(event_tx, new_etag).await,
+                    Err(e) => {
+                        warn!("Store-shape resync failed (retried next poll): {e}");
+                        self.pull_if_changed(event_tx, new_etag).await;
+                    }
+                }
+            }
+            Ok(new_etag) => self.pull_if_changed(event_tx, new_etag).await,
+            Err(e) if self.adopt_read_refusal(event_tx, &e).await => {}
+            Err(e) => {
+                debug!("Check for changes failed (offline?): {e}");
+            }
+        }
+    }
+
+    /// The status poll's outcome without a resync: a new `ETag` pulls the
+    /// delta; none means the store is current if the `ETag` matched.
+    async fn pull_if_changed(
+        &mut self,
+        event_tx: &mpsc::Sender<SyncEvent>,
+        new_etag: Option<String>,
+    ) {
+        match new_etag {
+            Some(new_etag) => match self.fetch_and_merge(event_tx, Some(new_etag)).await {
                 Ok(true) => notify_store_current(event_tx),
                 Ok(false) => {}
                 Err(e) => warn!("Fetch/merge failed: {e}"),
             },
-            Ok(None) => {
+            None => {
                 debug!("No server changes");
                 if self.etag_matched {
                     notify_store_current(event_tx);
                 }
-            }
-            Err(e) if self.adopt_read_refusal(event_tx, &e).await => {}
-            Err(e) => {
-                debug!("Check for changes failed (offline?): {e}");
             }
         }
     }

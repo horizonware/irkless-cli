@@ -187,7 +187,10 @@ impl App {
             click: ClickChord::default(),
             reorder: ReorderUi::default(),
             inbox_watch: InboxWatchUi::new(),
-            forecast: ForecastUi::default(),
+            forecast: ForecastUi {
+                show_repeats: persisted_ui.forecast_show_repeats,
+                ..ForecastUi::default()
+            },
             marks: MarkUi::default(),
             focus: FocusUi {
                 area_id: focus_area,
@@ -230,6 +233,7 @@ impl App {
                 gtd_status_grouped: self.filters.status_grouped,
                 focus_area_id: self.focus.area_id.clone(),
                 attach_last_dir: self.attach.last_dir.clone(),
+                forecast_show_repeats: self.forecast.show_repeats,
                 last_slot_plan_id: self.sidebar.last_slot_plan.clone(),
             };
             config::save_workspace(dir, &state);

@@ -194,4 +194,27 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 12, 28).expect("valid date");
         assert_eq!(app.forecast_due_count(day), 1, "only the instance is due");
     }
+
+    #[test]
+    fn strip_counts_leave_projected_repeats_out() {
+        let today = chrono::Local::now().date_naive();
+        let tomorrow = today + chrono::Duration::days(1);
+        let template: Task = serde_json::from_value(serde_json::json!({
+            "id": "tpl", "title": "Daily", "isTemplate": true,
+            "recurrence": {"repeatMode": "schedule", "rruleString": "FREQ=DAILY",
+                "dateAnchor": "due_date", "dtstart": today.format("%Y-%m-%d").to_string(),
+                "exdates": []},
+        }))
+        .expect("valid template");
+        let mut app = App::new(vec![], vec![], vec![template], vec![], None);
+        app.sidebar.view = crate::app::SidebarView::Forecast;
+        app.rebuild_sidebar();
+        assert!(
+            app.get_grouped_tasks()
+                .iter()
+                .any(|i| matches!(i, crate::app::DisplayItem::Ghost(_))),
+            "tomorrow has a repeat"
+        );
+        assert_eq!(app.forecast_due_count(tomorrow), 0, "but no count");
+    }
 }

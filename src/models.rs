@@ -355,6 +355,15 @@ pub(crate) struct RecurrenceRule {
     pub count: Option<i64>,
     #[serde(default)]
     pub timezone: Option<String>,
+    /// Skipped slots (`YYYY-MM-DD`). The server always sends the key (an
+    /// empty list when nothing is skipped). `None` = a row stored before the
+    /// CLI kept it: unknown, so Forecast projects nothing for the series
+    /// (fail closed, `cli-forecast-ghosts`). Read-only, like the whole rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exdates: Option<Vec<String>>,
+    /// When the series was stopped (an instant); `None` = running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<String>,
 }
 
 /// How a repeat rule fires (`repeatMode`). Absent on the wire → empty
@@ -474,6 +483,12 @@ pub(crate) struct Task {
     /// generated instance). Absent on non-recurring tasks.
     #[serde(default)]
     pub instance_number: Option<i32>,
+    /// The series slot (`YYYY-MM-DD`) this occurrence fills, which its dates
+    /// may since have moved away from. Absent on ordinary tasks, templates,
+    /// rows from before slots existed and rows stored before the CLI kept
+    /// it. Read-only: `task_to_api_json` never sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence_date: Option<String>,
     /// The repeat rule. Present on the hidden **template** row only (read via
     /// `/sync/*`); instances carry `template_id` instead. Read-only on the
     /// wire: rule writes go through `PUT /api/tasks/{id}/recurrence`, never the

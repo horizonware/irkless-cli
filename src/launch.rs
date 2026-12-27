@@ -166,43 +166,55 @@ async fn fetch_and_cache_workspace(
     };
 
     // Write fetched data to local JSON store (preserving any local modifications)
-    {
-        let s = store.lock().await;
-        let SyncData {
-            tasks,
-            projects,
-            areas,
-            tags,
-            collections,
-            plans,
-            server_time,
-        } = sync_data;
-        if let Err(e) = s.merge_workspace_from_server(WorkspaceData {
-            areas,
-            projects,
-            tasks,
-            tags,
-            plans: Vec::new(),
-        }) {
-            warn!("Failed to merge fetched workspace into local store: {e}");
-        }
-        // Full snapshot — merge, preserving locally-edited collections.
-        if let Err(e) = s.merge_snapshot(collections) {
-            warn!("Failed to cache collections from full fetch: {e}");
-        }
-        if let Err(e) = s.adopt_plans_snapshot(plans) {
-            warn!("Failed to cache plans from full fetch: {e}");
-        }
-
-        // Save sync state
-        let mut sync_state = s.load_sync_state().unwrap_or_default();
-        sync_state.last_sync_time = server_time;
-        sync_state.last_full_fetch = Some(chrono::Utc::now().to_rfc3339());
-        if let Err(e) = s.save_sync_state(&sync_state) {
-            warn!("Failed to save sync state after full fetch: {e}");
-        }
-    }
+    cache_full_snapshot(&*store.lock().await, sync_data);
     Ok(None)
+}
+
+/// Merge a full snapshot into the store and record the sync state. Rows come
+/// in the current shape, so a merge that landed marks the cache current
+/// (`STORE_SHAPE`) and the first poll needs no second snapshot; a failed one
+/// leaves the marker for the poll's resync.
+fn cache_full_snapshot(s: &Store, sync_data: SyncData) {
+    let SyncData {
+        tasks,
+        projects,
+        areas,
+        tags,
+        collections,
+        plans,
+        server_time,
+    } = sync_data;
+    let merged = match s.merge_workspace_from_server(WorkspaceData {
+        areas,
+        projects,
+        tasks,
+        tags,
+        plans: Vec::new(),
+    }) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!("Failed to merge fetched workspace into local store: {e}");
+            false
+        }
+    };
+    // Full snapshot — merge, preserving locally-edited collections.
+    if let Err(e) = s.merge_snapshot(collections) {
+        warn!("Failed to cache collections from full fetch: {e}");
+    }
+    if let Err(e) = s.adopt_plans_snapshot(plans) {
+        warn!("Failed to cache plans from full fetch: {e}");
+    }
+
+    // Save sync state
+    let mut sync_state = s.load_sync_state().unwrap_or_default();
+    sync_state.last_sync_time = server_time;
+    sync_state.last_full_fetch = Some(chrono::Utc::now().to_rfc3339());
+    if merged {
+        sync_state.store_shape = crate::core::sync_metadata::STORE_SHAPE;
+    }
+    if let Err(e) = s.save_sync_state(&sync_state) {
+        warn!("Failed to save sync state after full fetch: {e}");
+    }
 }
 
 /// Online mode: start the background sync service (when authenticated), then
@@ -503,5 +515,37 @@ mod tests {
             emoji::normalize_emoji_widths(&task_title)
         );
         assert_eq!(workspace.tags[0].name, "Tag 👨‍👩‍👧‍👦");
+    }
+
+    /// The launch's full fetch brings every row in the current shape, so it
+    /// marks the cache current; the first poll then needs no second snapshot.
+    #[test]
+    fn a_launch_snapshot_marks_the_store_shape_current() {
+        use crate::core::sync_metadata::{PersistentSyncState, STORE_SHAPE};
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+        let old = PersistentSyncState {
+            last_sync_time: Some("2026-12-01T00:00:00Z".to_string()),
+            ..Default::default()
+        };
+        store.save_sync_state(&old).unwrap();
+        let snapshot = || SyncData {
+            server_time: Some("2026-12-27T00:00:00Z".to_string()),
+            ..Default::default()
+        };
+
+        cache_full_snapshot(&store, snapshot());
+        let state = store.load_sync_state().unwrap();
+        assert_eq!(state.store_shape, STORE_SHAPE);
+        assert_eq!(
+            state.last_sync_time.as_deref(),
+            Some("2026-12-27T00:00:00Z")
+        );
+
+        // A merge that failed leaves the marker for the poll's resync.
+        store.save_sync_state(&old).unwrap();
+        std::fs::write(tmp.path().join("tasks.json"), "{not valid json").unwrap();
+        cache_full_snapshot(&store, snapshot());
+        assert_eq!(store.load_sync_state().unwrap().store_shape, 0);
     }
 }

@@ -21,6 +21,8 @@ pub(crate) struct OccurrenceDates {
 
 impl OccurrenceDates {
     /// The date the row first appears on: `start ?? due`.
+    // future: conformance-only until after-completion / rule writes run client-side.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn show(self) -> Option<NaiveDate> {
         self.start.or(self.due)
     }
@@ -28,6 +30,8 @@ impl OccurrenceDates {
 
 /// A strict `dateAnchor` (`due_date` / `start_date`); anything else is
 /// `invalidArgument` (unlike [`Anchor::from_wire`], which defaults to due).
+// future: conformance-only until after-completion / rule writes run client-side.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_anchor(text: &str) -> Result<Anchor> {
     [Anchor::Due, Anchor::Start]
         .into_iter()
@@ -84,6 +88,8 @@ pub(crate) fn lead_days(anchor: Anchor, offset_days: Option<i64>) -> Result<i64>
 /// After-completion mode: `completed_on` + INTERVAL × FREQ, clamped like the
 /// schedule (31 Jan + 1 month = 28/29 Feb). BY* parts are ignored; COUNT is
 /// the caller's business; a next date past UNTIL ends the series (`None`).
+// future: conformance-only until after-completion / rule writes run client-side.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn next_after_completion(
     input: &Rule,
     completed_on: NaiveDate,
