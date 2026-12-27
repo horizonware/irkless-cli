@@ -1,22 +1,19 @@
-//! Attachment image preview loading and text fallback rendering.
+//! Attachment image previews: the download, the cache and what is shown. The
+//! decoding is in [`super::image_decode`].
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use super::image_decode::{MAX_PREVIEW_IMAGE_BYTES, TOO_LARGE};
 use crate::api::{AttachmentMissing, AttachmentTooLarge, Client, DownloadLimit};
 use crate::app::{App, InfoItem};
 use crate::core::attachments::AttachParent;
 use crate::models::Attachment;
-
-const MAX_PREVIEW_IMAGE_BYTES: usize = 10 * 1024 * 1024;
-const MAX_PREVIEW_IMAGE_PIXELS: u64 = 40_000_000;
 
 /// The download holds the event loop, and only moving onto an attachment
 /// starts it, so it waits less than an explicit open does: this long for the
 /// server or between two chunks, and [`DOWNLOAD_DEADLINE`] in all.
 const DOWNLOAD_STALL: Duration = Duration::from_secs(10);
 const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(30);
-
-const TOO_LARGE: &str = "Image is too large to preview";
 
 fn is_previewable_image_attachment(attachment: &Attachment) -> bool {
     if let Some(mime_type) = &attachment.mime_type {
@@ -32,22 +29,6 @@ fn is_previewable_image_attachment(attachment: &Attachment) -> bool {
         .unwrap_or("")
         .to_lowercase();
     ["jpg", "jpeg", "png", "gif", "bmp", "webp"].contains(&ext.as_str())
-}
-
-fn decode_preview_image(image_data: &[u8]) -> image::ImageResult<image::DynamicImage> {
-    if image_data.len() > MAX_PREVIEW_IMAGE_BYTES {
-        return Err(image::ImageError::Limits(
-            image::error::LimitError::from_kind(image::error::LimitErrorKind::InsufficientMemory),
-        ));
-    }
-    let img = image::load_from_memory(image_data)?;
-    let pixels = u64::from(img.width()) * u64::from(img.height());
-    if pixels > MAX_PREVIEW_IMAGE_PIXELS {
-        return Err(image::ImageError::Limits(
-            image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError),
-        ));
-    }
-    Ok(img)
 }
 
 /// Download a preview image: at most [`MAX_PREVIEW_IMAGE_BYTES`], each wait
@@ -69,7 +50,7 @@ impl App {
     pub(crate) fn clear_image_preview(&mut self) {
         self.image_preview.visible = false;
         self.image_preview.lines.clear();
-        self.image_preview.current = None;
+        self.image_preview.decoder.cancel();
     }
 
     /// Preview the selected attachment row. Returns the attachment and its
@@ -104,8 +85,7 @@ impl App {
             attachment.id,
             attachment.filename.as_deref().unwrap_or("unknown")
         );
-        self.image_preview.visible = false;
-        self.image_preview.lines.clear();
+        self.clear_image_preview();
 
         if attachment.expired_at.is_some() {
             log::debug!("Attachment is an expired stub, not fetching");
@@ -119,7 +99,7 @@ impl App {
         let cache_key = crate::app::attachments::preview_cache_key(&attachment.id);
         if let Some(image_data) = self.image_preview.cache.get(&cache_key).cloned() {
             log::debug!("Using cached image data ({} bytes)", image_data.len());
-            self.render_image_to_text(&image_data);
+            self.start_image_decode(&attachment.id, image_data);
             return false;
         }
 
@@ -139,7 +119,7 @@ impl App {
                 self.image_preview
                     .cache
                     .insert(cache_key, image_data.clone());
-                self.render_image_to_text(&image_data);
+                self.start_image_decode(&attachment.id, image_data);
                 false
             }
             Err(e) if e.downcast_ref::<AttachmentMissing>().is_some() => true,
@@ -160,60 +140,18 @@ impl App {
         self.image_preview.visible = true;
     }
 
-    pub(crate) fn render_image_to_text(&mut self, image_data: &[u8]) {
-        log::debug!("Rendering image natively ({} bytes)", image_data.len());
-        self.image_preview.lines.clear();
-
-        match decode_preview_image(image_data) {
-            Ok(img) => {
-                log::debug!(
-                    "Image loaded successfully: {}x{}",
-                    img.width(),
-                    img.height()
-                );
-                self.image_preview.current = Some(img.clone());
-                self.image_preview.visible = true;
-                self.try_native_image_display(&img);
-                log::debug!("Image preview prepared");
-            }
-            Err(e) => {
-                log::error!("Failed to load image from memory: {e}");
-                self.image_preview.current = None;
-                self.image_preview
-                    .lines
-                    .push("❌ Could not load image".to_string());
-                self.image_preview.visible = true;
-            }
-        }
+    /// Decode in the background; [`Self::poll_image_preview`] shows the result.
+    fn start_image_decode(&mut self, id: &str, image_data: Vec<u8>) {
+        self.image_preview.lines = self.image_preview.decoder.start(id, image_data);
+        self.image_preview.visible = true;
     }
 
-    pub(crate) fn try_native_image_display(&mut self, img: &image::DynamicImage) {
-        self.image_preview
-            .lines
-            .push("🖼️ Image preview available".to_string());
-        self.image_preview
-            .lines
-            .push(format!("📐 Dimensions: {}×{}", img.width(), img.height()));
-        self.create_small_ascii_preview(img);
-    }
-
-    pub(crate) fn create_small_ascii_preview(&mut self, img: &image::DynamicImage) {
-        let small_img = img
-            .resize(20, 10, image::imageops::FilterType::Lanczos3)
-            .to_luma8();
-        self.image_preview.lines.push(String::new());
-        self.image_preview.lines.push("📷 Preview:".to_string());
-
-        let chars = [' ', '░', '▒', '▓', '█'];
-
-        for y in 0..small_img.height() {
-            let mut line = String::new();
-            for x in 0..small_img.width() {
-                let pixel = f32::from(small_img.get_pixel(x, y)[0]) / 255.0;
-                let char_idx = (pixel * (chars.len() - 1) as f32) as usize;
-                line.push(chars[char_idx]);
-            }
-            self.image_preview.lines.push(line);
+    /// Show a preview that finished decoding, or say that it won't. Called on
+    /// every turn of the event loop; never waits.
+    pub(crate) fn poll_image_preview(&mut self, now: Instant) {
+        if let Some(lines) = self.image_preview.decoder.poll(now) {
+            self.image_preview.lines = lines;
+            self.image_preview.visible = true;
         }
     }
 }
@@ -251,18 +189,6 @@ mod tests {
             None
         )));
         assert!(!is_previewable_image_attachment(&attachment(None, None)));
-    }
-
-    #[test]
-    fn decode_preview_image_reports_valid_or_invalid_bytes() {
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(1, 1)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .expect("test png encodes");
-
-        let decoded = decode_preview_image(png.get_ref()).expect("valid png decodes");
-        assert_eq!((decoded.width(), decoded.height()), (1, 1));
-        assert!(decode_preview_image(b"not an image").is_err());
     }
 
     fn app() -> App {
@@ -325,9 +251,37 @@ mod tests {
     }
 
     #[test]
-    fn decode_preview_image_rejects_oversized_input() {
-        let oversized = vec![0_u8; MAX_PREVIEW_IMAGE_BYTES + 1];
+    fn a_preview_that_finishes_after_moving_on_stays_hidden() {
+        let jpeg = include_bytes!("../../../tests/fixtures/preview/progressive.jpg");
+        let mut app = app();
+        app.start_image_decode("a", jpeg.to_vec());
+        app.update_info_items();
+        for _ in 0..30 {
+            app.poll_image_preview(Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!app.image_preview.visible);
+    }
 
-        assert!(decode_preview_image(&oversized).is_err());
+    #[tokio::test]
+    async fn a_downloaded_image_is_decoded_in_the_background_and_then_shown() {
+        let jpeg = include_bytes!("../../../tests/fixtures/preview/progressive.jpg");
+        let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        response.extend_from_slice(jpeg);
+        let (base, _server) = crate::api::test_server::serve_raw(response).await;
+        let (client, _tokens) = client_for(base);
+        let mut app = app();
+        app.load_image_preview(&attachment(Some("a.jpg"), None), &client)
+            .await;
+        assert_eq!(app.image_preview.lines, ["Loading preview…"]);
+        assert!(app.image_preview.cache.contains_key("attachment_att-1"));
+        for _ in 0..500 {
+            app.poll_image_preview(Instant::now());
+            if app.image_preview.lines.len() > 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.image_preview.lines[1].contains("48×32"));
     }
 }
