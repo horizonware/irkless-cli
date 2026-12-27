@@ -176,6 +176,9 @@ pub(crate) struct SidebarUi {
     pub collapsed_areas: HashSet<String>,
     /// The view Trash was entered from (the Trash Back row / `Esc`).
     pub before_trash: Option<crate::app::ViewBeforeTrash>,
+    /// The last plan the Today slot held, for the `g p` swap (per device,
+    /// persisted in `workspace.json`, never synced).
+    pub last_slot_plan: Option<String>,
     /// `[` / `]` history of settled views (in-memory, per session).
     pub history: crate::app::nav::view_history::ViewHistory,
 }

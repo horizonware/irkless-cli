@@ -184,6 +184,15 @@ pub(crate) const BINDINGS: &[Binding] = &[
         section: Section::Plans,
     },
     Binding {
+        modes: NORMAL,
+        trigger: Trigger::Chord {
+            prefix: 'g',
+            key: "p",
+        },
+        desc: "Swap Today ⇄ last plan",
+        section: Section::Plans,
+    },
+    Binding {
         modes: &[Mode::PlanPicker],
         trigger: Trigger::Key("j / k"),
         desc: "Move",

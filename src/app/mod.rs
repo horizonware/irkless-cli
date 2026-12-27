@@ -273,6 +273,7 @@ impl App {
     pub(crate) fn set_plans(&mut self, plans: Vec<crate::models::Plan>, enabled: bool) {
         self.data.plans = plans;
         self.data.plans_enabled = enabled;
+        self.remember_slot_plan();
         if self.sidebar.view == SidebarView::Lists {
             self.rebuild_sidebar();
         }

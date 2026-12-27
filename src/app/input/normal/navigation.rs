@@ -19,6 +19,15 @@ impl App {
                 self.chord.g = false;
                 self.open_notes_link();
             }
+            // `g p`: swap Today ⇄ the last plan (`plans-slot-toggle`). Ahead
+            // of bare `p` (add to plan). Inert in the read-mostly Trash view,
+            // like the other plan keys, but still claimed so the chord clears.
+            KeyCode::Char('p') if self.chord.g => {
+                self.chord.g = false;
+                if !self.is_trash_view() {
+                    self.toggle_today_slot();
+                }
+            }
             KeyCode::Char('H') => {
                 if self.chord.c {
                     self.chord.c = false;
