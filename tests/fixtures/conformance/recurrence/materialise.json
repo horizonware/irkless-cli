@@ -1,0 +1,1028 @@
+{
+  "op": "materialise",
+  "version": 1,
+  "cases": [
+    {
+      "name": "first run: pile-up from dtstart to today",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12",
+          "2026-10-13",
+          "2026-10-14",
+          "2026-10-15",
+          "2026-10-16",
+          "2026-10-17"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "resume after the cursor",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": "2026-10-15",
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-16",
+          "2026-10-17"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "idempotent at the same day",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": "2026-10-17",
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "dtstart in the future",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-20",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "dtstart arrives",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-20",
+        "exdates": [],
+        "materialisedThrough": "2026-10-17",
+        "localToday": "2026-10-20",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-20"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-20"
+      }
+    },
+    {
+      "name": "cursor ahead of today is not moved back",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": "2026-10-17",
+        "localToday": "2026-10-15",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "exdates and existing slots excluded",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-09-26",
+        "exdates": [
+          "2026-10-03"
+        ],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": [
+          "2026-10-10"
+        ]
+      },
+      "expected": {
+        "slots": [
+          "2026-09-26",
+          "2026-10-17"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "cap 14: 47 missed daily slots",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-09-01",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-04",
+          "2026-10-05",
+          "2026-10-06",
+          "2026-10-07",
+          "2026-10-08",
+          "2026-10-09",
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12",
+          "2026-10-13",
+          "2026-10-14",
+          "2026-10-15",
+          "2026-10-16",
+          "2026-10-17"
+        ],
+        "newExdates": [
+          "2026-09-01",
+          "2026-09-02",
+          "2026-09-03",
+          "2026-09-04",
+          "2026-09-05",
+          "2026-09-06",
+          "2026-09-07",
+          "2026-09-08",
+          "2026-09-09",
+          "2026-09-10",
+          "2026-09-11",
+          "2026-09-12",
+          "2026-09-13",
+          "2026-09-14",
+          "2026-09-15",
+          "2026-09-16",
+          "2026-09-17",
+          "2026-09-18",
+          "2026-09-19",
+          "2026-09-20",
+          "2026-09-21",
+          "2026-09-22",
+          "2026-09-23",
+          "2026-09-24",
+          "2026-09-25",
+          "2026-09-26",
+          "2026-09-27",
+          "2026-09-28",
+          "2026-09-29",
+          "2026-09-30",
+          "2026-10-01",
+          "2026-10-02",
+          "2026-10-03"
+        ],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "cap boundary: exactly 14 due",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-04",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-04",
+          "2026-10-05",
+          "2026-10-06",
+          "2026-10-07",
+          "2026-10-08",
+          "2026-10-09",
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12",
+          "2026-10-13",
+          "2026-10-14",
+          "2026-10-15",
+          "2026-10-16",
+          "2026-10-17"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "cap boundary: 15 due",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-03",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-04",
+          "2026-10-05",
+          "2026-10-06",
+          "2026-10-07",
+          "2026-10-08",
+          "2026-10-09",
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12",
+          "2026-10-13",
+          "2026-10-14",
+          "2026-10-15",
+          "2026-10-16",
+          "2026-10-17"
+        ],
+        "newExdates": [
+          "2026-10-03"
+        ],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "cap counts only slots still to create",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-01",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": [
+          "2026-10-16",
+          "2026-10-17"
+        ]
+      },
+      "expected": {
+        "slots": [
+          "2026-10-02",
+          "2026-10-03",
+          "2026-10-04",
+          "2026-10-05",
+          "2026-10-06",
+          "2026-10-07",
+          "2026-10-08",
+          "2026-10-09",
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12",
+          "2026-10-13",
+          "2026-10-14",
+          "2026-10-15"
+        ],
+        "newExdates": [
+          "2026-10-01"
+        ],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "cap custom 3",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": [],
+        "cap": 3
+      },
+      "expected": {
+        "slots": [
+          "2026-10-15",
+          "2026-10-16",
+          "2026-10-17"
+        ],
+        "newExdates": [
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12",
+          "2026-10-13",
+          "2026-10-14"
+        ],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "cap with exdates already present",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-09-25",
+        "exdates": [
+          "2026-10-16"
+        ],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-03",
+          "2026-10-04",
+          "2026-10-05",
+          "2026-10-06",
+          "2026-10-07",
+          "2026-10-08",
+          "2026-10-09",
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12",
+          "2026-10-13",
+          "2026-10-14",
+          "2026-10-15",
+          "2026-10-17"
+        ],
+        "newExdates": [
+          "2026-09-25",
+          "2026-09-26",
+          "2026-09-27",
+          "2026-09-28",
+          "2026-09-29",
+          "2026-09-30",
+          "2026-10-01",
+          "2026-10-02"
+        ],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "lead: due offset 3, show date not yet reached",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-20",
+        "anchor": "due_date",
+        "offset": 3,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-10",
+          "2026-10-17"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-23"
+      }
+    },
+    {
+      "name": "lead: due offset 3, show date today",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-21",
+        "anchor": "due_date",
+        "offset": 3,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-10",
+          "2026-10-17",
+          "2026-10-24"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-24"
+      }
+    },
+    {
+      "name": "lead: offset 0 has no lead",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-21",
+        "anchor": "due_date",
+        "offset": 0,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-10",
+          "2026-10-17"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-21"
+      }
+    },
+    {
+      "name": "lead: start-anchored offset has no lead",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-21",
+        "anchor": "start_date",
+        "offset": 3,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-10",
+          "2026-10-17"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-21"
+      }
+    },
+    {
+      "name": "lead: due offset null has no lead",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-21",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-10",
+          "2026-10-17"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-21"
+      }
+    },
+    {
+      "name": "lead: first slot appears early",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-24",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-21",
+        "anchor": "due_date",
+        "offset": 3,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-24"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-24"
+      }
+    },
+    {
+      "name": "COUNT limits slots",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY;COUNT=3",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "COUNT counts skipped slots",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY;COUNT=3",
+        "dtstart": "2026-10-10",
+        "exdates": [
+          "2026-10-10"
+        ],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-11",
+          "2026-10-12"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "UNTIL ends the series, cursor still advances",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY;UNTIL=20261012",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-10",
+          "2026-10-11",
+          "2026-10-12"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "month-end clamp 31st",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=31",
+        "dtstart": "2026-07-31",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-07-31",
+          "2026-08-31",
+          "2026-09-30"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "DST 2026-10-25 weekly pile-up",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-11",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-26",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": []
+      },
+      "expected": {
+        "slots": [
+          "2026-10-11",
+          "2026-10-18",
+          "2026-10-25"
+        ],
+        "newExdates": [],
+        "materialisedThrough": "2026-10-26"
+      }
+    },
+    {
+      "name": "error cap 0",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": null,
+        "existingSlots": [],
+        "cap": 0
+      },
+      "expected": {
+        "error": "invalidArgument"
+      }
+    },
+    {
+      "name": "error negative offset",
+      "input": {
+        "fn": "slotsToMaterialise",
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-10",
+        "exdates": [],
+        "materialisedThrough": null,
+        "localToday": "2026-10-17",
+        "anchor": "due_date",
+        "offset": -1,
+        "existingSlots": []
+      },
+      "expected": {
+        "error": "invalidArgument"
+      }
+    },
+    {
+      "name": "initial cursor: new series from a task due today",
+      "input": {
+        "fn": "initialMaterialisedThrough",
+        "filledSlot": "2026-10-17",
+        "next": "2026-10-17",
+        "localToday": "2026-10-17"
+      },
+      "expected": {
+        "materialisedThrough": "2026-10-17"
+      }
+    },
+    {
+      "name": "initial cursor: new series from an overdue task (no back-fill)",
+      "input": {
+        "fn": "initialMaterialisedThrough",
+        "filledSlot": "2026-10-01",
+        "next": "2026-10-01",
+        "localToday": "2026-10-17"
+      },
+      "expected": {
+        "materialisedThrough": "2026-10-16"
+      }
+    },
+    {
+      "name": "initial cursor: new series from a future task",
+      "input": {
+        "fn": "initialMaterialisedThrough",
+        "filledSlot": "2026-10-25",
+        "next": "2026-10-25",
+        "localToday": "2026-10-17"
+      },
+      "expected": {
+        "materialisedThrough": "2026-10-25"
+      }
+    },
+    {
+      "name": "initial cursor: edit with Next in the future",
+      "input": {
+        "fn": "initialMaterialisedThrough",
+        "filledSlot": "2026-10-10",
+        "next": "2026-10-24",
+        "localToday": "2026-10-17"
+      },
+      "expected": {
+        "materialisedThrough": "2026-10-23"
+      }
+    },
+    {
+      "name": "initial cursor: edit with an early Next floors at yesterday",
+      "input": {
+        "fn": "initialMaterialisedThrough",
+        "filledSlot": "2026-10-10",
+        "next": "2026-10-12",
+        "localToday": "2026-10-17"
+      },
+      "expected": {
+        "materialisedThrough": "2026-10-16"
+      }
+    },
+    {
+      "name": "initial cursor: no real occurrence yet",
+      "input": {
+        "fn": "initialMaterialisedThrough",
+        "filledSlot": null,
+        "next": "2026-10-24",
+        "localToday": "2026-10-17"
+      },
+      "expected": {
+        "materialisedThrough": "2026-10-23"
+      }
+    },
+    {
+      "name": "next slot: first slot after the latest real occurrence",
+      "input": {
+        "fn": "nextProjectedSlot",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-03",
+        "exdates": [],
+        "latestRealSlot": "2026-10-17"
+      },
+      "expected": {
+        "next": "2026-10-24"
+      }
+    },
+    {
+      "name": "next slot: skips exdates",
+      "input": {
+        "fn": "nextProjectedSlot",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-03",
+        "exdates": [
+          "2026-10-24"
+        ],
+        "latestRealSlot": "2026-10-17"
+      },
+      "expected": {
+        "next": "2026-10-31"
+      }
+    },
+    {
+      "name": "next slot: clamped month end",
+      "input": {
+        "fn": "nextProjectedSlot",
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=31",
+        "dtstart": "2026-07-31",
+        "exdates": [],
+        "latestRealSlot": "2026-09-30"
+      },
+      "expected": {
+        "next": "2026-10-31"
+      }
+    },
+    {
+      "name": "next slot: no real occurrence: first slot on or after dtstart",
+      "input": {
+        "fn": "nextProjectedSlot",
+        "rule": "FREQ=WEEKLY;BYDAY=MO",
+        "dtstart": "2026-10-14",
+        "exdates": [],
+        "latestRealSlot": null
+      },
+      "expected": {
+        "next": "2026-10-19"
+      }
+    },
+    {
+      "name": "next slot: ended by COUNT",
+      "input": {
+        "fn": "nextProjectedSlot",
+        "rule": "FREQ=DAILY;COUNT=3",
+        "dtstart": "2026-10-01",
+        "exdates": [],
+        "latestRealSlot": "2026-10-03"
+      },
+      "expected": {
+        "next": null
+      }
+    },
+    {
+      "name": "next slot: ended by UNTIL",
+      "input": {
+        "fn": "nextProjectedSlot",
+        "rule": "FREQ=DAILY;UNTIL=20261010",
+        "dtstart": "2026-10-01",
+        "exdates": [],
+        "latestRealSlot": "2026-10-10"
+      },
+      "expected": {
+        "next": null
+      }
+    },
+    {
+      "name": "rebase: COUNT reduced to the remaining slots",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=WEEKLY;COUNT=10",
+        "dtstart": "2026-10-03",
+        "exdates": [],
+        "next": "2026-10-24"
+      },
+      "expected": {
+        "rule": "FREQ=WEEKLY;BYDAY=SA;COUNT=7",
+        "dtstart": "2026-10-24",
+        "exdates": []
+      }
+    },
+    {
+      "name": "rebase: skipped slots are consumed",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=WEEKLY;COUNT=10",
+        "dtstart": "2026-10-03",
+        "exdates": [
+          "2026-10-10"
+        ],
+        "next": "2026-10-24"
+      },
+      "expected": {
+        "rule": "FREQ=WEEKLY;BYDAY=SA;COUNT=7",
+        "dtstart": "2026-10-24",
+        "exdates": []
+      }
+    },
+    {
+      "name": "rebase: exdates before Next dropped, later kept",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=WEEKLY;COUNT=10",
+        "dtstart": "2026-10-03",
+        "exdates": [
+          "2026-10-10",
+          "2026-11-07"
+        ],
+        "next": "2026-10-24"
+      },
+      "expected": {
+        "rule": "FREQ=WEEKLY;BYDAY=SA;COUNT=7",
+        "dtstart": "2026-10-24",
+        "exdates": [
+          "2026-11-07"
+        ]
+      }
+    },
+    {
+      "name": "rebase: UNTIL untouched",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=WEEKLY;UNTIL=20271231",
+        "dtstart": "2026-10-03",
+        "exdates": [],
+        "next": "2026-10-24"
+      },
+      "expected": {
+        "rule": "FREQ=WEEKLY;BYDAY=SA;UNTIL=20271231",
+        "dtstart": "2026-10-24",
+        "exdates": []
+      }
+    },
+    {
+      "name": "rebase: open-ended rule",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=DAILY;INTERVAL=2",
+        "dtstart": "2026-10-01",
+        "exdates": [],
+        "next": "2026-10-05"
+      },
+      "expected": {
+        "rule": "FREQ=DAILY;INTERVAL=2",
+        "dtstart": "2026-10-05",
+        "exdates": []
+      }
+    },
+    {
+      "name": "rebase: no slot remains",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=DAILY;COUNT=3",
+        "dtstart": "2026-10-01",
+        "exdates": [],
+        "next": "2026-10-04"
+      },
+      "expected": {
+        "ended": true
+      }
+    },
+    {
+      "name": "rebase: clamped 31st keeps its day",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=MONTHLY",
+        "dtstart": "2027-01-31",
+        "exdates": [],
+        "next": "2027-02-28"
+      },
+      "expected": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=31",
+        "dtstart": "2027-02-28",
+        "exdates": []
+      }
+    },
+    {
+      "name": "rebase: 29 Feb keeps its day",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=YEARLY",
+        "dtstart": "2024-02-29",
+        "exdates": [],
+        "next": "2025-02-28"
+      },
+      "expected": {
+        "rule": "FREQ=YEARLY;BYMONTHDAY=29;BYMONTH=2",
+        "dtstart": "2025-02-28",
+        "exdates": []
+      }
+    },
+    {
+      "name": "rebase: weekly default weekday made explicit",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=WEEKLY;INTERVAL=2",
+        "dtstart": "2026-10-17",
+        "exdates": [],
+        "next": "2026-10-31"
+      },
+      "expected": {
+        "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=SA",
+        "dtstart": "2026-10-31",
+        "exdates": []
+      }
+    },
+    {
+      "name": "rebase: to dtstart itself",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=MONTHLY;COUNT=5",
+        "dtstart": "2026-10-17",
+        "exdates": [],
+        "next": "2026-10-17"
+      },
+      "expected": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=17;COUNT=5",
+        "dtstart": "2026-10-17",
+        "exdates": []
+      }
+    },
+    {
+      "name": "rebase: error Next is not a slot",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-03",
+        "exdates": [],
+        "next": "2026-10-25"
+      },
+      "expected": {
+        "error": "invalidArgument"
+      }
+    },
+    {
+      "name": "rebase: error Next before dtstart",
+      "input": {
+        "fn": "rebase",
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-03",
+        "exdates": [],
+        "next": "2026-09-26"
+      },
+      "expected": {
+        "error": "invalidArgument"
+      }
+    }
+  ]
+}

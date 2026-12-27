@@ -28,6 +28,8 @@ mod materialise;
 mod rule;
 
 #[cfg(test)]
+mod conformance;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use date::{format_iso, parse_iso};

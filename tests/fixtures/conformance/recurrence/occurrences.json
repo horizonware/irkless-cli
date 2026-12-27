@@ -1,0 +1,1854 @@
+{
+  "op": "occurrences",
+  "version": 1,
+  "cases": [
+    {
+      "name": "DAILY interval 1",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-18",
+          "2026-10-19",
+          "2026-10-20",
+          "2026-10-21",
+          "2026-10-22",
+          "2026-10-23",
+          "2026-10-24"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY interval 1",
+      "input": {
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-17",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-24",
+          "2026-10-31",
+          "2026-11-07",
+          "2026-11-14",
+          "2026-11-21"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY interval 1 BYMONTHDAY=17",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=17",
+        "dtstart": "2026-10-17",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-11-17",
+          "2026-12-17",
+          "2027-01-17",
+          "2027-02-17",
+          "2027-03-17",
+          "2027-04-17",
+          "2027-05-17"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY interval 1 bare from 31 Jan",
+      "input": {
+        "rule": "FREQ=MONTHLY",
+        "dtstart": "2027-01-31",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2027-01-31",
+          "2027-02-28",
+          "2027-03-31",
+          "2027-04-30",
+          "2027-05-31",
+          "2027-06-30",
+          "2027-07-31",
+          "2027-08-31"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY interval 1 bare from 29 Feb",
+      "input": {
+        "rule": "FREQ=YEARLY",
+        "dtstart": "2028-02-29",
+        "limit": 5
+      },
+      "expected": {
+        "dates": [
+          "2028-02-29",
+          "2029-02-28",
+          "2030-02-28",
+          "2031-02-28",
+          "2032-02-29"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY interval 1 bare",
+      "input": {
+        "rule": "FREQ=YEARLY",
+        "dtstart": "2026-10-17",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2027-10-17",
+          "2028-10-17",
+          "2029-10-17"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set MO,WE,FR interval 1",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=MO,WE,FR",
+        "dtstart": "2026-10-17",
+        "limit": 9
+      },
+      "expected": {
+        "dates": [
+          "2026-10-19",
+          "2026-10-21",
+          "2026-10-23",
+          "2026-10-26",
+          "2026-10-28",
+          "2026-10-30",
+          "2026-11-02",
+          "2026-11-04",
+          "2026-11-06"
+        ]
+      }
+    },
+    {
+      "name": "DAILY interval 2",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=2",
+        "dtstart": "2026-10-17",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-19",
+          "2026-10-21",
+          "2026-10-23",
+          "2026-10-25",
+          "2026-10-27",
+          "2026-10-29",
+          "2026-10-31"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY interval 2",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=2",
+        "dtstart": "2026-10-17",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-31",
+          "2026-11-14",
+          "2026-11-28",
+          "2026-12-12",
+          "2026-12-26"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY interval 2 BYMONTHDAY=17",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=17",
+        "dtstart": "2026-10-17",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-12-17",
+          "2027-02-17",
+          "2027-04-17",
+          "2027-06-17",
+          "2027-08-17",
+          "2027-10-17",
+          "2027-12-17"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY interval 2 bare from 31 Jan",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=2",
+        "dtstart": "2027-01-31",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2027-01-31",
+          "2027-03-31",
+          "2027-05-31",
+          "2027-07-31",
+          "2027-09-30",
+          "2027-11-30",
+          "2028-01-31",
+          "2028-03-31"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY interval 2 bare from 29 Feb",
+      "input": {
+        "rule": "FREQ=YEARLY;INTERVAL=2",
+        "dtstart": "2028-02-29",
+        "limit": 5
+      },
+      "expected": {
+        "dates": [
+          "2028-02-29",
+          "2030-02-28",
+          "2032-02-29",
+          "2034-02-28",
+          "2036-02-29"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY interval 2 bare",
+      "input": {
+        "rule": "FREQ=YEARLY;INTERVAL=2",
+        "dtstart": "2026-10-17",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2028-10-17",
+          "2030-10-17",
+          "2032-10-17"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set MO,WE,FR interval 2",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR",
+        "dtstart": "2026-10-17",
+        "limit": 9
+      },
+      "expected": {
+        "dates": [
+          "2026-10-26",
+          "2026-10-28",
+          "2026-10-30",
+          "2026-11-09",
+          "2026-11-11",
+          "2026-11-13",
+          "2026-11-23",
+          "2026-11-25",
+          "2026-11-27"
+        ]
+      }
+    },
+    {
+      "name": "DAILY interval 3",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=3",
+        "dtstart": "2026-10-17",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-20",
+          "2026-10-23",
+          "2026-10-26",
+          "2026-10-29",
+          "2026-11-01",
+          "2026-11-04",
+          "2026-11-07"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY interval 3",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=3",
+        "dtstart": "2026-10-17",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-11-07",
+          "2026-11-28",
+          "2026-12-19",
+          "2027-01-09",
+          "2027-01-30"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY interval 3 BYMONTHDAY=17",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=17",
+        "dtstart": "2026-10-17",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2027-01-17",
+          "2027-04-17",
+          "2027-07-17",
+          "2027-10-17",
+          "2028-01-17",
+          "2028-04-17",
+          "2028-07-17"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY interval 3 bare from 31 Jan",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=3",
+        "dtstart": "2027-01-31",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2027-01-31",
+          "2027-04-30",
+          "2027-07-31",
+          "2027-10-31",
+          "2028-01-31",
+          "2028-04-30",
+          "2028-07-31",
+          "2028-10-31"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY interval 3 bare from 29 Feb",
+      "input": {
+        "rule": "FREQ=YEARLY;INTERVAL=3",
+        "dtstart": "2028-02-29",
+        "limit": 5
+      },
+      "expected": {
+        "dates": [
+          "2028-02-29",
+          "2031-02-28",
+          "2034-02-28",
+          "2037-02-28",
+          "2040-02-29"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY interval 3 bare",
+      "input": {
+        "rule": "FREQ=YEARLY;INTERVAL=3",
+        "dtstart": "2026-10-17",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2029-10-17",
+          "2032-10-17",
+          "2035-10-17"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set MO,WE,FR interval 3",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=3;BYDAY=MO,WE,FR",
+        "dtstart": "2026-10-17",
+        "limit": 9
+      },
+      "expected": {
+        "dates": [
+          "2026-11-02",
+          "2026-11-04",
+          "2026-11-06",
+          "2026-11-23",
+          "2026-11-25",
+          "2026-11-27",
+          "2026-12-14",
+          "2026-12-16",
+          "2026-12-18"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set SA,SU",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=SA,SU",
+        "dtstart": "2026-10-17",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-18",
+          "2026-10-24",
+          "2026-10-25",
+          "2026-10-31",
+          "2026-11-01"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set Mon-Fri from a Friday",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+        "dtstart": "2026-10-16",
+        "limit": 8
+      },
+      "expected": {
+        "dates": [
+          "2026-10-16",
+          "2026-10-19",
+          "2026-10-20",
+          "2026-10-21",
+          "2026-10-22",
+          "2026-10-23",
+          "2026-10-26",
+          "2026-10-27"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set all seven days",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU",
+        "dtstart": "2026-10-17",
+        "limit": 5
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-18",
+          "2026-10-19",
+          "2026-10-20",
+          "2026-10-21"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set week boundary: Sunday dtstart with MO,SU",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=MO,SU",
+        "dtstart": "2026-10-18",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-18",
+          "2026-10-19",
+          "2026-10-25",
+          "2026-10-26",
+          "2026-11-01",
+          "2026-11-02"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set interval 2 MO,TH from 2027 window",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH",
+        "dtstart": "2026-10-17",
+        "from": "2027-01-01",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2027-01-04",
+          "2027-01-07",
+          "2027-01-18",
+          "2027-01-21",
+          "2027-02-01",
+          "2027-02-04"
+        ]
+      }
+    },
+    {
+      "name": "WEEKLY BYDAY set legacy unsorted string",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=FR,MO;INTERVAL=2",
+        "dtstart": "2026-10-14",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-16",
+          "2026-10-26",
+          "2026-10-30",
+          "2026-11-09",
+          "2026-11-13",
+          "2026-11-23"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY nth weekday 1MO",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=1MO",
+        "dtstart": "2026-10-01",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-05",
+          "2026-11-02",
+          "2026-12-07",
+          "2027-01-04",
+          "2027-02-01",
+          "2027-03-01"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY nth weekday 2TU",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=2TU",
+        "dtstart": "2026-10-01",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-13",
+          "2026-11-10",
+          "2026-12-08",
+          "2027-01-12",
+          "2027-02-09",
+          "2027-03-09"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY nth weekday 3WE",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=3WE",
+        "dtstart": "2026-10-01",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-21",
+          "2026-11-18",
+          "2026-12-16",
+          "2027-01-20",
+          "2027-02-17",
+          "2027-03-17"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY nth weekday 4TH",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=4TH",
+        "dtstart": "2026-10-01",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-22",
+          "2026-11-26",
+          "2026-12-24",
+          "2027-01-28",
+          "2027-02-25",
+          "2027-03-25"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY nth weekday 4MO February 2027 (28 days)",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=4MO",
+        "dtstart": "2027-02-01",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2027-02-22",
+          "2027-03-22",
+          "2027-04-26"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY last weekday of month -1FR",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=-1FR",
+        "dtstart": "2026-10-01",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-30",
+          "2026-11-27",
+          "2026-12-25",
+          "2027-01-29",
+          "2027-02-26",
+          "2027-03-26"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY last weekday of month -1SU",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=-1SU",
+        "dtstart": "2026-10-01",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-25",
+          "2026-11-29",
+          "2026-12-27",
+          "2027-01-31",
+          "2027-02-28",
+          "2027-03-28"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY last weekday of month -1MO",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=-1MO",
+        "dtstart": "2026-10-01",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-26",
+          "2026-11-30",
+          "2026-12-28",
+          "2027-01-25",
+          "2027-02-22",
+          "2027-03-29"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY nth weekday interval 3 -1FR",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR",
+        "dtstart": "2026-10-01",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-10-30",
+          "2027-01-29",
+          "2027-04-30",
+          "2027-07-30"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY nth weekday 2TU in November",
+      "input": {
+        "rule": "FREQ=YEARLY;BYMONTH=11;BYDAY=2TU",
+        "dtstart": "2026-01-01",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-11-10",
+          "2027-11-09",
+          "2028-11-14",
+          "2029-11-13"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY last weekday of month -1MO in May",
+      "input": {
+        "rule": "FREQ=YEARLY;BYMONTH=5;BYDAY=-1MO",
+        "dtstart": "2026-01-01",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-05-25",
+          "2027-05-31",
+          "2028-05-29",
+          "2029-05-28"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY 31st across Feb/Apr clamps",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=31",
+        "dtstart": "2026-10-31",
+        "limit": 12
+      },
+      "expected": {
+        "dates": [
+          "2026-10-31",
+          "2026-11-30",
+          "2026-12-31",
+          "2027-01-31",
+          "2027-02-28",
+          "2027-03-31",
+          "2027-04-30",
+          "2027-05-31",
+          "2027-06-30",
+          "2027-07-31",
+          "2027-08-31",
+          "2027-09-30"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY 31st leap February 2028",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=31",
+        "dtstart": "2028-01-31",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2028-01-31",
+          "2028-02-29",
+          "2028-03-31",
+          "2028-04-30"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY 31st interval 2",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=31",
+        "dtstart": "2026-10-31",
+        "limit": 6
+      },
+      "expected": {
+        "dates": [
+          "2026-10-31",
+          "2026-12-31",
+          "2027-02-28",
+          "2027-04-30",
+          "2027-06-30",
+          "2027-08-31"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY 30th across Feb",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=30",
+        "dtstart": "2027-01-30",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2027-01-30",
+          "2027-02-28",
+          "2027-03-30",
+          "2027-04-30"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY 29th common-year February",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=29",
+        "dtstart": "2027-01-29",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2027-01-29",
+          "2027-02-28",
+          "2027-03-29"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY 29th leap-year February",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=29",
+        "dtstart": "2028-01-29",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2028-01-29",
+          "2028-02-29",
+          "2028-03-29"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY last day BYMONTHDAY=-1",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=-1",
+        "dtstart": "2027-01-01",
+        "limit": 14
+      },
+      "expected": {
+        "dates": [
+          "2027-01-31",
+          "2027-02-28",
+          "2027-03-31",
+          "2027-04-30",
+          "2027-05-31",
+          "2027-06-30",
+          "2027-07-31",
+          "2027-08-31",
+          "2027-09-30",
+          "2027-10-31",
+          "2027-11-30",
+          "2027-12-31",
+          "2028-01-31",
+          "2028-02-29"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY last day BYMONTHDAY=-1 leap",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=-1",
+        "dtstart": "2028-02-01",
+        "limit": 2
+      },
+      "expected": {
+        "dates": [
+          "2028-02-29",
+          "2028-03-31"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY bare from 30 Jan",
+      "input": {
+        "rule": "FREQ=MONTHLY",
+        "dtstart": "2027-01-30",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2027-01-30",
+          "2027-02-28",
+          "2027-03-30",
+          "2027-04-30"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY 29 Feb explicit 2024-2032",
+      "input": {
+        "rule": "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29",
+        "dtstart": "2024-02-29",
+        "to": "2032-12-31"
+      },
+      "expected": {
+        "dates": [
+          "2024-02-29",
+          "2025-02-28",
+          "2026-02-28",
+          "2027-02-28",
+          "2028-02-29",
+          "2029-02-28",
+          "2030-02-28",
+          "2031-02-28",
+          "2032-02-29"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY 29 Feb bare 2024-2032",
+      "input": {
+        "rule": "FREQ=YEARLY",
+        "dtstart": "2024-02-29",
+        "to": "2032-12-31"
+      },
+      "expected": {
+        "dates": [
+          "2024-02-29",
+          "2025-02-28",
+          "2026-02-28",
+          "2027-02-28",
+          "2028-02-29",
+          "2029-02-28",
+          "2030-02-28",
+          "2031-02-28",
+          "2032-02-29"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY 29 Feb window 2027-2032",
+      "input": {
+        "rule": "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29",
+        "dtstart": "2024-02-29",
+        "from": "2027-01-01",
+        "to": "2032-12-31"
+      },
+      "expected": {
+        "dates": [
+          "2027-02-28",
+          "2028-02-29",
+          "2029-02-28",
+          "2030-02-28",
+          "2031-02-28",
+          "2032-02-29"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY 29 Feb interval 4",
+      "input": {
+        "rule": "FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYMONTHDAY=29",
+        "dtstart": "2024-02-29",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2024-02-29",
+          "2028-02-29",
+          "2032-02-29",
+          "2036-02-29"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY 31 April clamps to 30",
+      "input": {
+        "rule": "FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=31",
+        "dtstart": "2026-01-01",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-04-30",
+          "2027-04-30",
+          "2028-04-30"
+        ]
+      }
+    },
+    {
+      "name": "YEARLY dtstart after this year date",
+      "input": {
+        "rule": "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=5",
+        "dtstart": "2026-10-17",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2027-03-05",
+          "2028-03-05",
+          "2029-03-05"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY BYSETPOS=-1 last weekday (Mon-Fri)",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+        "dtstart": "2026-10-01",
+        "limit": 10
+      },
+      "expected": {
+        "dates": [
+          "2026-10-30",
+          "2026-11-30",
+          "2026-12-31",
+          "2027-01-29",
+          "2027-02-26",
+          "2027-03-31",
+          "2027-04-30",
+          "2027-05-31",
+          "2027-06-30",
+          "2027-07-30"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY BYSETPOS=1 first weekday (Mon-Fri)",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1",
+        "dtstart": "2026-10-01",
+        "limit": 10
+      },
+      "expected": {
+        "dates": [
+          "2026-10-01",
+          "2026-11-02",
+          "2026-12-01",
+          "2027-01-01",
+          "2027-02-01",
+          "2027-03-01",
+          "2027-04-01",
+          "2027-05-03",
+          "2027-06-01",
+          "2027-07-01"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY BYSETPOS=1 month starting on a Saturday",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1",
+        "dtstart": "2026-08-01",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-08-03",
+          "2026-09-01",
+          "2026-10-01"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY BYSETPOS=-1 month ending on a Sunday",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+        "dtstart": "2026-05-01",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-05-29",
+          "2026-06-30",
+          "2026-07-31"
+        ]
+      }
+    },
+    {
+      "name": "MONTHLY BYSETPOS=-1 interval 3",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=3;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+        "dtstart": "2026-10-01",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-10-30",
+          "2027-01-29",
+          "2027-04-30",
+          "2027-07-30"
+        ]
+      }
+    },
+    {
+      "name": "COUNT with exdates weekly",
+      "input": {
+        "rule": "FREQ=WEEKLY;COUNT=5",
+        "dtstart": "2026-10-17",
+        "exdates": [
+          "2026-10-24"
+        ]
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-31",
+          "2026-11-07",
+          "2026-11-14"
+        ]
+      }
+    },
+    {
+      "name": "COUNT with exdates first and last slot",
+      "input": {
+        "rule": "FREQ=WEEKLY;COUNT=5",
+        "dtstart": "2026-10-17",
+        "exdates": [
+          "2026-10-17",
+          "2026-11-14",
+          "2030-01-01"
+        ]
+      },
+      "expected": {
+        "dates": [
+          "2026-10-24",
+          "2026-10-31",
+          "2026-11-07"
+        ]
+      }
+    },
+    {
+      "name": "COUNT without exdates",
+      "input": {
+        "rule": "FREQ=WEEKLY;COUNT=5",
+        "dtstart": "2026-10-17"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-24",
+          "2026-10-31",
+          "2026-11-07",
+          "2026-11-14"
+        ]
+      }
+    },
+    {
+      "name": "COUNT one",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=15;COUNT=1",
+        "dtstart": "2026-10-17"
+      },
+      "expected": {
+        "dates": [
+          "2026-11-15"
+        ]
+      }
+    },
+    {
+      "name": "COUNT counts from dtstart under a later window",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=2;COUNT=4",
+        "dtstart": "2026-10-17",
+        "from": "2026-10-20",
+        "to": "2026-12-31"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-21",
+          "2026-10-23"
+        ]
+      }
+    },
+    {
+      "name": "COUNT exhausted before the window",
+      "input": {
+        "rule": "FREQ=DAILY;COUNT=4",
+        "dtstart": "2026-10-17",
+        "from": "2027-01-01",
+        "limit": 5
+      },
+      "expected": {
+        "dates": []
+      }
+    },
+    {
+      "name": "COUNT monthly 31st with exdate",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=31;COUNT=5",
+        "dtstart": "2026-10-31",
+        "exdates": [
+          "2026-11-30"
+        ]
+      },
+      "expected": {
+        "dates": [
+          "2026-10-31",
+          "2026-12-31",
+          "2027-01-31",
+          "2027-02-28"
+        ]
+      }
+    },
+    {
+      "name": "COUNT 999 weekly limit 3",
+      "input": {
+        "rule": "FREQ=WEEKLY;COUNT=999",
+        "dtstart": "2026-10-17",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-24",
+          "2026-10-31"
+        ]
+      }
+    },
+    {
+      "name": "UNTIL inclusive on a slot",
+      "input": {
+        "rule": "FREQ=WEEKLY;UNTIL=20261107",
+        "dtstart": "2026-10-17"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-24",
+          "2026-10-31",
+          "2026-11-07"
+        ]
+      }
+    },
+    {
+      "name": "UNTIL between slots",
+      "input": {
+        "rule": "FREQ=WEEKLY;UNTIL=20261106",
+        "dtstart": "2026-10-17"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-24",
+          "2026-10-31"
+        ]
+      }
+    },
+    {
+      "name": "UNTIL on dtstart",
+      "input": {
+        "rule": "FREQ=DAILY;UNTIL=20261017",
+        "dtstart": "2026-10-17"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17"
+        ]
+      }
+    },
+    {
+      "name": "UNTIL before dtstart",
+      "input": {
+        "rule": "FREQ=DAILY;UNTIL=20261016",
+        "dtstart": "2026-10-17"
+      },
+      "expected": {
+        "dates": []
+      }
+    },
+    {
+      "name": "UNTIL monthly 31st",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=31;UNTIL=20270228",
+        "dtstart": "2026-10-31"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-31",
+          "2026-11-30",
+          "2026-12-31",
+          "2027-01-31",
+          "2027-02-28"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching weekly BYDAY=MO from Wednesday",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=MO",
+        "dtstart": "2026-10-14",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-10-19",
+          "2026-10-26",
+          "2026-11-02",
+          "2026-11-09"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching weekly interval 2 from Wednesday",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO",
+        "dtstart": "2026-10-14",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-10-26",
+          "2026-11-09",
+          "2026-11-23",
+          "2026-12-07"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching weekly interval 3 from Saturday",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=3;BYDAY=TU",
+        "dtstart": "2026-10-17",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-11-03",
+          "2026-11-24",
+          "2026-12-15",
+          "2027-01-05"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching weekly set interval 2 from Saturday",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR",
+        "dtstart": "2026-10-17",
+        "limit": 5
+      },
+      "expected": {
+        "dates": [
+          "2026-10-26",
+          "2026-10-28",
+          "2026-10-30",
+          "2026-11-09",
+          "2026-11-11"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching monthly 18th from the 20th",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYMONTHDAY=18",
+        "dtstart": "2026-10-20",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-11-18",
+          "2026-12-18",
+          "2027-01-18",
+          "2027-02-18"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching monthly interval 2 from the 20th",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=18",
+        "dtstart": "2026-10-20",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-12-18",
+          "2027-02-18",
+          "2027-04-18",
+          "2027-06-18"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching nth weekday 3TU from the 21st",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=3TU",
+        "dtstart": "2026-10-21",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-11-17",
+          "2026-12-15",
+          "2027-01-19"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching BYSETPOS=-1 from Saturday 31 Oct",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+        "dtstart": "2026-10-31",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-11-30",
+          "2026-12-31",
+          "2027-01-29"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching yearly interval 2",
+      "input": {
+        "rule": "FREQ=YEARLY;INTERVAL=2;BYMONTH=3;BYMONTHDAY=5",
+        "dtstart": "2026-10-17",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2028-03-05",
+          "2030-03-05",
+          "2032-03-05"
+        ]
+      }
+    },
+    {
+      "name": "dtstart not matching with COUNT",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=MO;COUNT=3",
+        "dtstart": "2026-10-14"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-19",
+          "2026-10-26",
+          "2026-11-02"
+        ]
+      }
+    },
+    {
+      "name": "DST 2026-10-25 daily interval 7",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=7",
+        "dtstart": "2026-10-18",
+        "limit": 5
+      },
+      "expected": {
+        "dates": [
+          "2026-10-18",
+          "2026-10-25",
+          "2026-11-01",
+          "2026-11-08",
+          "2026-11-15"
+        ]
+      }
+    },
+    {
+      "name": "DST 2026-10-25 weekly",
+      "input": {
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2026-10-18",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2026-10-18",
+          "2026-10-25",
+          "2026-11-01",
+          "2026-11-08"
+        ]
+      }
+    },
+    {
+      "name": "DST 2026-10-25 last Sunday of October (-1SU)",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=-1SU",
+        "dtstart": "2026-09-01",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-09-27",
+          "2026-10-25",
+          "2026-11-29"
+        ]
+      }
+    },
+    {
+      "name": "DST 2026-10-25 daily window around the change",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "from": "2026-10-24",
+        "to": "2026-10-26"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-24",
+          "2026-10-25",
+          "2026-10-26"
+        ]
+      }
+    },
+    {
+      "name": "DST 2027-03-28 daily interval 7",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=7",
+        "dtstart": "2027-03-21",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2027-03-21",
+          "2027-03-28",
+          "2027-04-04",
+          "2027-04-11"
+        ]
+      }
+    },
+    {
+      "name": "DST 2027-03-28 weekly",
+      "input": {
+        "rule": "FREQ=WEEKLY",
+        "dtstart": "2027-03-21",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2027-03-21",
+          "2027-03-28",
+          "2027-04-04",
+          "2027-04-11"
+        ]
+      }
+    },
+    {
+      "name": "DST 2027-03-28 last Sunday of March (-1SU)",
+      "input": {
+        "rule": "FREQ=MONTHLY;BYDAY=-1SU",
+        "dtstart": "2027-02-01",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2027-02-28",
+          "2027-03-28",
+          "2027-04-25"
+        ]
+      }
+    },
+    {
+      "name": "DST 2027-03-28 daily window around the change",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2027-03-20",
+        "from": "2027-03-27",
+        "to": "2027-03-29"
+      },
+      "expected": {
+        "dates": [
+          "2027-03-27",
+          "2027-03-28",
+          "2027-03-29"
+        ]
+      }
+    },
+    {
+      "name": "window from and to are inclusive",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=3",
+        "dtstart": "2026-10-17",
+        "from": "2026-11-30",
+        "to": "2026-12-15"
+      },
+      "expected": {
+        "dates": [
+          "2026-12-01",
+          "2026-12-04",
+          "2026-12-07",
+          "2026-12-10",
+          "2026-12-13"
+        ]
+      }
+    },
+    {
+      "name": "window single day",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "from": "2026-10-20",
+        "to": "2026-10-20"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-20"
+        ]
+      }
+    },
+    {
+      "name": "window after is exclusive",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=3",
+        "dtstart": "2026-10-17",
+        "after": "2026-10-20",
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-10-23",
+          "2026-10-26",
+          "2026-10-29"
+        ]
+      }
+    },
+    {
+      "name": "window after a slot",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=3",
+        "dtstart": "2026-10-17",
+        "after": "2026-10-21",
+        "limit": 1
+      },
+      "expected": {
+        "dates": [
+          "2026-10-23"
+        ]
+      }
+    },
+    {
+      "name": "window from and after combine",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "from": "2026-10-20",
+        "after": "2026-10-25",
+        "limit": 1
+      },
+      "expected": {
+        "dates": [
+          "2026-10-26"
+        ]
+      }
+    },
+    {
+      "name": "window after before dtstart",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "after": "2020-01-01",
+        "limit": 1
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17"
+        ]
+      }
+    },
+    {
+      "name": "window inverted is empty",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "from": "2026-11-01",
+        "to": "2026-10-01"
+      },
+      "expected": {
+        "dates": []
+      }
+    },
+    {
+      "name": "window to before dtstart",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "to": "2026-10-16"
+      },
+      "expected": {
+        "dates": []
+      }
+    },
+    {
+      "name": "limit counted after exdates",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "exdates": [
+          "2026-10-18",
+          "2026-10-19"
+        ],
+        "limit": 3
+      },
+      "expected": {
+        "dates": [
+          "2026-10-17",
+          "2026-10-20",
+          "2026-10-21"
+        ]
+      }
+    },
+    {
+      "name": "limit 0",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "limit": 0
+      },
+      "expected": {
+        "dates": []
+      }
+    },
+    {
+      "name": "far jump daily interval 3 two years out",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=3",
+        "dtstart": "2026-10-17",
+        "from": "2028-10-10",
+        "to": "2028-10-20"
+      },
+      "expected": {
+        "dates": [
+          "2028-10-12",
+          "2028-10-15",
+          "2028-10-18"
+        ]
+      }
+    },
+    {
+      "name": "far jump daily horizon 9000",
+      "input": {
+        "rule": "FREQ=DAILY;INTERVAL=3",
+        "dtstart": "2026-10-17",
+        "from": "9000-01-01",
+        "limit": 2
+      },
+      "expected": {
+        "dates": [
+          "9000-01-02",
+          "9000-01-05"
+        ]
+      }
+    },
+    {
+      "name": "far jump monthly interval 5",
+      "input": {
+        "rule": "FREQ=MONTHLY;INTERVAL=5;BYMONTHDAY=10",
+        "dtstart": "2026-10-17",
+        "from": "2030-01-01",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2030-02-10",
+          "2030-07-10",
+          "2030-12-10",
+          "2031-05-10"
+        ]
+      }
+    },
+    {
+      "name": "far jump weekly interval 2 set",
+      "input": {
+        "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH",
+        "dtstart": "2026-10-17",
+        "from": "2029-06-01",
+        "limit": 4
+      },
+      "expected": {
+        "dates": [
+          "2029-06-04",
+          "2029-06-07",
+          "2029-06-18",
+          "2029-06-21"
+        ]
+      }
+    },
+    {
+      "name": "far jump yearly interval 7",
+      "input": {
+        "rule": "FREQ=YEARLY;INTERVAL=7",
+        "dtstart": "2026-10-17",
+        "from": "3000-01-01",
+        "limit": 2
+      },
+      "expected": {
+        "dates": [
+          "3006-10-17",
+          "3013-10-17"
+        ]
+      }
+    },
+    {
+      "name": "end of calendar yearly",
+      "input": {
+        "rule": "FREQ=YEARLY",
+        "dtstart": "9998-06-01",
+        "limit": 5
+      },
+      "expected": {
+        "dates": [
+          "9998-06-01",
+          "9999-06-01"
+        ]
+      }
+    },
+    {
+      "name": "end of calendar daily",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "9999-12-30",
+        "limit": 5
+      },
+      "expected": {
+        "dates": [
+          "9999-12-30",
+          "9999-12-31"
+        ]
+      }
+    },
+    {
+      "name": "legacy string with embedded COUNT",
+      "input": {
+        "rule": "FREQ=WEEKLY;BYDAY=TH,MO;COUNT=4",
+        "dtstart": "2026-10-17"
+      },
+      "expected": {
+        "dates": [
+          "2026-10-19",
+          "2026-10-22",
+          "2026-10-26",
+          "2026-10-29"
+        ]
+      }
+    },
+    {
+      "name": "error unbounded",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17"
+      },
+      "expected": {
+        "error": "unbounded"
+      }
+    },
+    {
+      "name": "error unbounded with only from",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "from": "2026-12-01"
+      },
+      "expected": {
+        "error": "unbounded"
+      }
+    },
+    {
+      "name": "error invalid rule",
+      "input": {
+        "rule": "FREQ=HOURLY",
+        "dtstart": "2026-10-17",
+        "limit": 3
+      },
+      "expected": {
+        "error": "unsupportedFreq"
+      }
+    },
+    {
+      "name": "error invalid dtstart",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-02-30",
+        "limit": 3
+      },
+      "expected": {
+        "error": "invalidDate"
+      }
+    },
+    {
+      "name": "error negative limit",
+      "input": {
+        "rule": "FREQ=DAILY",
+        "dtstart": "2026-10-17",
+        "limit": -1
+      },
+      "expected": {
+        "error": "invalidArgument"
+      }
+    }
+  ]
+}
