@@ -61,7 +61,7 @@ pub(super) struct PushTally {
     /// count that holds a resync back.
     pub(super) failed: usize,
     /// Rows the server refused (400 / 422) that stay dirty and are retried,
-    /// but can't be expected to land.
+    /// but can't be expected to land, and plans it deleted meanwhile.
     pub(super) refused: usize,
     /// Local rows that fail validation and can never be pushed.
     pub(super) invalid: usize,
@@ -243,6 +243,14 @@ impl SyncService {
             }
             match &entry.sync.sync_state {
                 SyncState::Deleted => self.push_delete(tally, &entry.entity).await,
+                SyncState::New | SyncState::Updated if entry.sync.deleted_on_server => {
+                    debug!(
+                        "[sync] {} {} was deleted on the server; not sent",
+                        T::KIND.as_store_name(),
+                        entry.entity.id()
+                    );
+                    tally.refused += 1;
+                }
                 SyncState::New | SyncState::Updated => {
                     if let Err(e) = validate(&entry.entity) {
                         warn!(

@@ -275,3 +275,80 @@ async fn a_refused_tag_write_is_dropped_shown_and_the_server_tag_wins() {
         "never retried"
     );
 }
+
+/// A plan deleted elsewhere whose edit can't be set aside: it stays here, and
+/// no later pass pushes it back to life, not even once the pull has moved
+/// past the deletion or after a restart.
+#[tokio::test]
+async fn a_deleted_plan_that_cannot_be_set_aside_is_kept_and_never_pushed() {
+    let remote = Arc::new(MockRemote::default());
+    let (mut service, tmp) = harness(remote.clone());
+    service.plans_enabled = true;
+    service.last_sync_time = Some("2026-01-01T00:00:00Z".to_string());
+    *remote.etag.lock().unwrap() = Some("v1".to_string());
+    let full = tmp.path().join("set_aside.jsonl");
+    std::fs::write(&full, vec![b'x'; 4 * 1024 * 1024]).unwrap();
+    {
+        let store = service.store.lock().await;
+        store
+            .merge_plans_snapshot(vec![plan(PLAN_ID, "Weekend")])
+            .unwrap();
+        store
+            .update_entity::<Plan>(PLAN_ID, |p| p.name = "Edited".to_string())
+            .unwrap();
+    }
+    let mut dead = plan(PLAN_ID, "Weekend");
+    dead.deleted_at = Some("2026-09-22T06:37:53Z".to_string());
+    remote.sync_data.lock().unwrap().plans = Some(vec![dead]);
+    let (tx, _rx) = mpsc::channel(32);
+
+    service.sync_cycle(&tx).await;
+    // The cursor is past the deletion now.
+    remote.sync_data.lock().unwrap().plans = Some(vec![]);
+    service.sync_cycle(&tx).await;
+    // A new session, and a resync, which rows like this don't hold back.
+    let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+    let mut service = SyncService::new(Arc::new(Mutex::new(store)), remote.clone());
+    service.load_state().await.unwrap();
+    service.data_generation = Some(1);
+    *remote.data_generation.lock().unwrap() = Some(2);
+    remote.full_snapshot.lock().unwrap().plans = Some(vec![]);
+    service.sync_cycle(&tx).await;
+
+    assert_eq!(service.data_generation, Some(2));
+    assert!(plan_upserts(&remote).is_empty(), "not revived");
+    assert_eq!(plan_ids(&service).await, [PLAN_ID], "not lost");
+
+    // Once there is room, the edit is set aside and the plan goes.
+    std::fs::remove_file(&full).unwrap();
+    service.sync_cycle(&tx).await;
+    assert!(plan_ids(&service).await.is_empty());
+    let copy = std::fs::read_to_string(&full).unwrap();
+    assert!(copy.contains("Edited"));
+    assert!(plan_upserts(&remote).is_empty());
+}
+
+/// Another device brought the plan back: the edit made here counts again.
+#[tokio::test]
+async fn a_kept_plan_is_pushed_again_once_the_server_has_it() {
+    let remote = Arc::new(MockRemote::default());
+    let (mut service, tmp) = harness(remote.clone());
+    service.plans_enabled = true;
+    std::fs::create_dir(tmp.path().join("set_aside.jsonl")).unwrap();
+    {
+        let store = service.store.lock().await;
+        store.add_entity(plan(PLAN_ID, "Edited")).unwrap();
+        let mut dead = plan(PLAN_ID, "Weekend");
+        dead.deleted_at = Some("2026-09-22T06:37:53Z".to_string());
+        store.merge_plans_delta(vec![dead]).unwrap();
+    }
+    let (tx, _rx) = mpsc::channel(32);
+    service.push_changes(&tx).await.unwrap();
+    assert!(plan_upserts(&remote).is_empty());
+
+    let store = service.store.clone();
+    let back = vec![plan(PLAN_ID, "Weekend")];
+    store.lock().await.merge_plans_delta(back).unwrap();
+    service.push_changes(&tx).await.unwrap();
+    assert_eq!(plan_upserts(&remote), [PLAN_ID]);
+}

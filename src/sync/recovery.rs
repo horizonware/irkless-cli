@@ -12,8 +12,9 @@ impl SyncService {
     /// Before pushing dirty plans: pull the delta and drop every local plan
     /// the server has tombstoned since. Only plan tombstones are applied here
     /// (the cursor does not move); the regular pull merges the rest. Errors
-    /// are logged — offline, the push fails anyway. Returns whether the
-    /// server didn't answer at all.
+    /// are logged — offline, the push fails anyway. Returns whether no plan
+    /// must be pushed now: the server didn't answer at all, or the store
+    /// couldn't record what it said.
     pub(super) async fn drop_remotely_deleted_plans(
         &self,
         event_tx: &mpsc::Sender<SyncEvent>,
@@ -50,7 +51,10 @@ impl SyncService {
                 info!("[sync] Dropped {n} plan(s) deleted on the server before pushing");
                 notify_reload(event_tx).await;
             }
-            Err(e) => warn!("[sync] Failed to drop deleted plans: {e}"),
+            Err(e) => {
+                warn!("[sync] Failed to drop deleted plans: {e}");
+                return true;
+            }
         }
         false
     }

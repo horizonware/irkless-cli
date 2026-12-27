@@ -35,6 +35,10 @@ pub(crate) struct SyncMetadata {
     /// computer just goes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub server_may_have: bool,
+    /// The server deleted the row, but its unpushed edit could not be set
+    /// aside: it is kept, and not pushed, which would bring it back to life.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted_on_server: bool,
 }
 
 impl SyncMetadata {
@@ -46,6 +50,7 @@ impl SyncMetadata {
             locally_modified_at: now,
             write_seq: 0,
             server_may_have: false,
+            deleted_on_server: false,
         }
     }
 
@@ -56,6 +61,7 @@ impl SyncMetadata {
             locally_modified_at: Utc::now().to_rfc3339(),
             write_seq: 0,
             server_may_have: false,
+            deleted_on_server: false,
         }
     }
 
@@ -73,6 +79,7 @@ impl SyncMetadata {
         self.sync_state = SyncState::Synced;
         self.last_synced_at = Some(Utc::now().to_rfc3339());
         self.server_may_have = false;
+        self.deleted_on_server = false;
     }
 
     /// The row is wanted here, whether or not the server still has it: sent

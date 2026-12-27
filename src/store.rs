@@ -216,28 +216,33 @@ impl Store {
     }
 
     /// Remove every local plan the server has tombstoned, edited ones
-    /// included: their unpushed edits are set aside first (if they can't be,
-    /// the plan stays). Returns how many were removed.
+    /// included: their unpushed edits are set aside first. If they can't be,
+    /// the plan stays, marked `deleted_on_server`, and each later call tries
+    /// again. Returns how many were removed.
     pub(crate) fn drop_tombstoned_plans(&self, dead: &[Plan]) -> Result<usize> {
-        if dead.is_empty() {
+        let dead: HashSet<&str> = dead.iter().map(|d| d.id.as_str()).collect();
+        let (gone, mut entities): (Vec<WithSync<Plan>>, Vec<WithSync<Plan>>) = self
+            .load::<Plan>()?
+            .into_iter()
+            .partition(|e| dead.contains(e.entity.id.as_str()) || e.sync.deleted_on_server);
+        if gone.is_empty() {
             return Ok(0);
         }
-        let dead: HashSet<&str> = dead.iter().map(|d| d.id.as_str()).collect();
-        let mut entities: Vec<WithSync<Plan>> = self.load()?;
-        let edited: Vec<WithSync<Plan>> = entities
-            .iter()
-            .filter(|e| dead.contains(e.entity.id.as_str()) && holds_edit(e))
-            .cloned()
-            .collect();
-        let copied = edited.is_empty() || self.set_aside(&edited, "deleted on the server");
-        let before = entities.len();
-        entities.retain(|e| !dead.contains(e.entity.id.as_str()) || (!copied && holds_edit(e)));
-        let dropped = before - entities.len();
-        if dropped > 0 {
+        let total = gone.len();
+        let mut edited: Vec<WithSync<Plan>> = gone.into_iter().filter(holds_edit).collect();
+        if edited.is_empty() || self.set_aside(&edited, "deleted on the server") {
             self.save(&entities)?;
-            if copied {
-                self.note_set_aside(edited.len());
-            }
+            self.note_set_aside(edited.len());
+            return Ok(total);
+        }
+        let dropped = total - edited.len();
+        let known = edited.iter().all(|e| e.sync.deleted_on_server);
+        for plan in &mut edited {
+            plan.sync.deleted_on_server = true;
+        }
+        entities.append(&mut edited);
+        if dropped > 0 || !known {
+            self.save(&entities)?;
         }
         Ok(dropped)
     }
@@ -306,7 +311,11 @@ impl Store {
             // sends it, so taking the server row here would lose it.
             let row = unpushed.get(id.as_str()).map_or_else(
                 || WithSync::new_synced(server_entity),
-                |local| (*local).clone(),
+                |local| {
+                    let mut row = (*local).clone();
+                    row.sync.deleted_on_server = false;
+                    row
+                },
             );
             if let Some(&pos) = placed.get(&id) {
                 result[pos] = row;
@@ -331,6 +340,10 @@ impl Store {
             return self.save(&result);
         }
         if !self.set_aside(&orphaned, "no longer on the server") {
+            // Pushing a plan the server deleted would revive it.
+            for plan in orphaned.iter_mut().filter(|_| T::KIND == EntityKind::Plans) {
+                plan.sync.deleted_on_server = true;
+            }
             result.append(&mut orphaned);
         }
         self.save(&result)?;
@@ -354,7 +367,9 @@ impl Store {
         for server_entity in server_delta {
             if let Some(&pos) = position.get(server_entity.id()) {
                 // Only overwrite if the local version is synced (no local changes)
-                if !entities[pos].sync.needs_sync() {
+                if entities[pos].sync.needs_sync() {
+                    entities[pos].sync.deleted_on_server = false;
+                } else {
                     entities[pos] = WithSync::new_synced(server_entity);
                 }
             } else {
