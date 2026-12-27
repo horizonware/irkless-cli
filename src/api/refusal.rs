@@ -37,9 +37,10 @@ fn message(err: &HttpStatusError, wait: Option<Duration>) -> String {
         if !text.ends_with(['.', '!', '?']) {
             text.push('.');
         }
-        text.push_str(" Try again in ");
-        text.push_str(&describe(wait));
-        text.push('.');
+        match describe(wait) {
+            Some(wait) => text.push_str(&format!(" Try again in {wait}.")),
+            None => text.push_str(" Try again later."),
+        }
     }
     text
 }
@@ -78,14 +79,16 @@ fn parse_retry_after(value: &str, now: i64) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
-/// Rounded up, so waiting this long is always enough.
-fn describe(wait: Duration) -> String {
+/// Rounded up, so waiting this long is always enough. `None`: more than a
+/// day, which is no useful number to show (and may be nonsense).
+fn describe(wait: Duration) -> Option<String> {
     let (n, unit) = match wait.as_secs() {
         s if s < 60 => (s, "second"),
         s if s <= 90 * 60 => (s.div_ceil(60), "minute"),
-        s => (s.div_ceil(3600), "hour"),
+        s if s <= 24 * 3600 => (s.div_ceil(3600), "hour"),
+        _ => return None,
     };
-    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+    Some(format!("{n} {unit}{}", if n == 1 { "" } else { "s" }))
 }
 
 #[cfg(test)]
@@ -163,8 +166,23 @@ mod tests {
             (61, "2 minutes"),
             (5400, "90 minutes"),
             (7201, "3 hours"),
+            (86_400, "24 hours"),
         ] {
-            assert_eq!(describe(Duration::from_secs(secs)), expected);
+            let shown = describe(Duration::from_secs(secs));
+            assert_eq!(shown.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn an_absurd_wait_is_just_later() {
+        for secs in [86_401, u64::MAX] {
+            assert_eq!(
+                message(
+                    &refusal(429, r#"{"message":"Slow down"}"#),
+                    Some(Duration::from_secs(secs))
+                ),
+                "Slow down. Try again later."
+            );
         }
     }
 
