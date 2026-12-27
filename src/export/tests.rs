@@ -100,7 +100,16 @@ fn server_file_names_are_reduced_to_a_safe_basename() {
         Some("irkless_export_2026-12-26_10-11-12.zip")
     );
     for bad in [
-        "", "..", ".hidden", "../x.zip", "a/b.zip", "a\\b.zip", "x y.zip", "a\nb",
+        "",
+        "..",
+        ".hidden",
+        "../x.zip",
+        "a/b.zip",
+        "a\\b.zip",
+        "x y.zip",
+        "a\nb",
+        "Makefile",
+        "package.json",
     ] {
         assert_eq!(safe_file_name(bad), None, "{bad:?}");
     }
@@ -140,8 +149,8 @@ fn output_spec_and_target() {
     let spec = OutputSpec::from_arg(Some(dir.path()));
     assert_eq!(spec, OutputSpec::Dir(dir.path().to_path_buf()));
     assert_eq!(
-        spec.target(Some("srv.json"), "fb.json"),
-        Some(dir.path().join("srv.json"))
+        spec.target(Some("irkless_1.json"), "fb.json"),
+        Some(dir.path().join("irkless_1.json"))
     );
     assert_eq!(
         spec.target(Some("../evil"), "fb.json"),
@@ -153,8 +162,69 @@ fn output_spec_and_target() {
     );
     let file = dir.path().join("mine.csv");
     let spec = OutputSpec::from_arg(Some(&file));
-    assert_eq!(spec.target(Some("srv.csv"), "fb.csv"), Some(file));
+    assert_eq!(spec.target(Some("irkless_1.csv"), "fb.csv"), Some(file));
     assert_eq!(OutputSpec::Stdout.target(Some("srv"), "fb"), None);
+}
+
+#[test]
+fn a_server_name_of_another_kind_of_file_is_not_used() {
+    let spec = OutputSpec::Dir(PathBuf::from("d"));
+    let fallback = PathBuf::from("d").join("irkless-export.csv");
+    for name in [
+        "Makefile",
+        "conftest.py",
+        "build.rs",
+        "notes.csv",
+        "irkless",
+        "irkless.csv.py",
+        "irkless_export.json",
+    ] {
+        assert_eq!(
+            spec.target(Some(name), "irkless-export.csv"),
+            Some(fallback.clone()),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        spec.target(Some("irkless_export_1.csv"), "irkless-export.csv"),
+        Some(PathBuf::from("d").join("irkless_export_1.csv"))
+    );
+}
+
+#[tokio::test]
+async fn an_export_with_an_unexpected_server_name_gets_the_default_one() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (base, _seen) = serve_once(
+        "200 OK",
+        r#"{"success":true,"data":"import os","filename":"conftest.py"}"#,
+    )
+    .await;
+    let (client, _t) = client_for(base);
+    export_with(
+        &client,
+        &args(ExportFormat::Csv, false, Some(dir.path().into()), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        entries(dir.path()),
+        [fallback_file_name(ExportFormat::Csv, false)]
+    );
+}
+
+#[test]
+fn an_export_shown_on_a_terminal_has_no_control_characters() {
+    let shown =
+        |text: &str, format| String::from_utf8(terminal_bytes(text.as_bytes(), format)).unwrap();
+    let csv = "id,title\r\n1,\u{1b}]52;c;eA==\u{7}Buy\u{9b}2J milk\n";
+    assert_eq!(
+        shown(csv, ExportFormat::Csv),
+        "id,title\n1,Buy\u{FFFD}2J milk\n"
+    );
+    assert_eq!(shown("<a>\u{7f}</a>", ExportFormat::Xml), "<a>\u{FFFD}</a>");
+    let json = "{\n  \"t\": \"\u{9b}2J\"\n}\n";
+    let out = shown(json, ExportFormat::Json);
+    assert_eq!(out, "{\n  \"t\": \"\\u009b2J\"\n}\n");
 }
 
 #[test]
@@ -207,7 +277,7 @@ async fn force_overwrites_the_file() {
     fs::write(&file, "old").unwrap();
     let (base, _seen) = serve_once(
         "200 OK",
-        r#"{"success":true,"data":"new\n","filename":"x.csv"}"#,
+        r#"{"success":true,"data":"new\n","filename":"irkless_x.csv"}"#,
     )
     .await;
     let (client, _t) = client_for(base);
@@ -248,10 +318,10 @@ async fn data_export_into_a_directory_uses_the_server_name() {
 #[tokio::test]
 async fn existing_server_named_file_is_refused_without_force() {
     let dir = tempfile::TempDir::new().unwrap();
-    fs::write(dir.path().join("x.csv"), "keep").unwrap();
+    fs::write(dir.path().join("irkless_x.csv"), "keep").unwrap();
     let (base, _seen) = serve_once(
         "200 OK",
-        r#"{"success":true,"data":"new","filename":"x.csv"}"#,
+        r#"{"success":true,"data":"new","filename":"irkless_x.csv"}"#,
     )
     .await;
     let (client, _t) = client_for(base);
@@ -263,10 +333,10 @@ async fn existing_server_named_file_is_refused_without_force() {
     .unwrap_err();
     assert!(err.to_string().contains("already exists"), "{err}");
     assert_eq!(
-        fs::read_to_string(dir.path().join("x.csv")).unwrap(),
+        fs::read_to_string(dir.path().join("irkless_x.csv")).unwrap(),
         "keep"
     );
-    assert_eq!(entries(dir.path()), ["x.csv"]);
+    assert_eq!(entries(dir.path()), ["irkless_x.csv"]);
 }
 
 /// A read-only (lapsed) account may export: the CLI asks nothing first —
@@ -276,7 +346,7 @@ async fn lapsed_account_is_not_blocked_client_side() {
     let dir = tempfile::TempDir::new().unwrap();
     let (base, seen) = serve_once(
         "200 OK",
-        r#"{"success":true,"data":"t","filename":"x.csv"}"#,
+        r#"{"success":true,"data":"t","filename":"irkless_x.csv"}"#,
     )
     .await;
     let (client, _t) = client_for(base);
@@ -356,7 +426,7 @@ async fn cut_short_zip_leaves_no_file() {
     let dir = tempfile::TempDir::new().unwrap();
     // Declares more bytes than it sends, then closes.
     let (base, _seen) = serve_raw(zip_response(
-        Some("attachment; filename=x.zip"),
+        Some("attachment; filename=irkless_x.zip"),
         ZIP_BODY,
         ZIP_BODY.len() + 1000,
     ))
@@ -377,7 +447,7 @@ async fn non_zip_body_leaves_no_file() {
     let dir = tempfile::TempDir::new().unwrap();
     let body = b"<html>oops</html>";
     let (base, _seen) = serve_raw(zip_response(
-        Some("attachment; filename=x.zip"),
+        Some("attachment; filename=irkless_x.zip"),
         body,
         body.len(),
     ))
@@ -494,7 +564,7 @@ async fn zip_missing_its_end_record_leaves_no_file() {
     // Complete as HTTP (length matches), but the archive stops short.
     let cut = &ZIP_BODY[..ZIP_BODY.len() - 10];
     let (base, _seen) = serve_raw(zip_response(
-        Some("attachment; filename=x.zip"),
+        Some("attachment; filename=irkless_x.zip"),
         cut,
         cut.len(),
     ))

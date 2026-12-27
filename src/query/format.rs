@@ -4,76 +4,89 @@
 //!   [flag] [checkbox] [`defer_date`] [title] [tags] [`due_date`]
 
 use super::{OutputArgs, OutputFormat, QueryData};
+use crate::core::sanitize::{escape_json, sanitize_line};
+use crate::core::text_wrap::fit_prefix;
 use crate::models::{Area, Project, Tag, Task};
+use unicode_width::UnicodeWidthStr;
 
 // ---------------------------------------------------------------------------
 // Public entry points
 // ---------------------------------------------------------------------------
 
 pub(crate) fn output_tasks(tasks: &[Task], args: &OutputArgs, data: &QueryData) {
-    if args.count {
-        println!("{}", tasks.len());
-        return;
-    }
-    match args.format {
-        OutputFormat::Plain => plain_tasks(tasks, data),
-        OutputFormat::Json => json_output(tasks, args.fields.as_deref(), args.compact),
-        OutputFormat::Table => table_tasks(tasks, args.fields.as_deref(), data),
-    }
+    print!("{}", render_tasks(tasks, args, data));
 }
 
 pub(crate) fn output_projects(projects: &[Project], args: &OutputArgs, data: &QueryData) {
-    if args.count {
-        println!("{}", projects.len());
-        return;
-    }
-    match args.format {
-        OutputFormat::Plain => {
-            for p in projects {
-                println!("{}", p.name);
-            }
-        }
-        OutputFormat::Json => json_output(projects, args.fields.as_deref(), args.compact),
-        OutputFormat::Table => table_projects(projects, args.fields.as_deref(), data),
-    }
+    print!("{}", render_projects(projects, args, data));
 }
 
 pub(crate) fn output_areas(areas: &[Area], args: &OutputArgs, data: &QueryData) {
-    if args.count {
-        println!("{}", areas.len());
-        return;
-    }
-    match args.format {
-        OutputFormat::Plain => {
-            for a in areas {
-                println!("{}", a.name);
-            }
-        }
-        OutputFormat::Json => json_output(areas, args.fields.as_deref(), args.compact),
-        OutputFormat::Table => table_areas(areas, args.fields.as_deref(), data),
-    }
+    print!("{}", render_areas(areas, args, data));
 }
 
 pub(crate) fn output_tags(tags: &[Tag], args: &OutputArgs, data: &QueryData) {
-    if args.count {
-        println!("{}", tags.len());
-        return;
-    }
-    match args.format {
-        OutputFormat::Plain => {
-            for t in tags {
-                println!("{}", t.name);
-            }
-        }
-        OutputFormat::Json => json_output(tags, args.fields.as_deref(), args.compact),
-        OutputFormat::Table => table_tags(tags, args.fields.as_deref(), data),
-    }
+    print!("{}", render_tags(tags, args, data));
 }
 
 /// Tags with a per-tag task count (`tags --counts`). Plain output gains a
 /// leading count column; JSON gains a `taskCount` field; table reuses the
 /// existing tag table (which already carries a `tasks` column).
 pub(crate) fn output_tag_counts(tags: &[Tag], args: &OutputArgs, data: &QueryData) {
+    print!("{}", render_tag_counts(tags, args, data));
+}
+
+// ---------------------------------------------------------------------------
+// The text each entry point prints. Names, titles and notes can come from
+// anywhere (an import, an email, a shared file), so plain and table output
+// pass every field through `sanitize_line` and JSON through `escape_json`.
+// ---------------------------------------------------------------------------
+
+fn render_tasks(tasks: &[Task], args: &OutputArgs, data: &QueryData) -> String {
+    if args.count {
+        return format!("{}\n", tasks.len());
+    }
+    match args.format {
+        OutputFormat::Plain => lines(tasks.iter().map(plain_task)),
+        OutputFormat::Json => json_output(tasks, args.fields.as_deref(), args.compact),
+        OutputFormat::Table => table_tasks(tasks, args.fields.as_deref(), data),
+    }
+}
+
+fn render_projects(projects: &[Project], args: &OutputArgs, data: &QueryData) -> String {
+    if args.count {
+        return format!("{}\n", projects.len());
+    }
+    match args.format {
+        OutputFormat::Plain => lines(projects.iter().map(|p| sanitize_line(&p.name))),
+        OutputFormat::Json => json_output(projects, args.fields.as_deref(), args.compact),
+        OutputFormat::Table => table_projects(projects, args.fields.as_deref(), data),
+    }
+}
+
+fn render_areas(areas: &[Area], args: &OutputArgs, data: &QueryData) -> String {
+    if args.count {
+        return format!("{}\n", areas.len());
+    }
+    match args.format {
+        OutputFormat::Plain => lines(areas.iter().map(|a| sanitize_line(&a.name))),
+        OutputFormat::Json => json_output(areas, args.fields.as_deref(), args.compact),
+        OutputFormat::Table => table_areas(areas, args.fields.as_deref(), data),
+    }
+}
+
+fn render_tags(tags: &[Tag], args: &OutputArgs, data: &QueryData) -> String {
+    if args.count {
+        return format!("{}\n", tags.len());
+    }
+    match args.format {
+        OutputFormat::Plain => lines(tags.iter().map(|t| sanitize_line(&t.name))),
+        OutputFormat::Json => json_output(tags, args.fields.as_deref(), args.compact),
+        OutputFormat::Table => table_tags(tags, args.fields.as_deref(), data),
+    }
+}
+
+fn render_tag_counts(tags: &[Tag], args: &OutputArgs, data: &QueryData) -> String {
     let count_for = |tag: &Tag| -> usize {
         data.tasks
             .iter()
@@ -82,15 +95,13 @@ pub(crate) fn output_tag_counts(tags: &[Tag], args: &OutputArgs, data: &QueryDat
     };
 
     if args.count {
-        println!("{}", tags.len());
-        return;
+        return format!("{}\n", tags.len());
     }
     match args.format {
-        OutputFormat::Plain => {
-            for t in tags {
-                println!("{:>4}  {}", count_for(t), t.name);
-            }
-        }
+        OutputFormat::Plain => lines(
+            tags.iter()
+                .map(|t| format!("{:>4}  {}", count_for(t), sanitize_line(&t.name))),
+        ),
         OutputFormat::Json => {
             let rows: Vec<serde_json::Value> = tags
                 .iter()
@@ -102,123 +113,124 @@ pub(crate) fn output_tag_counts(tags: &[Tag], args: &OutputArgs, data: &QueryDat
                     })
                 })
                 .collect();
-            json_output(&rows, args.fields.as_deref(), args.compact);
+            json_output(&rows, args.fields.as_deref(), args.compact)
         }
         OutputFormat::Table => table_tags(tags, args.fields.as_deref(), data),
     }
+}
+
+/// Each row on its own line.
+fn lines(rows: impl Iterator<Item = String>) -> String {
+    rows.map(|row| row + "\n").collect()
 }
 
 // ---------------------------------------------------------------------------
 // Plain task output — mirrors TUI rendering (rendering.rs:1592-1732)
 // ---------------------------------------------------------------------------
 
-fn plain_tasks(tasks: &[Task], _data: &QueryData) {
-    for t in tasks {
-        let mut parts = Vec::new();
+fn plain_task(t: &Task) -> String {
+    let mut parts = Vec::new();
 
-        if t.is_flagged && !t.is_completed {
-            parts.push("\u{F0240} ".to_string()); // star icon
-        } else {
-            parts.push("  ".to_string());
-        }
-
-        // Checkbox glyph (state-dependent)
-        let checkbox = if t.is_completed {
-            "\u{F0134}" // completed
-        } else if t.is_waiting_for {
-            "\u{F1ADF}" // waiting
-        } else if t.is_delegated {
-            "\u{F2BE}" // delegated
-        } else if t.is_in_today {
-            "\u{F09A4}" // today star
-        } else if t.is_in_someday_maybe {
-            "\u{F1978}" // someday
-        } else {
-            "\u{F0130}" // open circle
-        };
-        parts.push(format!("{checkbox} "));
-
-        // Defer date (shown only if startDate is in the future)
-        if !t.is_completed
-            && let Some(start_date) = &t.start_date
-        {
-            let date_part = start_date.split('T').next().unwrap_or(start_date);
-            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-            if date_part > today.as_str() {
-                let formatted = format_date(start_date);
-                parts.push(format!("\u{F017} {formatted} "));
-            }
-        }
-
-        parts.push(t.title.clone());
-
-        if !t.tags.is_empty() {
-            parts.push(" ".to_string());
-            let tag_strs: Vec<String> = t
-                .tags
-                .iter()
-                .map(|tag| {
-                    let abbrev: String =
-                        tag.name.chars().take(2).collect::<String>().to_uppercase();
-                    format!("\u{F02B}{abbrev}")
-                })
-                .collect();
-            parts.push(tag_strs.join(" "));
-        }
-
-        if !t.is_completed
-            && let Some(due_date) = &t.due_date
-        {
-            let formatted = format_date(due_date);
-            parts.push(format!(" \u{F11E} {formatted}"));
-        }
-
-        println!("{}", parts.join(""));
+    if t.is_flagged && !t.is_completed {
+        parts.push("\u{F0240} ".to_string()); // star icon
+    } else {
+        parts.push("  ".to_string());
     }
+
+    // Checkbox glyph (state-dependent)
+    let checkbox = if t.is_completed {
+        "\u{F0134}" // completed
+    } else if t.is_waiting_for {
+        "\u{F1ADF}" // waiting
+    } else if t.is_delegated {
+        "\u{F2BE}" // delegated
+    } else if t.is_in_today {
+        "\u{F09A4}" // today star
+    } else if t.is_in_someday_maybe {
+        "\u{F1978}" // someday
+    } else {
+        "\u{F0130}" // open circle
+    };
+    parts.push(format!("{checkbox} "));
+
+    // Defer date (shown only if startDate is in the future)
+    if !t.is_completed
+        && let Some(start_date) = &t.start_date
+    {
+        let date_part = start_date.split('T').next().unwrap_or(start_date);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        if date_part > today.as_str() {
+            let formatted = format_date(start_date);
+            parts.push(format!("\u{F017} {formatted} "));
+        }
+    }
+
+    parts.push(sanitize_line(&t.title));
+
+    if !t.tags.is_empty() {
+        parts.push(" ".to_string());
+        let tag_strs: Vec<String> = t
+            .tags
+            .iter()
+            .map(|tag| {
+                let abbrev: String = sanitize_line(&tag.name)
+                    .chars()
+                    .take(2)
+                    .collect::<String>()
+                    .to_uppercase();
+                format!("\u{F02B}{abbrev}")
+            })
+            .collect();
+        parts.push(tag_strs.join(" "));
+    }
+
+    if !t.is_completed
+        && let Some(due_date) = &t.due_date
+    {
+        let formatted = format_date(due_date);
+        parts.push(format!(" \u{F11E} {formatted}"));
+    }
+
+    parts.join("")
 }
 
 // ---------------------------------------------------------------------------
 // JSON output
 // ---------------------------------------------------------------------------
 
-fn json_output<T: serde::Serialize>(items: &[T], fields: Option<&str>, compact: bool) {
-    if let Some(field_list) = fields {
-        let field_names: Vec<&str> = field_list.split(',').map(str::trim).collect();
-        let filtered: Vec<serde_json::Value> = items
-            .iter()
-            .map(|item| {
-                let full = serde_json::to_value(item).unwrap_or_default();
-                if let serde_json::Value::Object(map) = full {
-                    let filtered_map: serde_json::Map<String, serde_json::Value> = map
-                        .into_iter()
-                        .filter(|(k, _)| field_names.contains(&k.as_str()))
-                        .collect();
-                    serde_json::Value::Object(filtered_map)
-                } else {
-                    full
-                }
-            })
-            .collect();
-
-        if compact {
-            for item in &filtered {
-                println!("{}", serde_json::to_string(item).unwrap_or_default());
+fn json_output<T: serde::Serialize>(items: &[T], fields: Option<&str>, compact: bool) -> String {
+    let Some(field_list) = fields else {
+        return json_text(items, compact);
+    };
+    let field_names: Vec<&str> = field_list.split(',').map(str::trim).collect();
+    let filtered: Vec<serde_json::Value> = items
+        .iter()
+        .map(|item| {
+            let full = serde_json::to_value(item).unwrap_or_default();
+            if let serde_json::Value::Object(map) = full {
+                let filtered_map: serde_json::Map<String, serde_json::Value> = map
+                    .into_iter()
+                    .filter(|(k, _)| field_names.contains(&k.as_str()))
+                    .collect();
+                serde_json::Value::Object(filtered_map)
+            } else {
+                full
             }
-        } else {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&filtered).unwrap_or_default()
-            );
-        }
-    } else if compact {
-        for item in items {
-            println!("{}", serde_json::to_string(item).unwrap_or_default());
-        }
+        })
+        .collect();
+    json_text(&filtered, compact)
+}
+
+/// One pretty array, or one object per line when `compact`.
+fn json_text<T: serde::Serialize>(items: &[T], compact: bool) -> String {
+    if compact {
+        lines(
+            items
+                .iter()
+                .map(|item| escape_json(&serde_json::to_string(item).unwrap_or_default())),
+        )
     } else {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(items).unwrap_or_default()
-        );
+        escape_json(&serde_json::to_string_pretty(items).unwrap_or_default()) + "\n"
     }
 }
 
@@ -302,13 +314,11 @@ fn compute_col_widths(specs: &[ColSpec], rows: &[Vec<String>], term_w: usize) ->
     widths
 }
 
-/// Wrap a string into lines of at most `width` characters, breaking at word boundaries.
+/// Wrap a string into lines of at most `width` columns, breaking at word
+/// boundaries and, inside a word longer than a line, between characters.
 /// `pub(crate)`: also used by the Collections summary quote box in `app::rendering::tasks`.
 pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return vec![text.to_string()];
-    }
-    if text.len() <= width {
+    if width == 0 || text.width() <= width {
         return vec![text.to_string()];
     }
 
@@ -316,24 +326,24 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let mut current = String::new();
 
     for word in text.split_whitespace() {
-        if current.is_empty() {
-            if word.len() > width {
-                // Force-break long words
-                let mut remaining = word;
-                while remaining.len() > width {
-                    lines.push(remaining[..width].to_string());
-                    remaining = &remaining[width..];
-                }
-                current = remaining.to_string();
-            } else {
-                current = word.to_string();
+        if !current.is_empty() {
+            if current.width() + 1 + word.width() <= width {
+                current.push(' ');
+                current.push_str(word);
+                continue;
             }
-        } else if current.len() + 1 + word.len() <= width {
-            current.push(' ');
-            current.push_str(word);
-        } else {
-            lines.push(current);
-            current = word.to_string();
+            lines.push(std::mem::take(&mut current));
+        }
+        // Force-break a word longer than the line.
+        let mut rest = word;
+        loop {
+            let (line, left) = rest.split_at(fit_prefix(rest, width));
+            if left.is_empty() {
+                current = line.to_string();
+                break;
+            }
+            lines.push(line.to_string());
+            rest = left;
         }
     }
     if !current.is_empty() {
@@ -346,7 +356,12 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 }
 
 /// Render a table with header, separator, and zebra-striped multi-line rows.
-fn render_table(specs: &[ColSpec], rows: Vec<Vec<String>>) {
+fn render_table(specs: &[ColSpec], rows: &[Vec<String>]) -> String {
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| row.iter().map(|cell| sanitize_line(cell)).collect())
+        .collect();
+    let mut out: Vec<String> = Vec::new();
     let tw = term_width();
     // NO_COLOR: no zebra stripe (bold and dim aren't colour, so they stay).
     let stripe = !crate::theme::no_color::no_color_from_env();
@@ -358,13 +373,13 @@ fn render_table(specs: &[ColSpec], rows: Vec<Vec<String>>) {
         .zip(&widths)
         .map(|(s, &w)| format!("{BOLD}{:<width$}{RESET}", s.label.to_uppercase(), width = w))
         .collect();
-    println!("{}", header.join(gap));
+    out.push(header.join(gap));
 
     let sep: Vec<String> = widths
         .iter()
         .map(|&w| format!("{DIM}{}{RESET}", "─".repeat(w)))
         .collect();
-    println!("{}", sep.join(gap));
+    out.push(sep.join(gap));
 
     // Data rows with zebra striping and multi-line support
     for (row_idx, row) in rows.iter().enumerate() {
@@ -393,12 +408,13 @@ fn render_table(specs: &[ColSpec], rows: Vec<Vec<String>>) {
 
             if is_zebra {
                 // Pad to full terminal width so stripe extends to the edge
-                println!("{ZEBRA_BG}{raw_line:<tw$}{RESET}");
+                out.push(format!("{ZEBRA_BG}{raw_line:<tw$}{RESET}"));
             } else {
-                println!("{raw_line}");
+                out.push(raw_line);
             }
         }
     }
+    lines(out.into_iter())
 }
 
 /// Get col specs for task table based on requested fields.
@@ -422,7 +438,7 @@ fn task_col_specs(cols: &[String]) -> Vec<ColSpec> {
         .collect()
 }
 
-fn table_tasks(tasks: &[Task], fields: Option<&str>, data: &QueryData) {
+fn table_tasks(tasks: &[Task], fields: Option<&str>, data: &QueryData) -> String {
     let default_cols = vec!["title", "project", "area", "flagged", "dueDate"];
     let cols = parse_fields(fields, &default_cols);
     let specs = task_col_specs(&cols);
@@ -482,10 +498,10 @@ fn table_tasks(tasks: &[Task], fields: Option<&str>, data: &QueryData) {
         })
         .collect();
 
-    render_table(&specs, rows);
+    render_table(&specs, &rows)
 }
 
-fn table_projects(projects: &[Project], fields: Option<&str>, data: &QueryData) {
+fn table_projects(projects: &[Project], fields: Option<&str>, data: &QueryData) -> String {
     let default_cols = vec!["name", "area", "order"];
     let cols = parse_fields(fields, &default_cols);
 
@@ -517,10 +533,10 @@ fn table_projects(projects: &[Project], fields: Option<&str>, data: &QueryData) 
         })
         .collect();
 
-    render_table(&specs, rows);
+    render_table(&specs, &rows)
 }
 
-fn table_areas(areas: &[Area], fields: Option<&str>, data: &QueryData) {
+fn table_areas(areas: &[Area], fields: Option<&str>, data: &QueryData) -> String {
     let default_cols = vec!["name", "projects"];
     let cols = parse_fields(fields, &default_cols);
 
@@ -557,10 +573,10 @@ fn table_areas(areas: &[Area], fields: Option<&str>, data: &QueryData) {
         })
         .collect();
 
-    render_table(&specs, rows);
+    render_table(&specs, &rows)
 }
 
-fn table_tags(tags: &[Tag], fields: Option<&str>, data: &QueryData) {
+fn table_tags(tags: &[Tag], fields: Option<&str>, data: &QueryData) -> String {
     let default_cols = vec!["name", "tasks"];
     let cols = parse_fields(fields, &default_cols);
 
@@ -597,7 +613,7 @@ fn table_tags(tags: &[Tag], fields: Option<&str>, data: &QueryData) {
         })
         .collect();
 
-    render_table(&specs, rows);
+    render_table(&specs, &rows)
 }
 
 // ---------------------------------------------------------------------------
@@ -628,161 +644,12 @@ fn resolve_area_name(area_id: Option<&str>, areas: &[Area]) -> String {
 
 /// Format a date string for display — the same as `App::format_due_date`.
 fn format_date(date_str: &str) -> String {
-    crate::core::date_condense::compact_task_date(
+    // An unreadable date comes back as it was stored.
+    sanitize_line(&crate::core::date_condense::compact_task_date(
         date_str,
         crate::core::date_condense::local_today(),
-    )
+    ))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn area(id: &str, name: &str) -> Area {
-        serde_json::from_value(json!({"id": id, "name": name})).unwrap()
-    }
-    fn project(id: &str, name: &str) -> Project {
-        serde_json::from_value(json!({"id": id, "name": name})).unwrap()
-    }
-
-    // ── parse_fields ─────────────────────────────────────────────────────
-
-    #[test]
-    fn parse_fields_uses_defaults_when_none() {
-        let out = parse_fields(None, &["a", "b"]);
-        assert_eq!(out, vec!["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn parse_fields_splits_and_trims() {
-        let out = parse_fields(Some(" id , title ,notes"), &["x"]);
-        assert_eq!(
-            out,
-            vec!["id".to_string(), "title".to_string(), "notes".to_string()]
-        );
-    }
-
-    #[test]
-    fn parse_fields_single_field_no_commas() {
-        let out = parse_fields(Some("title"), &["x"]);
-        assert_eq!(out, vec!["title".to_string()]);
-    }
-
-    // ── resolve_project_name / resolve_area_name ─────────────────────────
-
-    #[test]
-    fn resolve_project_name_finds_match() {
-        let projects = vec![project("p1", "Renovation"), project("p2", "Tax")];
-        assert_eq!(resolve_project_name(Some("p2"), &projects), "Tax");
-    }
-
-    #[test]
-    fn resolve_project_name_returns_empty_when_missing() {
-        let projects = vec![project("p1", "Renovation")];
-        assert_eq!(resolve_project_name(Some("p99"), &projects), "");
-        assert_eq!(resolve_project_name(None, &projects), "");
-    }
-
-    #[test]
-    fn resolve_area_name_finds_match() {
-        let areas = vec![area("a1", "Work")];
-        assert_eq!(resolve_area_name(Some("a1"), &areas), "Work");
-        assert_eq!(resolve_area_name(None, &areas), "");
-    }
-
-    // ── wrap_text ────────────────────────────────────────────────────────
-
-    #[test]
-    fn wrap_text_short_input_returns_single_line() {
-        let lines = wrap_text("hello", 20);
-        assert_eq!(lines, vec!["hello".to_string()]);
-    }
-
-    #[test]
-    fn wrap_text_zero_width_returns_input() {
-        let lines = wrap_text("anything", 0);
-        assert_eq!(lines, vec!["anything".to_string()]);
-    }
-
-    #[test]
-    fn wrap_text_breaks_at_word_boundaries() {
-        let lines = wrap_text("the quick brown fox", 10);
-        // "the quick" (9), "brown fox" (9)
-        assert_eq!(
-            lines,
-            vec!["the quick".to_string(), "brown fox".to_string()]
-        );
-    }
-
-    #[test]
-    fn wrap_text_force_breaks_long_words() {
-        let lines = wrap_text("supercalifragilisticexpialidocious", 10);
-        assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0], "supercalif");
-    }
-
-    #[test]
-    fn wrap_text_empty_input_yields_empty_line() {
-        let lines = wrap_text("", 10);
-        assert_eq!(lines, vec![String::new()]);
-    }
-
-    // ── compute_col_widths ───────────────────────────────────────────────
-
-    #[test]
-    fn col_widths_use_data_max_plus_margin() {
-        let specs = vec![ColSpec::new("name", 4, 0)];
-        let rows = vec![
-            vec!["short".to_string()],
-            vec!["a much longer cell".to_string()],
-        ];
-        let widths = compute_col_widths(&specs, &rows, 80);
-        // longest "a much longer cell" = 18 chars + 2 margin = 20
-        assert!(widths[0] >= 20);
-    }
-
-    #[test]
-    fn col_widths_respect_min_width_floor() {
-        let specs = vec![ColSpec::new("x", 30, 0)];
-        let rows = vec![vec!["a".to_string()]];
-        let widths = compute_col_widths(&specs, &rows, 80);
-        assert_eq!(widths[0], 30);
-    }
-
-    #[test]
-    fn col_widths_distribute_extra_to_weighted() {
-        let specs = vec![ColSpec::new("fixed", 10, 0), ColSpec::new("flex", 10, 1)];
-        let rows = vec![vec!["a".into(), "b".into()]];
-        let widths = compute_col_widths(&specs, &rows, 100);
-        assert_eq!(widths[0], 10); // fixed stays
-        assert!(widths[1] > 10); // flex absorbs extra
-    }
-
-    #[test]
-    fn col_widths_proportional_distribution() {
-        let specs = vec![ColSpec::new("a", 5, 1), ColSpec::new("b", 5, 3)];
-        let rows = vec![vec!["x".into(), "x".into()]];
-        let widths = compute_col_widths(&specs, &rows, 100);
-        // b should get ~3x the extra space a gets
-        let extra_a = widths[0] - 5;
-        let extra_b = widths[1] - 5;
-        assert!(extra_b >= extra_a * 2);
-    }
-
-    // ── format_date ──────────────────────────────────────────────────────
-
-    #[test]
-    fn format_date_invalid_input_returns_input() {
-        assert_eq!(format_date("not a date"), "not a date");
-    }
-
-    #[test]
-    fn format_date_handles_rfc3339_input() {
-        // Two or more years away: the year alone (`dates-condensed`).
-        use chrono::Datelike;
-        let future_year = chrono::Local::now().year() + 5;
-        let input = format!("{future_year}-06-15T12:00:00Z");
-        assert_eq!(format_date(&input), future_year.to_string());
-    }
-}
+mod tests;

@@ -22,16 +22,29 @@ mod status_bar;
 mod tasks;
 
 use super::{App, InputMode, MoveTarget, completion_to_circle};
+use crate::core::sanitize::strip_bidi_overrides;
 use crate::emoji::normalize_emoji_for_display;
 use crate::theme;
 
 use ratatui::{
     Frame,
+    buffer::Buffer,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, ListItem, Paragraph},
 };
+
+/// Take bidi embeddings, overrides and isolates out of a drawn frame. Titles
+/// and notes can carry them, and they would reorder the text after them, even
+/// in other panes. Letters and the marks right-to-left text uses stay.
+fn strip_bidi_controls(buf: &mut Buffer) {
+    for cell in &mut buf.content {
+        if let Some(symbol) = strip_bidi_overrides(cell.symbol()) {
+            cell.set_symbol(if symbol.is_empty() { " " } else { &symbol });
+        }
+    }
+}
 
 /// Leap-mode footer hint shown in place of the normal shortcut list while
 /// `;`-leap is active. Displays the typed prefix padded to 2 with `_`.
@@ -243,6 +256,8 @@ impl App {
         }
 
         self.render_emoji_picker_overlay(f);
+
+        strip_bidi_controls(f.buffer_mut());
     }
 
     /// The one-at-a-time overlay for the current input mode: the notes and

@@ -4,7 +4,8 @@
 //! Data models are in the `models` module.
 
 mod attachments;
-pub(crate) use attachments::{AttachmentMissing, DownloadLimit};
+pub(crate) use attachments::{AttachmentMissing, AttachmentTooLarge, DownloadLimit};
+mod body;
 mod export;
 pub(crate) use export::ExportBody;
 mod http;
@@ -18,6 +19,7 @@ pub(crate) mod wire;
 
 use crate::core::account::AccountStanding;
 use crate::core::entity::EntityKind;
+use crate::core::sanitize::sanitize_line;
 use crate::environment::Environment;
 use crate::models::{Area, Project, Tag, Task, User};
 use anyhow::{Context, Result};
@@ -230,7 +232,7 @@ impl Client {
             return Err(anyhow::anyhow!("{refused}"));
         }
 
-        resp.json()
+        body::read_short_json(resp)
             .await
             .context("Failed to parse Cognito login response")
     }
@@ -314,7 +316,7 @@ impl Client {
         // Missing fields default (see `SignOutEverywhereResult`), but a body
         // that isn't that object at all is an error, not a silent "0 sessions,
         // not signed out" that reads like the server's verdict.
-        let body = resp.text().await?;
+        let body = body::read_short_text(resp).await?;
         serde_json::from_str(&body).map_err(|e| {
             warn!("sign-out-everywhere: unreadable 200 body: {e}");
             anyhow::anyhow!("the server's reply couldn't be read")
@@ -337,7 +339,7 @@ impl Client {
             ));
         }
 
-        let user: User = resp.json().await?;
+        let user: User = body::read_json(resp).await?;
         Ok(user)
     }
 
@@ -412,12 +414,12 @@ impl Client {
             return Err(response_error("Fetch sync data", resp).await);
         }
 
-        let text = resp.text().await?;
+        let text = body::read_text(resp).await?;
         let sync_data: SyncData = match serde_json::from_str(&text) {
             Ok(d) => d,
             Err(e) => {
                 warn!("Failed to parse sync data: {e}");
-                debug!("Raw JSON: {}", &text[..text.len().min(500)]);
+                debug!("Raw JSON: {}", shown_body(&text));
                 return Err(anyhow::anyhow!("Failed to parse sync data: {e}"));
             }
         };
@@ -491,7 +493,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(response_error("empty trash", resp).await);
         }
-        let text = resp.text().await?;
+        let text = body::read_text(resp).await?;
         if text.trim().is_empty() {
             return Ok(EmptyTrashResult::default());
         }
@@ -513,7 +515,7 @@ impl Client {
             return Err(response_error(&format!("fetch changes since {since}"), resp).await);
         }
 
-        let text = resp.text().await?;
+        let text = body::read_text(resp).await?;
         let sync_data: SyncData = serde_json::from_str(&text)
             .with_context(|| format!("Failed to parse sync changes response since {since}"))?;
         Ok(sync_data)
@@ -548,8 +550,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(response_error("fetch billing summary", resp).await);
         }
-        let body: serde_json::Value = resp
-            .json()
+        let body: serde_json::Value = body::read_json(resp)
             .await
             .context("Failed to parse the billing summary")?;
         Ok(AccountStanding::from_billing(&body))
@@ -574,8 +575,7 @@ impl Client {
         if !resp.status().is_success() {
             return Err(response_error(&format!("upsert {entity_type}/{id}"), resp).await);
         }
-        let result: T = resp
-            .json()
+        let result: T = body::read_json(resp)
             .await
             .with_context(|| format!("Failed to parse upsert {entity_type}/{id} response"))?;
         Ok(result)
@@ -584,7 +584,7 @@ impl Client {
 
 async fn response_error(operation: &str, resp: reqwest::Response) -> anyhow::Error {
     let status = resp.status();
-    let body = match resp.text().await {
+    let body = match body::read_short_text(resp).await {
         Ok(text) => cap_response_body(&text),
         Err(e) => format!("<failed to read response body: {e}>"),
     };
@@ -615,6 +615,7 @@ pub(crate) struct HttpStatusError {
 
 impl std::fmt::Display for HttpStatusError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let operation = sanitize_line(&self.operation);
         if self.status == reqwest::StatusCode::UPGRADE_REQUIRED {
             // The server's minimum-version gate: say what to do, not the body.
             let minimum = serde_json::from_str::<serde_json::Value>(&self.body)
@@ -622,12 +623,11 @@ impl std::fmt::Display for HttpStatusError {
                 .and_then(|v| v.get("minimumVersion")?.as_str().map(str::to_string));
             write!(
                 f,
-                "{} failed: this version of the Irkless CLI ({}) is no longer supported; please upgrade",
-                self.operation,
+                "{operation} failed: this version of the Irkless CLI ({}) is no longer supported; please upgrade",
                 env!("CARGO_PKG_VERSION")
             )?;
             return match minimum {
-                Some(min) => write!(f, " to {min} or later"),
+                Some(min) => write!(f, " to {} or later", sanitize_line(&min)),
                 None => Ok(()),
             };
         }
@@ -635,14 +635,16 @@ impl std::fmt::Display for HttpStatusError {
             // Never followed (see `http`), so the body says nothing useful.
             return write!(
                 f,
-                "{} failed: the server answered with a redirect ({}), which the CLI does not follow",
-                self.operation, self.status
+                "{operation} failed: the server answered with a redirect ({}), which the CLI does not follow",
+                self.status
             );
         }
         write!(
             f,
             "{} failed: {}; response body: {}",
-            self.operation, self.status, self.body
+            operation,
+            self.status,
+            sanitize_line(&self.body)
         )
     }
 }
@@ -669,6 +671,12 @@ pub(crate) fn account_refusal(err: &anyhow::Error, is_read: bool) -> Option<Acco
         return None;
     }
     AccountStanding::from_refusal(&http.body, is_read)
+}
+
+/// A server's reply as shown in an error or the log: capped, on one line and
+/// without control characters.
+fn shown_body(body: &str) -> String {
+    sanitize_line(&cap_response_body(body))
 }
 
 fn cap_response_body(body: &str) -> String {

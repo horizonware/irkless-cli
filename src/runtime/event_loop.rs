@@ -25,7 +25,7 @@ use super::mutations::{
     MutationHandler, leave_exit_note, process_next_mutation_in, take_exit_note,
 };
 use super::transfer_ui::{TransferUi, TypedAhead, draw, next_event};
-use crate::app::{App, SyncStatus};
+use crate::app::{App, DECODE_THREAD, SyncStatus};
 use crate::core::keymap::Mod as KeyMod;
 use crate::store::Store;
 use crate::sync;
@@ -113,6 +113,8 @@ pub(crate) async fn run_event_loop(
         if app.reorder.server_reload_pending {
             let _ = reconcile_server_data_update(app, store.as_ref()).await;
         }
+
+        app.poll_image_preview(std::time::Instant::now());
 
         // After the reload, so the sweep judges the freshly merged rows.
         app.maybe_queue_auto_logbook(std::time::Instant::now(), chrono::Utc::now());
@@ -303,8 +305,9 @@ static BRACKETED_PASTE: AtomicBool = AtomicBool::new(false);
 /// on a tokio worker) panics while the TUI is up; the event loop reports it.
 static BACKGROUND_PANIC: AtomicBool = AtomicBool::new(false);
 
-/// Status line after a background panic. The only background task is the
-/// sync service, so that is what stopped.
+/// Status line after a background panic. The only background task besides the
+/// image preview (which reports its own failure) is the sync service, so that
+/// is what stopped.
 const SYNC_STOPPED: &str = "Sync stopped unexpectedly; restart Irkless (details in irkless.log)";
 
 /// Install, once, a panic hook. On the UI thread it hands the terminal back
@@ -333,7 +336,10 @@ fn install_panic_hook() {
                     "[panic] thread {} panicked at {location}: {message}",
                     thread.name().unwrap_or("<unnamed>")
                 );
-                BACKGROUND_PANIC.store(true, Ordering::Relaxed);
+                // A failed image decode costs one preview, not the sync.
+                if thread.name() != Some(DECODE_THREAD) {
+                    BACKGROUND_PANIC.store(true, Ordering::Relaxed);
+                }
                 return;
             }
             if on_tui_thread && tui_active {
