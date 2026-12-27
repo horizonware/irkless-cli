@@ -1,6 +1,9 @@
 //! `STORE_SHAPE`: rows cached by a build that dropped fields this one keeps
 //! (`occurrenceDate`, a rule's `exdates` / `stoppedAt`) take one full-snapshot
-//! resync, since a delta pull never resends an unchanged row.
+//! resync, since a delta pull never resends an unchanged row. An online
+//! launch's full fetch already marks the cache current (`launch.rs`
+//! `cache_full_snapshot`); this path covers a launch whose fetch was refused
+//! (a locked account) or whose merge failed.
 
 use super::*;
 use crate::core::sync_metadata::{PersistentSyncState, STORE_SHAPE};
