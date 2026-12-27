@@ -201,6 +201,8 @@ impl RemoteSyncApi for Client {
 pub(crate) struct SyncService {
     store: Arc<Mutex<Store>>,
     remote: Arc<dyn RemoteSyncApi>,
+    /// [`Self::load_state`] failed.
+    state_unknown: bool,
     last_etag: Option<String>,
     last_sync_time: Option<String>,
     /// Trash retention window last advertised by the server, if ever.
@@ -252,6 +254,7 @@ impl SyncService {
         Self {
             store,
             remote,
+            state_unknown: false,
             last_etag: None,
             last_sync_time: None,
             trash_retention_days: None,
@@ -290,7 +293,8 @@ impl SyncService {
         self
     }
 
-    /// Load persistent sync state from disk.
+    /// Load persistent sync state from disk. Nothing is synced before that
+    /// has worked: saving the defaults would lose what the file says.
     pub(crate) async fn load_state(&mut self) -> Result<()> {
         let store = self.store.lock().await;
         let state = store.load_sync_state()?;
@@ -308,6 +312,7 @@ impl SyncService {
         } else {
             0
         };
+        self.state_unknown = false;
         Ok(())
     }
 
@@ -323,6 +328,8 @@ impl SyncService {
             plans_enabled: self.plans_enabled,
             data_generation: self.data_generation,
             store_shape: self.store_shape,
+            // The store fills in whose data it is.
+            ..PersistentSyncState::default()
         })
     }
 
@@ -630,7 +637,8 @@ impl SyncService {
         info!("Sync service started ({SYNC_INTERVAL_SECS}s interval)");
 
         if let Err(e) = self.load_state().await {
-            warn!("Failed to load sync state: {e}");
+            warn!("Failed to load sync state: {e:#}");
+            self.state_unknown = true;
         }
 
         let mut changed = false;
@@ -707,15 +715,17 @@ impl SyncService {
         }
     }
 
-    /// One sync cycle: push local changes, then poll the status — a new rank
-    /// epoch hands over to the resync, a new `ETag` to the delta pull. A
-    /// lapsed account re-reads its standing first; a locked one stops there.
     async fn sync_cycle(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
-        self.push_and_pull(event_tx).await;
+        if self.may_sync().await {
+            self.push_and_pull(event_tx).await;
+        }
         self.report_session(event_tx);
         self.signal_set_aside(event_tx).await;
     }
 
+    /// One sync cycle: push local changes, then poll the status — a new rank
+    /// epoch hands over to the resync, a new `ETag` to the delta pull. A
+    /// lapsed account re-reads its standing first; a locked one stops there.
     async fn push_and_pull(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
         self.refresh_account(event_tx).await;
         if !self.account.allows_pull() {

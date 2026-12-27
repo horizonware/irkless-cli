@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 use super::{SyncEvent, SyncService};
 use crate::api::{HttpStatusError, session::SessionEnded};
 use crate::core::account::SessionLoss;
+use crate::store::OtherOwner;
 
 /// The one place that says which errors mean the session is over.
 pub(super) fn session_loss(err: &anyhow::Error) -> Option<SessionLoss> {
@@ -16,6 +17,9 @@ pub(super) fn session_loss(err: &anyhow::Error) -> Option<SessionLoss> {
             SessionEnded::SignedOut | SessionEnded::Refused => SessionLoss::SignedOut,
             SessionEnded::OtherAccount => SessionLoss::OtherAccount,
         });
+    }
+    if err.downcast_ref::<OtherOwner>().is_some() {
+        return Some(SessionLoss::OtherAccount);
     }
     err.downcast_ref::<HttpStatusError>()
         .filter(|e| e.status == reqwest::StatusCode::UNAUTHORIZED)
@@ -35,6 +39,35 @@ impl SyncService {
             warn!("[sync] session lock poisoned: {e}");
             e.into_inner()
         })
+    }
+
+    /// Whether the store may be read, pushed and merged into: it still holds
+    /// the data of the account it was opened for. The client makes the same
+    /// check of the sign-in before each request.
+    pub(super) async fn store_is_ours(&self) -> bool {
+        let checked = self.store.lock().await.guard().check();
+        checked.map_or_else(
+            |e| {
+                warn!("[sync] Nothing is synced: {e:#}");
+                self.note_session_error(&e);
+                false
+            },
+            |()| true,
+        )
+    }
+
+    /// Whose data this is must be known, and where the last sync got to.
+    pub(super) async fn may_sync(&mut self) -> bool {
+        if !self.store_is_ours().await {
+            return false;
+        }
+        if self.state_unknown
+            && let Err(e) = self.load_state().await
+        {
+            warn!("[sync] Nothing is synced: {e:#}");
+            return false;
+        }
+        true
     }
 
     /// Look at an error any sync request ended with.
