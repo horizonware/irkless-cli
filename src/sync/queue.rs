@@ -33,7 +33,7 @@ use crate::store::StoredEntity;
 
 /// A request that got no answer in time.
 #[derive(Debug)]
-pub(super) struct Stalled;
+pub(in crate::sync) struct Stalled;
 
 impl std::fmt::Display for Stalled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

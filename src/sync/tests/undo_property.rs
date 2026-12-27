@@ -147,7 +147,8 @@ impl ModelServer {
         self.catch_up(Some(&key));
         if fate == Fate::Late {
             self.late.lock().unwrap().push((key, body));
-            return std::future::pending().await;
+            // What a push pass makes of a request that never answers.
+            return Err(super::super::queue::Stalled.into());
         }
         let done = self.carry_out(key, body);
         tokio::task::yield_now().await;
@@ -371,7 +372,6 @@ impl Case {
         let store = Arc::new(Mutex::new(store));
         let mut service = SyncService::new(store.clone(), server.clone());
         service.plans_enabled = true;
-        service.request_timeout = std::time::Duration::from_micros(200);
         let (sync_cmd_tx, _rx) = mpsc::channel(1);
         let handler = StoreHandler {
             store,
