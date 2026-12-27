@@ -499,15 +499,26 @@ async fn run_direct_call(
     None
 }
 
-/// Keep `task_list.state.select` pointing at a valid row after the list shrank.
+/// Keep `task_list.state.select` on a valid row after the list shrank: in
+/// range, and on a selectable row (never a header, spacer or Forecast
+/// repeat). Steps back to the nearest selectable row first, then forward; a
+/// list with none keeps the clamped index.
 fn clamp_task_selection(app: &mut App) {
-    let items_len = app.get_grouped_tasks().len();
-    if let Some(sel) = app.task_list.state.selected()
-        && sel >= items_len
-    {
-        app.task_list
-            .state
-            .select(Some(items_len.saturating_sub(1)));
+    if let Some(sel) = app.task_list.state.selected() {
+        let items = app.get_grouped_tasks();
+        let grouped = app.status_grouping_active();
+        let selectable = |i: &usize| items[*i].is_selectable(grouped);
+        let at = sel.min(items.len().saturating_sub(1));
+        let at = if at < items.len() && selectable(&at) {
+            at
+        } else {
+            (0..at)
+                .rev()
+                .find(selectable)
+                .or_else(|| (at + 1..items.len()).find(selectable))
+                .unwrap_or(at)
+        };
+        app.task_list.state.select(Some(at));
     }
     app.update_info_items();
 }
@@ -882,5 +893,83 @@ mod tests {
             Some("Opened photo.png in the system viewer")
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// Bulk-trashing the bottom rows of Forecast must not park the cursor on
+    /// the trailing repeat (empty info pane, dead keys): the clamp steps to
+    /// the nearest real row, back first.
+    #[tokio::test]
+    async fn trashing_the_bottom_rows_never_parks_the_cursor_on_a_repeat() {
+        use crate::app::{DisplayItem, ForecastInterval, SidebarItem, SidebarView};
+        use crate::core::commands::BulkAction;
+        use serde_json::json;
+        let day = |n: i64| {
+            (chrono::Local::now().date_naive() + chrono::Duration::days(n))
+                .format("%Y-%m-%d")
+                .to_string()
+        };
+        let row = |v: serde_json::Value| -> Task { serde_json::from_value(v).unwrap() };
+        let mut app = App::new(
+            vec![],
+            vec![],
+            vec![
+                row(json!({"id": "keep", "title": "keep", "dueDate": day(0)})),
+                row(json!({"id": "b1", "title": "b1", "dueDate": day(1)})),
+                row(json!({"id": "b2", "title": "b2", "dueDate": day(1)})),
+                row(
+                    json!({"id": "s", "title": "s", "isTemplate": true, "isRecurring": true,
+                    "recurrence": {"repeatMode": "schedule", "rruleString": "FREQ=DAILY",
+                        "dateAnchor": "due_date", "dtstart": day(1), "until": day(1),
+                        "exdates": []}}),
+                ),
+            ],
+            vec![],
+            None,
+        );
+        app.sidebar.view = SidebarView::Forecast;
+        app.rebuild_sidebar();
+        app.sidebar.index = app
+            .sidebar
+            .items
+            .iter()
+            .position(|i| {
+                matches!(
+                    i,
+                    SidebarItem::ForecastInterval(ForecastInterval::Next14Days, _)
+                )
+            })
+            .expect("Next 14 Days row");
+        app.selected_column = 1;
+        let items = app.get_grouped_tasks();
+        let last_real = items
+            .iter()
+            .rposition(|i| matches!(i, DisplayItem::Task(t) if t.id == "b2"))
+            .expect("b2 listed");
+        assert!(
+            matches!(items.last(), Some(DisplayItem::Ghost(_))),
+            "a repeat trails the list"
+        );
+        app.task_list.state.select(Some(last_real));
+        let on_a_real_row = |app: &App| {
+            let at = app.task_list.state.selected().expect("a selection");
+            app.get_grouped_tasks()
+                .get(at)
+                .is_some_and(|i| i.is_selectable(false))
+        };
+
+        // A single trash (no sidebar rebuild): the clamp alone moves it.
+        app.enqueue_mutation(PendingMutation::TrashTask("b2".to_string()));
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(on_a_real_row(&app));
+        assert_eq!(app.focused_task_id().as_deref(), Some("b1"));
+
+        // A bulk trash of the bottom row: back to the row before it.
+        let trash = BulkAction::Trash {
+            batch_id: "batch".to_string(),
+        };
+        app.enqueue_mutation(PendingMutation::Bulk(trash, vec!["b1".to_string()]));
+        assert!(process_next_mutation(&mut app, &MockHandler).await);
+        assert!(on_a_real_row(&app));
+        assert_eq!(app.focused_task_id().as_deref(), Some("keep"));
     }
 }
