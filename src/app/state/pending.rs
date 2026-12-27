@@ -74,8 +74,8 @@ pub(crate) enum PendingMutation {
     ToggleFlag(String),
     DeleteArea(String, DeleteAreaMode),
     UpdateNotes(String, String),
-    /// An image preview 404'd: ask the server what became of the file.
-    ReconcileMissingAttachment(AttachParent, crate::models::Attachment),
+    /// An image preview 404'd: drop or keep the row, by what the server said.
+    ReconcileMissingAttachment(crate::core::attachments::MissingFile),
     /// Download an attachment and open it (`att-viewers`): the text viewer
     /// or the system viewer. A read: never queued offline, never undoable.
     OpenAttachment(AttachParent, crate::models::Attachment),

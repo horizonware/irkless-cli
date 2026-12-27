@@ -2,7 +2,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::*;
-use crate::api::test_server::{client_for, serve_nothing, serve_once, serve_raw};
+use crate::api::test_server::{client_for, serve_nothing, serve_once, serve_raw, serve_replies};
 use crate::graphics::Protocol;
 use crate::models::Task;
 
@@ -51,13 +51,13 @@ fn cached(app: &mut App, id: &str) {
 }
 
 /// Draw and poll as the event loop does until the preview has settled.
-async fn settle(app: &mut App, client: Option<&Arc<Client>>) -> Option<AttachParent> {
+async fn settle(app: &mut App, client: Option<&Arc<Client>>) -> Option<MissingFile> {
     let started = Instant::now();
     let mut missing = None;
     while started.elapsed() < Duration::from_secs(20) {
         draw(app);
-        if let Some((parent, _)) = app.poll_image_preview(Instant::now(), client, || CELL) {
-            missing = Some(parent);
+        if let Some(file) = app.poll_image_preview(Instant::now(), client, || CELL) {
+            missing = Some(file);
         }
         if matches!(
             app.image_preview.progress.stage,
@@ -165,10 +165,33 @@ async fn a_missing_file_is_reported_once() {
     let (base, _server) = serve_once("404 Not Found", "{}").await;
     let (client, _tokens) = client_for(base);
     let mut app = app(vec![attachment("a1", Some("a.jpg"), None)]);
-    let missing = settle(&mut app, Some(&Arc::new(client))).await;
-    assert_eq!(missing, Some(AttachParent::Task("t1".to_string())));
+    let missing = settle(&mut app, Some(&Arc::new(client))).await.unwrap();
+    assert_eq!(missing.parent, AttachParent::Task("t1".to_string()));
+    assert_eq!(missing.attachment.id, "a1");
+    assert!(missing.listed.is_none(), "the server is gone");
     let later = Instant::now() + Duration::from_secs(60);
     assert!(app.poll_image_preview(later, None, || CELL).is_none());
+}
+
+/// The parent is looked up by the download's task: the app only learns the
+/// answer, and has nothing left to wait for.
+#[tokio::test]
+async fn a_missing_file_comes_with_what_the_server_lists_now() {
+    let replies = vec![
+        ("404 Not Found", "{}"),
+        (
+            "200 OK",
+            r#"{"attachments":[{"id":"a2","filename":"b.jpg"}]}"#,
+        ),
+    ];
+    let (base, server) = serve_replies(replies).await;
+    let (client, _tokens) = client_for(base);
+    let mut app = app(vec![attachment("a1", Some("a.jpg"), None)]);
+    let missing = settle(&mut app, Some(&Arc::new(client))).await.unwrap();
+    let listed = missing.listed.expect("the server said");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "a2");
+    assert!(server.await.unwrap()[1].starts_with("GET /tasks/t1"));
 }
 
 #[tokio::test]

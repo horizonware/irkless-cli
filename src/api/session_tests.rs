@@ -327,7 +327,8 @@ async fn two_requests_at_once_share_one_refresh() {
     let (base, sent) = single_use_tokens(slow).await;
     let (client, _dir) = expired_client(base);
 
-    let (first, second) = tokio::join!(client.refresh_token_if_due(), client.refresh_token_if_due());
+    let (first, second) =
+        tokio::join!(client.refresh_token_if_due(), client.refresh_token_if_due());
 
     first.unwrap();
     second.expect("the first one's session is used");

@@ -461,9 +461,9 @@ async fn run_direct_call(
     mutation: PendingMutation,
 ) -> Option<PendingMutation> {
     match mutation {
-        PendingMutation::ReconcileMissingAttachment(parent, attachment) => app.apply_outcome(
+        PendingMutation::ReconcileMissingAttachment(missing) => app.apply_outcome(
             handler
-                .handle_missing_attachment(&app.mutation_context(), parent, attachment)
+                .handle_reconcile_missing_attachment(&app.mutation_context(), missing)
                 .await,
         ),
         PendingMutation::OpenAttachment(parent, attachment) => {

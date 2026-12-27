@@ -8,17 +8,23 @@ use tokio::sync::oneshot;
 
 use super::image_decode::MAX_PREVIEW_IMAGE_BYTES;
 use crate::api::{AttachmentMissing, AttachmentTooLarge, Client, DownloadLimit};
+use crate::core::attachments::AttachParent;
+use crate::models::Attachment;
 
 /// Nobody asked for the file, so it waits less than an explicit open does:
 /// this long for the server or between two chunks, and [`DEADLINE`] in all.
 const STALL: Duration = Duration::from_secs(10);
 const DEADLINE: Duration = Duration::from_secs(30);
 
+/// How long the server may take to say what became of a missing file.
+const LOOKUP: Duration = Duration::from_secs(10);
+
 /// Why there are no bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum Failure {
-    /// The server has no such file (404).
-    Missing,
+    /// The server has no such file (404). What it lists for the parent now,
+    /// if it said so.
+    Missing(Option<Vec<Attachment>>),
     TooLarge,
     Other,
 }
@@ -30,11 +36,16 @@ pub(crate) struct PreviewDownload {
 }
 
 impl PreviewDownload {
-    pub(super) fn start(client: Arc<Client>, id: String) -> Self {
+    pub(super) fn start(client: Arc<Client>, parent: AttachParent, id: String) -> Self {
         let (tx, done) = oneshot::channel();
         let (stop, stopped) = oneshot::channel();
         tokio::spawn(async move {
-            if let Some(result) = run(&client, &id, stopped).await {
+            let stopped = async {
+                // Dropping the sender is the signal.
+                let _ = stopped.await;
+            };
+            let call = fetch(&client, &parent, &id);
+            if let Some(result) = client.run_until(call, stopped).await {
                 // Nobody waiting any more is fine.
                 let _ = tx.send(result);
             }
@@ -52,30 +63,16 @@ impl PreviewDownload {
     }
 }
 
-/// `None`: stopped. A token refresh the download needed is never cut short,
-/// or the new token would be lost: it stops once that is saved.
-async fn run(
-    client: &Client,
-    id: &str,
-    stopped: oneshot::Receiver<()>,
-) -> Option<Result<Vec<u8>, Failure>> {
-    let mut download = std::pin::pin!(fetch(client, id, STALL, DEADLINE));
-    tokio::select! {
-        result = &mut download => return Some(result),
-        _ = stopped => {}
+async fn fetch(client: &Client, parent: &AttachParent, id: &str) -> Result<Vec<u8>, Failure> {
+    match download(client, id, STALL, DEADLINE).await {
+        Err(Failure::Missing(_)) => Err(Failure::Missing(listed(client, parent, LOOKUP).await)),
+        result => result,
     }
-    while client.is_refreshing() {
-        tokio::select! {
-            result = &mut download => return Some(result),
-            () = tokio::time::sleep(Duration::from_millis(20)) => {}
-        }
-    }
-    None
 }
 
 /// At most [`MAX_PREVIEW_IMAGE_BYTES`], each wait bounded by `stall` and the
 /// whole by `deadline`.
-async fn fetch(
+async fn download(
     client: &Client,
     id: &str,
     stall: Duration,
@@ -83,17 +80,37 @@ async fn fetch(
 ) -> Result<Vec<u8>, Failure> {
     let limit = DownloadLimit::Refuse(MAX_PREVIEW_IMAGE_BYTES);
     let call = client.download_attachment(id, limit, stall);
-    match tokio::time::timeout(deadline, call).await {
-        Ok(Ok(download)) => Ok(download.bytes),
-        Ok(Err(e)) if e.is::<AttachmentMissing>() => Err(Failure::Missing),
-        Ok(Err(e)) if e.is::<AttachmentTooLarge>() => Err(Failure::TooLarge),
-        Ok(Err(e)) => {
+    match client.run_until(call, tokio::time::sleep(deadline)).await {
+        Some(Ok(download)) => Ok(download.bytes),
+        Some(Err(e)) if e.is::<AttachmentMissing>() => Err(Failure::Missing(None)),
+        Some(Err(e)) if e.is::<AttachmentTooLarge>() => Err(Failure::TooLarge),
+        Some(Err(e)) => {
             log::warn!("Failed to fetch attachment {id} for its preview: {e:#}");
             Err(Failure::Other)
         }
-        Err(_) => {
+        None => {
             log::warn!("Fetching attachment {id} for its preview took too long");
             Err(Failure::Other)
+        }
+    }
+}
+
+/// The attachments `parent` has on the server. `None`: it didn't say in time.
+async fn listed(
+    client: &Client,
+    parent: &AttachParent,
+    limit: Duration,
+) -> Option<Vec<Attachment>> {
+    let call = client.parent_attachments(parent);
+    match client.run_until(call, tokio::time::sleep(limit)).await {
+        Some(Ok(list)) => Some(list),
+        Some(Err(e)) => {
+            log::warn!("Attachment refresh failed: {e:#}");
+            None
+        }
+        None => {
+            log::warn!("Attachment refresh took too long");
+            None
         }
     }
 }
@@ -101,7 +118,9 @@ async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::test_server::{client_for, serve_nothing, serve_raw};
+    use crate::api::test_server::{
+        client_for, expired_client_for, serve_nothing, serve_raw, serve_status_after, token_of,
+    };
 
     #[tokio::test]
     async fn a_download_past_the_size_limit_is_refused() {
@@ -109,8 +128,8 @@ mod tests {
         response.resize(response.len() + MAX_PREVIEW_IMAGE_BYTES + 1, 0);
         let (base, _server) = serve_raw(response).await;
         let (client, _tokens) = client_for(base);
-        let result = fetch(&client, "a1", STALL, DEADLINE).await;
-        assert_eq!(result, Err(Failure::TooLarge));
+        let result = download(&client, "a1", STALL, DEADLINE).await;
+        assert!(matches!(result, Err(Failure::TooLarge)), "{result:?}");
     }
 
     #[tokio::test]
@@ -131,19 +150,58 @@ mod tests {
         });
         let (client, _tokens) = client_for(format!("http://{addr}"));
         let (stall, deadline) = (Duration::from_secs(5), Duration::from_millis(300));
-        let result = fetch(&client, "a1", stall, deadline).await;
-        assert_eq!(result, Err(Failure::Other));
+        let result = download(&client, "a1", stall, deadline).await;
+        assert!(matches!(result, Err(Failure::Other)), "{result:?}");
         assert!(!server.is_finished(), "given up while it still dripped");
         server.abort();
     }
 
     #[tokio::test]
-    async fn stopping_ends_a_download_at_once() {
+    async fn dropping_it_ends_the_download_at_once() {
         let (base, _server) = serve_nothing().await;
         let (client, _tokens) = client_for(base);
-        let (stop, stopped) = oneshot::channel();
-        drop(stop);
-        let ended = tokio::time::timeout(Duration::from_secs(5), run(&client, "a1", stopped));
-        assert_eq!(ended.await.unwrap(), None);
+        let client = Arc::new(client);
+        let parent = AttachParent::Task("t1".to_string());
+        drop(PreviewDownload::start(
+            Arc::clone(&client),
+            parent,
+            "a1".to_string(),
+        ));
+        // The task lets go of the client when it ends.
+        for _ in 0..500 {
+            if Arc::strong_count(&client) == 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("still running");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_say_what_became_of_a_file_is_not_waited_for() {
+        let (base, _server) = serve_nothing().await;
+        let (client, _tokens) = client_for(base);
+        let parent = AttachParent::Task("t1".to_string());
+        let asked = listed(&client, &parent, Duration::from_millis(50));
+        let answer = tokio::time::timeout(Duration::from_secs(20), asked).await;
+        assert!(answer.expect("it is bounded").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_deadline_waits_for_a_token_refresh_to_be_saved() {
+        let reply = r#"{"access_token":"fresh","expires_in":3600}"#;
+        let (base, received, answer) = serve_status_after("200 OK", reply).await;
+        let (client, _tokens) = expired_client_for(base);
+        let deadline = Duration::from_millis(100);
+        let (result, ()) = tokio::join!(download(&client, "a1", STALL, deadline), async {
+            received.await.unwrap();
+            tokio::time::sleep(deadline * 4).await;
+            answer.send(()).unwrap();
+        });
+        assert!(
+            matches!(result, Err(Failure::Other)),
+            "too late for the image"
+        );
+        assert_eq!(token_of(&client).as_deref(), Some("fresh"));
     }
 }

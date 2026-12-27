@@ -7,12 +7,14 @@
 //! account, this client is finished: it neither refreshes nor writes. Its stale session stays in memory on purpose, so every later
 //! request is refused the same way instead of loading whoever signed in next.
 
+use super::http::AUTH_TIMEOUT;
 use super::token_store::{AuthSession, Stored};
 use super::wire::CognitoLoginResponse;
 use super::{Client, body, shown_body};
 use crate::environment::Environment;
 use anyhow::Result;
 use log::{debug, info, warn};
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -24,6 +26,14 @@ const REFRESH_MARGIN_SECS: i64 = 120;
 /// process that used it first may not have saved the new one yet. If it takes
 /// longer, the next request finds it.
 const REPLACEMENT_WAIT: Duration = Duration::from_secs(2);
+
+/// The longest one refresh can take, with some to spare.
+const REFRESH_LIMIT: Duration = AUTH_TIMEOUT
+    .saturating_add(REPLACEMENT_WAIT)
+    .saturating_add(Duration::from_secs(3));
+
+/// Pause between two looks at a running refresh.
+const REFRESH_PAUSE: Duration = Duration::from_millis(20);
 
 /// How often one request follows a session another process keeps replacing.
 const MAX_ADOPTIONS: usize = 3;
@@ -143,6 +153,41 @@ impl Client {
     /// refresh's own timeout.
     pub(crate) fn is_refreshing(&self) -> bool {
         self.refreshing.load(Ordering::Relaxed) > 0
+    }
+
+    /// Run `call`, a request through this client, until it is done or `stop`
+    /// is. `None`: stopped, and `call` was dropped, but not before a refresh
+    /// it needed was saved.
+    pub(crate) async fn run_until<T>(
+        &self,
+        call: impl Future<Output = T>,
+        stop: impl Future<Output = ()>,
+    ) -> Option<T> {
+        let mut call = pin!(call);
+        tokio::select! {
+            biased;
+            done = &mut call => return Some(done),
+            () = stop => {}
+        }
+        while self.is_refreshing() {
+            tokio::select! {
+                done = &mut call => return Some(done),
+                () = tokio::time::sleep(REFRESH_PAUSE) => {}
+            }
+        }
+        None
+    }
+
+    /// Wait for a running refresh to end, before the program does. Bounded.
+    pub(crate) async fn refresh_finished(&self) {
+        let ended = async {
+            while self.is_refreshing() {
+                tokio::time::sleep(REFRESH_PAUSE).await;
+            }
+        };
+        if tokio::time::timeout(REFRESH_LIMIT, ended).await.is_err() {
+            warn!("A token refresh is still running after {REFRESH_LIMIT:?}; not waiting for it");
+        }
     }
 
     /// The account whose stored session the server refused to renew.

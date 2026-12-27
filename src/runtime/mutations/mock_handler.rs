@@ -87,6 +87,14 @@ impl MutationHandler for MockHandler {
         None
     }
 
+    async fn handle_reconcile_missing_attachment(
+        &self,
+        _ctx: &MutationContext,
+        _missing: crate::core::attachments::MissingFile,
+    ) -> MutationOutcome {
+        MutationOutcome::default()
+    }
+
     async fn handle_missing_attachment(
         &self,
         _ctx: &MutationContext,

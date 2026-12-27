@@ -22,7 +22,7 @@ use super::preview_download::{Failure, PreviewDownload};
 use crate::api::Client;
 use crate::app::App;
 use crate::app::attachments::preview_cache_key;
-use crate::core::attachments::AttachParent;
+use crate::core::attachments::{AttachParent, MissingFile};
 use crate::models::Attachment;
 
 /// How long the cursor rests on an attachment before anything is fetched.
@@ -87,14 +87,14 @@ fn is_previewable_image_attachment(attachment: &Attachment) -> bool {
 
 impl App {
     /// Move the preview on; never waits. `cell` gives a cell's size in pixels.
-    /// Returns the attachment and its parent when the server has no such file,
-    /// for the caller to reconcile.
+    /// Returns an attachment whose file the server doesn't have, for the caller
+    /// to reconcile.
     pub(crate) fn poll_image_preview(
         &mut self,
         now: Instant,
         client: Option<&Arc<Client>>,
         cell: impl FnOnce() -> (u16, u16),
-    ) -> Option<(AttachParent, Attachment)> {
+    ) -> Option<MissingFile> {
         let protocol = self.image_preview.protocol?;
         let selected = self.selected_attachment().filter(|(_, attachment)| {
             attachment.expired_at.is_none() && is_previewable_image_attachment(attachment)
@@ -117,7 +117,7 @@ impl App {
         let (target, (parent, attachment)) = (target?, selected?);
         let next = match &mut self.image_preview.progress.stage {
             Stage::Resting(since) if now.saturating_duration_since(*since) >= REST => {
-                self.load_image(&target, &attachment, client)
+                self.load_image(&target, &parent, &attachment, client)
             }
             Stage::Loading(download) => match download.poll()? {
                 Ok(bytes) => {
@@ -125,9 +125,13 @@ impl App {
                     self.image_preview.cache.insert(key, bytes.clone());
                     self.decode_image(&target, bytes)
                 }
-                Err(Failure::Missing) => {
+                Err(Failure::Missing(listed)) => {
                     self.image_preview.progress.stage = Stage::Failed(None);
-                    return Some((parent, attachment));
+                    return Some(MissingFile {
+                        parent,
+                        attachment,
+                        listed,
+                    });
                 }
                 Err(Failure::TooLarge) => Stage::Failed(Some(TOO_LARGE)),
                 Err(Failure::Other) => Stage::Failed(Some(NOT_LOADED)),
@@ -145,6 +149,7 @@ impl App {
     fn load_image(
         &mut self,
         target: &Target,
+        parent: &AttachParent,
         attachment: &Attachment,
         client: Option<&Arc<Client>>,
     ) -> Stage {
@@ -159,6 +164,7 @@ impl App {
         client.map_or(Stage::Failed(None), |client| {
             Stage::Loading(PreviewDownload::start(
                 Arc::clone(client),
+                parent.clone(),
                 target.id.clone(),
             ))
         })

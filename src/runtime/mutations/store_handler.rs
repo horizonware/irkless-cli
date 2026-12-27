@@ -510,6 +510,14 @@ impl MutationHandler for StoreHandler {
         self.client.as_ref()
     }
 
+    async fn handle_reconcile_missing_attachment(
+        &self,
+        _ctx: &MutationContext,
+        missing: crate::core::attachments::MissingFile,
+    ) -> MutationOutcome {
+        self.reconcile_missing_attachment(missing).await
+    }
+
     async fn handle_missing_attachment(
         &self,
         _ctx: &MutationContext,

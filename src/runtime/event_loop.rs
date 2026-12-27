@@ -32,11 +32,33 @@ use crate::graphics::detect::KeyboardProbe;
 use crate::store::Store;
 use crate::sync;
 
-/// Unified TUI event loop shared by API, store, and mock modes.
-/// Inlines the crossterm event poll so sync events are checked each cycle.
-pub(crate) async fn run_event_loop(
+/// Unified TUI event loop shared by API, store, and mock modes. However it
+/// ends, a token refresh a preview still needs is saved first.
+pub(crate) async fn run_event_loop<W: io::Write>(
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    handler: &dyn MutationHandler,
+    sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
+    store: Option<Arc<Mutex<Store>>>,
+) -> Result<()> {
+    let result = run_until_quit(app, terminal, handler, sync_event_rx, store).await;
+    wind_down(app, handler).await;
+    result
+}
+
+/// Stop what runs in the background. A stopped download may still be saving a
+/// new sign-in, which must not be lost.
+async fn wind_down(app: &mut App, handler: &dyn MutationHandler) {
+    app.stop_image_preview();
+    if let Some(client) = handler.image_client() {
+        client.refresh_finished().await;
+    }
+}
+
+/// Inlines the crossterm event poll so sync events are checked each cycle.
+async fn run_until_quit<W: io::Write>(
+    app: &mut App,
+    terminal: &mut Terminal<CrosstermBackend<W>>,
     handler: &dyn MutationHandler,
     mut sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
     store: Option<Arc<Mutex<Store>>>,
@@ -48,14 +70,7 @@ pub(crate) async fn run_event_loop(
     const REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
     let mut last_full_redraw = std::time::Instant::now();
     let no_color = crate::theme::no_color::no_color_from_env();
-    // Attachment files a crashed run left for the system viewer.
-    let swept = app.attach.files.sweep_stale(
-        crate::app::attachments::temp::STALE_AFTER,
-        std::time::SystemTime::now(),
-    );
-    if swept > 0 {
-        log::info!("Removed {swept} stale attachment temp dir(s)");
-    }
+    sweep_stale_attachments(app);
 
     let mut late_reply = use_image_support(app);
     let mut screen = Screen::new(terminal, no_color);
@@ -78,39 +93,7 @@ pub(crate) async fn run_event_loop(
         // --- Check for sync events (non-blocking) ---
         if let Some(ref mut rx) = sync_event_rx {
             while let Ok(event) = rx.try_recv() {
-                match event {
-                    sync::SyncEvent::ServerDataUpdated => {
-                        let _ = reconcile_server_data_update(app, store.as_ref()).await;
-                    }
-                    sync::SyncEvent::StoreCurrent => app.note_store_current(),
-                    sync::SyncEvent::TagRejected(message) => {
-                        app.undo.feedback = Some(format!("Server refused the tag: {message}"));
-                    }
-                    sync::SyncEvent::AccountStanding(standing) => {
-                        let was_grace = app.sync.account.in_grace();
-                        app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {
-                            if was_grace {
-                                "Payment received: your subscription is active".to_string()
-                            } else {
-                                "Subscription active: editing and sync are back".to_string()
-                            }
-                        }));
-                        app.sync.account = standing;
-                    }
-                    sync::SyncEvent::PushComplete { synced, failed } => {
-                        if failed > 0 {
-                            warn!("[event-loop] Push complete: {synced} synced, {failed} failed");
-                        } else {
-                            debug!("[event-loop] Push complete: {synced} synced");
-                        }
-                        app.sync.in_flight = false;
-                        app.sync.status = if failed > 0 {
-                            SyncStatus::Failed
-                        } else {
-                            SyncStatus::Synced
-                        };
-                    }
-                }
+                apply_sync_event(app, store.as_ref(), event).await;
             }
         }
 
@@ -119,12 +102,8 @@ pub(crate) async fn run_event_loop(
         }
 
         let now = std::time::Instant::now();
-        if let Some((parent, attachment)) =
-            app.poll_image_preview(now, handler.image_client(), cell_pixels)
-        {
-            app.enqueue_mutation(PendingMutation::ReconcileMissingAttachment(
-                parent, attachment,
-            ));
+        if let Some(missing) = app.poll_image_preview(now, handler.image_client(), cell_pixels) {
+            app.enqueue_mutation(PendingMutation::ReconcileMissingAttachment(missing));
         }
 
         // After the reload, so the sweep judges the freshly merged rows.
@@ -137,24 +116,7 @@ pub(crate) async fn run_event_loop(
                     if late_reply
                         .as_mut()
                         .is_some_and(|late| late.swallows(&key, std::time::Instant::now())) => {}
-                Event::Key(key) if typed_ahead.swallows(&key, std::time::Instant::now()) => {}
-                Event::Key(key) => {
-                    let before = app.view_key();
-                    route_key_event(app, key);
-                    app.note_view_after_key(&before, &key);
-                }
-                Event::Mouse(mouse) => {
-                    let before = app.view_key();
-                    let nav_before = app.nav_key();
-                    app.handle_mouse_event(mouse);
-                    app.note_navigation(&nav_before);
-                    app.note_view_after_mouse(&before, &mouse);
-                }
-                // Bracketed paste: the text arrives whole and is inserted as
-                // text, never replayed as keys (a paste in Normal mode must
-                // not run commands). It changes no view, so none is recorded.
-                Event::Paste(text) => app.handle_paste(&text),
-                _ => {}
+                event => apply_input(app, &mut typed_ahead, event),
             }
         }
 
@@ -171,16 +133,83 @@ pub(crate) async fn run_event_loop(
 
         if app.loop_flags.should_quit && !app.has_pending_mutations() {
             leave_exit_note(app);
-            break;
+            return Ok(());
         }
     }
-    app.stop_image_preview();
-    // A stopped download may still be saving a new sign-in; that has its own
-    // time limit.
-    while handler.image_client().is_some_and(|c| c.is_refreshing()) {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+}
+
+/// Attachment files a crashed run left for the system viewer.
+fn sweep_stale_attachments(app: &App) {
+    let swept = app.attach.files.sweep_stale(
+        crate::app::attachments::temp::STALE_AFTER,
+        std::time::SystemTime::now(),
+    );
+    if swept > 0 {
+        log::info!("Removed {swept} stale attachment temp dir(s)");
     }
-    Ok(())
+}
+
+async fn apply_sync_event(
+    app: &mut App,
+    store: Option<&Arc<Mutex<Store>>>,
+    event: sync::SyncEvent,
+) {
+    match event {
+        sync::SyncEvent::ServerDataUpdated => {
+            let _ = reconcile_server_data_update(app, store).await;
+        }
+        sync::SyncEvent::StoreCurrent => app.note_store_current(),
+        sync::SyncEvent::TagRejected(message) => {
+            app.undo.feedback = Some(format!("Server refused the tag: {message}"));
+        }
+        sync::SyncEvent::AccountStanding(standing) => {
+            let was_grace = app.sync.account.in_grace();
+            app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {
+                if was_grace {
+                    "Payment received: your subscription is active".to_string()
+                } else {
+                    "Subscription active: editing and sync are back".to_string()
+                }
+            }));
+            app.sync.account = standing;
+        }
+        sync::SyncEvent::PushComplete { synced, failed } => {
+            if failed > 0 {
+                warn!("[event-loop] Push complete: {synced} synced, {failed} failed");
+            } else {
+                debug!("[event-loop] Push complete: {synced} synced");
+            }
+            app.sync.in_flight = false;
+            app.sync.status = if failed > 0 {
+                SyncStatus::Failed
+            } else {
+                SyncStatus::Synced
+            };
+        }
+    }
+}
+
+fn apply_input(app: &mut App, typed_ahead: &mut TypedAhead, event: Event) {
+    match event {
+        Event::Key(key) if typed_ahead.swallows(&key, std::time::Instant::now()) => {}
+        Event::Key(key) => {
+            let before = app.view_key();
+            route_key_event(app, key);
+            app.note_view_after_key(&before, &key);
+        }
+        Event::Mouse(mouse) => {
+            let before = app.view_key();
+            let nav_before = app.nav_key();
+            app.handle_mouse_event(mouse);
+            app.note_navigation(&nav_before);
+            app.note_view_after_mouse(&before, &mouse);
+        }
+        // Bracketed paste: the text arrives whole and is inserted as
+        // text, never replayed as keys (a paste in Normal mode must
+        // not run commands). It changes no view, so none is recorded.
+        Event::Paste(text) => app.handle_paste(&text),
+        _ => {}
+    }
 }
 
 /// Quit waits for the queue to drain so no write is lost, but a queued read
@@ -564,6 +593,50 @@ mod tests {
         assert_eq!(app.undo.feedback.as_deref(), Some(SYNC_STOPPED));
         assert_eq!(app.sync.status, SyncStatus::Failed);
         assert!(!BACKGROUND_PANIC.load(Ordering::Relaxed), "reported once");
+    }
+
+    /// A terminal that has gone away.
+    struct Gone;
+
+    impl io::Write for Gone {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_token_refresh_is_saved_even_when_the_loop_fails() {
+        use crate::api::test_server::{expired_client_for, serve_status_after, token_of};
+        let reply = r#"{"access_token":"fresh","expires_in":3600}"#;
+        let (base, received, answer) = serve_status_after("200 OK", reply).await;
+        let (client, _tokens) = expired_client_for(base);
+        let client = Arc::new(client);
+        let tmp = TempDir::new().unwrap();
+        let handler = crate::runtime::StoreHandler {
+            store: Arc::new(Mutex::new(Store::new_at(tmp.path().to_path_buf()).unwrap())),
+            sync_cmd_tx: mpsc::channel(1).0,
+            client: Some(Arc::clone(&client)),
+        };
+        let refresh = Arc::clone(&client);
+        tokio::spawn(async move { refresh.refresh_token_if_due().await });
+        received.await.unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            answer.send(()).unwrap();
+        });
+
+        let options = ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
+        };
+        let mut terminal = Terminal::with_options(CrosstermBackend::new(Gone), options).unwrap();
+        let ended = run_event_loop(&mut blank_app(), &mut terminal, &handler, None, None).await;
+
+        assert!(ended.is_err(), "the terminal is gone");
+        assert_eq!(token_of(&client).as_deref(), Some("fresh"));
     }
 
     /// `Enter` on an attachment then `q`: the queued open is a read, so

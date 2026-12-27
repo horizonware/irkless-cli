@@ -1,6 +1,6 @@
 //! Attachment upload / delete (`add-cli-attachments`): the network call and
 //! the cache write, outside the `ChangeSet` path. Also the reconcile after a
-//! preview download 404s.
+//! download 404s.
 //!
 //! No undo entry (the server hard-deletes, and undoing an upload would
 //! destroy the file), no sync-race guard, nothing queued when offline. The
@@ -15,7 +15,7 @@ use crate::api::Client;
 use crate::app::attachments::path::check_file;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{MutationContext, MutationOutcome, UiEffect};
-use crate::core::attachments::{AttachParent, guard};
+use crate::core::attachments::{AttachParent, MissingFile, guard};
 use crate::core::sanitize::sanitize_line;
 use crate::core::workspace::WorkspaceData;
 use crate::models::{Attachment, Project, Task};
@@ -154,31 +154,51 @@ impl StoreHandler {
         }
     }
 
-    /// The preview download 404'd. Ask the server for the parent's current
-    /// list rather than guess: gone there means it was removed on another
-    /// device before sync caught up, so drop it from the cache; still listed
-    /// means the row outlived its stored file, so keep it and say so.
+    /// A download 404'd. Ask the server for the parent's current list rather
+    /// than guess, then [`Self::reconcile_missing_attachment`].
     pub(crate) async fn reconcile_missing_attachment_with(
         &self,
         api: &dyn AttachmentApi,
         parent: AttachParent,
         attachment: Attachment,
     ) -> MutationOutcome {
+        let listed = api
+            .parent_attachments(&parent)
+            .await
+            .inspect_err(|e| log::warn!("Attachment refresh failed: {e:#}"))
+            .ok();
+        self.reconcile_missing_attachment(MissingFile {
+            parent,
+            attachment,
+            listed,
+        })
+        .await
+    }
+
+    /// Not listed any more means the file was removed on another device before
+    /// sync caught up, so drop it from the cache; still listed means the row
+    /// outlived its stored file, so keep it and say so.
+    pub(super) async fn reconcile_missing_attachment(
+        &self,
+        missing: MissingFile,
+    ) -> MutationOutcome {
+        let MissingFile {
+            parent,
+            attachment,
+            listed,
+        } = missing;
         let name = display_name(&attachment);
         let mut effects = Vec::new();
-        let feedback = match api.parent_attachments(&parent).await {
-            Ok(list) if list.iter().all(|a| a.id != attachment.id) => {
+        let feedback = match listed {
+            Some(list) if list.iter().all(|a| a.id != attachment.id) => {
                 let id = attachment.id.clone();
                 self.patch_parent_attachments(&parent, move |list| list.retain(|a| a.id != id))
                     .await;
                 effects.push(UiEffect::CacheAttachmentRemoved(parent, attachment.id));
                 Feedback::AttachmentRemovedElsewhere(name)
             }
-            Ok(_) => Feedback::AttachmentFileMissing(name),
-            Err(e) => {
-                log::warn!("Attachment refresh failed: {e:#}");
-                Feedback::AttachmentLoadFailed(name)
-            }
+            Some(_) => Feedback::AttachmentFileMissing(name),
+            None => Feedback::AttachmentLoadFailed(name),
         };
         MutationOutcome {
             feedback: Some(feedback),

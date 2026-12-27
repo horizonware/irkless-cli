@@ -54,7 +54,13 @@ pub(crate) trait MutationHandler {
     ) -> MutationOutcome;
     /// The client image previews download through; `None` = no previews.
     fn image_client(&self) -> Option<&Arc<Client>>;
-    /// An image preview 404'd: reconcile the attachment with the server.
+    /// A file is missing on the server, which has said what it lists now.
+    async fn handle_reconcile_missing_attachment(
+        &self,
+        ctx: &MutationContext,
+        missing: crate::core::attachments::MissingFile,
+    ) -> MutationOutcome;
+    /// An open or a save 404'd: ask the server, then reconcile.
     async fn handle_missing_attachment(
         &self,
         ctx: &MutationContext,
