@@ -180,7 +180,7 @@ async fn a_refused_row_that_cannot_be_set_aside_stays_dirty() {
 
     let tally = service.push_changes(&tx).await.unwrap();
 
-    assert_eq!((tally.failed, tally.rejected), (1, 0));
+    assert_eq!((tally.refused, tally.rejected), (1, 0));
     let dirty = service
         .store
         .lock()
@@ -214,5 +214,105 @@ async fn the_client_refuses_an_incomplete_full_snapshot() {
         let (client, _tokens) = crate::api::test_server::client_for(base);
         let snapshot = RemoteSyncApi::fetch_full_snapshot(&client).await;
         assert_eq!(snapshot.is_ok(), accepted, "{body}");
+    }
+}
+
+const GONE_ID: &str = "44444444-4444-4444-8444-444444444444";
+
+/// A poll reporting a new data generation, with two edited tasks pending:
+/// one the snapshot has, one it lacks. Both pushes answer `status`.
+async fn pending_over_a_new_generation(
+    remote: &Arc<MockRemote>,
+    status: Option<StatusCode>,
+) -> (SyncService, TempDir) {
+    let (mut service, tmp) = harness(remote.clone());
+    service.data_generation = Some(1);
+    *remote.data_generation.lock().unwrap() = Some(2);
+    remote.full_snapshot.lock().unwrap().tasks = vec![task(TASK_ID, "Server")];
+    {
+        let store = service.store.lock().await;
+        store
+            .merge_snapshot(vec![task(TASK_ID, "Server"), task(GONE_ID, "Server")])
+            .unwrap();
+        for id in [TASK_ID, GONE_ID] {
+            store
+                .update_entity::<Task>(id, |t| t.title = format!("Edited {id}"))
+                .unwrap();
+            if let Some(status) = status {
+                refuse(remote, id, status);
+            }
+        }
+    }
+    (service, tmp)
+}
+
+#[tokio::test]
+async fn refused_rows_do_not_hold_a_resync_back_and_are_not_lost() {
+    for status in [StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY] {
+        let remote = Arc::new(MockRemote::default());
+        let (mut service, _tmp) = pending_over_a_new_generation(&remote, Some(status)).await;
+        let (tx, mut rx) = mpsc::channel(16);
+
+        service.sync_cycle(&tx).await;
+
+        assert_eq!(service.data_generation, Some(2), "{status}: resynced");
+        let dirty = service
+            .store
+            .lock()
+            .await
+            .get_needing_sync::<Task>()
+            .unwrap();
+        assert_eq!(dirty.len(), 1, "the row the server has keeps its edit");
+        assert_eq!(dirty[0].entity.title, format!("Edited {TASK_ID}"));
+        let records = set_aside(&service).await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["row"]["title"], format!("Edited {GONE_ID}"));
+        assert_eq!(notices(&mut rx).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_row_does_not_hold_a_resync_back_and_is_not_lost() {
+    let remote = Arc::new(MockRemote::default());
+    let (mut service, _tmp) = pending_over_a_new_generation(&remote, None).await;
+    let too_long = "x".repeat(300);
+    service
+        .store
+        .lock()
+        .await
+        .update_entity::<Task>(GONE_ID, |t| t.title.clone_from(&too_long))
+        .unwrap();
+    let (tx, _rx) = mpsc::channel(16);
+
+    service.sync_cycle(&tx).await;
+
+    assert_eq!(service.data_generation, Some(2));
+    assert_eq!(set_aside(&service).await[0]["row"]["title"], too_long);
+}
+
+#[tokio::test]
+async fn a_push_that_may_still_get_through_holds_the_resync_back() {
+    for status in [
+        StatusCode::UNAUTHORIZED,
+        StatusCode::PAYMENT_REQUIRED,
+        StatusCode::CONFLICT,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        let remote = Arc::new(MockRemote::default());
+        let (mut service, _tmp) = pending_over_a_new_generation(&remote, Some(status)).await;
+        let (tx, _rx) = mpsc::channel(16);
+
+        service.sync_cycle(&tx).await;
+
+        assert_eq!(service.data_generation, Some(1), "{status}: deferred");
+        assert_eq!(*remote.full_fetches.lock().unwrap(), 0, "{status}");
+        assert!(
+            remote.fetch_since.lock().unwrap().is_empty(),
+            "{status}: no delta over a pending resync"
+        );
+        let store = service.store.lock().await;
+        assert_eq!(store.get_needing_sync::<Task>().unwrap().len(), 2);
     }
 }

@@ -309,10 +309,13 @@ impl SyncService {
     /// Full resync, for a new rank epoch and / or data generation, or rows
     /// cached in an older [`STORE_SHAPE`]: freeze
     /// rank generation → push every pending change → only once that landed,
-    /// merge a full snapshot (rows with unpushed changes are kept by the
-    /// merge; synced rows it lacks are dropped) → remember the epoch and
-    /// generation → release. A failed push leaves local data untouched; the
-    /// next poll retries. Returns whether the resync completed.
+    /// merge a full snapshot (rows with unpushed changes are kept or set
+    /// aside by the merge; synced rows it lacks are dropped) → remember the
+    /// epoch and generation → release. A push that may still get through
+    /// (offline, throttled, a held account) defers the resync to the next
+    /// poll with local data untouched. Rows the server refused, or that fail
+    /// validation, don't: they would hold every later pull back for good,
+    /// and the merge loses none of them. Returns whether the resync completed.
     async fn resync_snapshot(
         &mut self,
         event_tx: &mpsc::Sender<SyncEvent>,
@@ -337,6 +340,12 @@ impl SyncService {
                 tally.failed
             );
             return Ok(false);
+        }
+        if tally.refused + tally.invalid > 0 {
+            info!(
+                "[sync] Resync goes ahead over {} refused and {} invalid pending change(s)",
+                tally.refused, tally.invalid
+            );
         }
         let snapshot = self.remote.fetch_full_snapshot().await?;
         {

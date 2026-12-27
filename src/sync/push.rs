@@ -55,8 +55,13 @@ fn refusal_message(err: &anyhow::Error) -> String {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct PushTally {
     pub(super) synced: usize,
-    /// Rows the server did not take (network / HTTP / store errors).
+    /// Rows that may still get through later: network errors, a held or
+    /// lapsed account, throttling, server errors, store errors. The only
+    /// count that holds a resync back.
     pub(super) failed: usize,
+    /// Rows the server refused (400 / 422) that stay dirty and are retried,
+    /// but can't be expected to land.
+    pub(super) refused: usize,
     /// Local rows that fail validation and can never be pushed.
     pub(super) invalid: usize,
     /// Plan and tag writes the server refused (400 / 422): set aside, never
@@ -68,12 +73,9 @@ pub(super) struct PushTally {
 }
 
 impl PushTally {
-    fn add(&mut self, other: Self) {
-        self.synced += other.synced;
-        self.failed += other.failed;
-        self.invalid += other.invalid;
-        self.rejected += other.rejected;
-        self.rejected_tags += other.rejected_tags;
+    /// Rows this pass left unsynced, whatever the reason.
+    const fn unsynced(&self) -> usize {
+        self.failed + self.refused + self.invalid
     }
 }
 
@@ -101,48 +103,40 @@ impl SyncService {
         let mut tally = PushTally::default();
 
         // Push areas
-        tally.add(
-            self.push_typed_entities::<Area>(area_to_api_json, validate_area)
-                .await,
-        );
+        self.push_typed_entities::<Area>(&mut tally, area_to_api_json, validate_area)
+            .await;
 
         // Push projects
-        tally.add(
-            self.push_typed_entities::<Project>(project_to_api_json, validate_project)
-                .await,
-        );
+        self.push_typed_entities::<Project>(&mut tally, project_to_api_json, validate_project)
+            .await;
 
         // Push tags
-        tally.add(
-            self.push_typed_entities::<Tag>(tag_to_api_json, validate_tag)
-                .await,
-        );
+        self.push_typed_entities::<Tag>(&mut tally, tag_to_api_json, validate_tag)
+            .await;
 
         // Push tasks
-        tally.add(
-            self.push_typed_entities::<Task>(task_to_api_json, validate_task)
-                .await,
-        );
+        self.push_typed_entities::<Task>(&mut tally, task_to_api_json, validate_task)
+            .await;
 
         // Push collections
-        tally.add(
-            self.push_typed_entities::<Collection>(collection_to_api_json, validate_collection)
-                .await,
-        );
+        self.push_typed_entities::<Collection>(
+            &mut tally,
+            collection_to_api_json,
+            validate_collection,
+        )
+        .await;
 
         // Push plans — only to a server that has them (D1). A plan PUT revives
         // a server tombstone, so plans deleted elsewhere since the last pull
         // are dropped first rather than pushed back to life.
         if self.plans_enabled {
             self.drop_remotely_deleted_plans(event_tx).await;
-            tally.add(
-                self.push_typed_entities::<Plan>(plan_to_api_json, validate_plan)
-                    .await,
-            );
+            self.push_typed_entities::<Plan>(&mut tally, plan_to_api_json, validate_plan)
+                .await;
         }
 
         let total_synced = tally.synced;
-        let total_failed = tally.failed + tally.invalid;
+        let total_failed = tally.unsynced();
         if total_failed > 0 {
             warn!("Push complete: {total_synced} synced, {total_failed} failed");
         } else if total_synced > 0 {
@@ -162,159 +156,158 @@ impl SyncService {
     /// The `to_api_json` closure produces the API body (id excluded).
     async fn push_typed_entities<T>(
         &self,
+        tally: &mut PushTally,
         to_api_json: fn(&T) -> UpsertPayload,
         validate: fn(&T) -> Result<()>,
-    ) -> PushTally
-    where
+    ) where
         T: StoredEntity + std::fmt::Debug,
     {
-        let kind = T::KIND;
-        let name = kind.as_store_name();
-        let store = self.store.lock().await;
-        let dirty: Vec<WithSync<T>> = match store.get_needing_sync() {
+        let dirty: Vec<WithSync<T>> = match self.store.lock().await.get_needing_sync() {
             Ok(d) => d,
             Err(e) => {
-                error!("Failed to get {name} needing sync: {e}");
-                return PushTally {
-                    failed: 1,
-                    ..PushTally::default()
-                };
+                error!(
+                    "Failed to get {} needing sync: {e}",
+                    T::KIND.as_store_name()
+                );
+                tally.failed += 1;
+                return;
             }
         };
-        drop(store);
-
-        if dirty.is_empty() {
-            return PushTally::default();
-        }
-
-        let mut synced = 0;
-        let mut failed = 0;
-        let mut invalid = 0;
-        let mut rejected = 0;
-        let mut rejected_tags = 0;
-
         for entry in &dirty {
             // A 402 earlier in this pass: every write would get one. Keep the
             // rest dirty and stop calling the server.
             if self.push_refused_by_account() {
-                failed += 1;
+                tally.failed += 1;
                 continue;
             }
-            let id = entry.entity.id().to_string();
             match &entry.sync.sync_state {
-                SyncState::Deleted => {
-                    if let Err(e) = validate_entity_id(name, &id) {
-                        warn!("Skipping invalid local delete for {name} {id}: {e}");
-                        invalid += 1;
-                        continue;
-                    }
-                    match self.remote.delete_entity(kind, &id).await {
-                        Ok(()) => {
-                            let store = self.store.lock().await;
-                            if let Err(e) = store.remove_entity::<T>(&id) {
-                                warn!(
-                                    "Remote delete succeeded but failed to remove local {name} {id}: {e}"
-                                );
-                                failed += 1;
-                                continue;
-                            }
-                            synced += 1;
-                        }
-                        Err(e) => {
-                            warn!("Failed to delete {name} {id}: {e}");
-                            self.note_if_account_refusal(&e);
-                            failed += 1;
-                        }
-                    }
-                }
+                SyncState::Deleted => self.push_delete(tally, &entry.entity).await,
                 SyncState::New | SyncState::Updated => {
                     if let Err(e) = validate(&entry.entity) {
-                        warn!("Skipping invalid local {name} {id}: {e}");
-                        invalid += 1;
+                        warn!(
+                            "Skipping invalid local {} {}: {e}",
+                            T::KIND.as_store_name(),
+                            entry.entity.id()
+                        );
+                        tally.invalid += 1;
                         continue;
                     }
-                    let body = to_api_json(&entry.entity);
-                    debug!("[sync] Upserting {name} {id}");
-                    match self.remote.upsert_entity(kind, &id, body).await {
-                        Ok(response) => {
-                            // The server's stored copy (its rank may have been
-                            // repaired: incoming loses) replaces what we pushed.
-                            let server = response
-                                .filter(|_| adopts_push_response(kind))
-                                .and_then(|value| Self::parse_pushed::<T>(name, &id, value));
-                            let store = self.store.lock().await;
-                            let outcome = match server {
-                                Some(server) => store.adopt_pushed(&entry.entity, server),
-                                None => store.mark_pushed_synced(&entry.entity),
-                            };
-                            match outcome {
-                                Ok(AdoptOutcome::EditedSince) => {
-                                    debug!(
-                                        "[sync] {name} {id} changed during its push; stays dirty"
-                                    );
-                                    synced += 1;
-                                }
-                                Ok(AdoptOutcome::Missing) => {
-                                    debug!(
-                                        "[sync] {name} {id} deleted during its push; delete queued"
-                                    );
-                                    if let Err(e) = store.tombstone_pushed(entry.entity.clone()) {
-                                        warn!("Failed to queue delete of {name} {id}: {e}");
-                                        failed += 1;
-                                        continue;
-                                    }
-                                    synced += 1;
-                                }
-                                Ok(_) => synced += 1,
-                                Err(e) => {
-                                    warn!(
-                                        "Remote upsert succeeded but failed to mark local {name} {id} synced: {e}"
-                                    );
-                                    failed += 1;
-                                }
-                            }
-                        }
-                        // A refused plan or tag write (a member deleted
-                        // meanwhile, a duplicate name) would be refused
-                        // again: set it aside and let the re-pull restore
-                        // the server's copy (D3). Other kinds stay dirty.
-                        Err(e)
-                            if matches!(kind, EntityKind::Plans | EntityKind::Tags)
-                                && is_rejected_request(&e) =>
-                        {
-                            warn!("Server refused {name} {id}: {e}");
-                            match self.set_aside_refused(&entry.entity, &e).await {
-                                Ok(RefusedOutcome::SetAside) => {
-                                    rejected += 1;
-                                    if kind == EntityKind::Tags {
-                                        rejected_tags += 1;
-                                    }
-                                }
-                                Ok(RefusedOutcome::Missing) => {}
-                                Ok(RefusedOutcome::Kept) => failed += 1,
-                                Err(e) => {
-                                    warn!("Failed to set refused {name} {id} aside; kept: {e:#}");
-                                    failed += 1;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            warn!("Failed to upsert {name} {id}: {e}");
-                            self.note_if_account_refusal(&e);
-                            failed += 1;
-                        }
-                    }
+                    self.push_upsert(tally, &entry.entity, to_api_json(&entry.entity))
+                        .await;
                 }
                 SyncState::Synced => {}
             }
         }
+    }
 
-        PushTally {
-            synced,
-            failed,
-            invalid,
-            rejected,
-            rejected_tags,
+    async fn push_delete<T: StoredEntity>(&self, tally: &mut PushTally, entity: &T) {
+        let (name, id) = (T::KIND.as_store_name(), entity.id());
+        if let Err(e) = validate_entity_id(name, id) {
+            warn!("Skipping invalid local delete for {name} {id}: {e}");
+            tally.invalid += 1;
+            return;
+        }
+        match self.remote.delete_entity(T::KIND, id).await {
+            Ok(()) => {
+                if let Err(e) = self.store.lock().await.remove_entity::<T>(id) {
+                    warn!("Remote delete succeeded but failed to remove local {name} {id}: {e}");
+                    tally.failed += 1;
+                } else {
+                    tally.synced += 1;
+                }
+            }
+            Err(e) => {
+                warn!("Failed to delete {name} {id}: {e}");
+                self.count_unsent(tally, &e);
+            }
+        }
+    }
+
+    async fn push_upsert<T: StoredEntity>(
+        &self,
+        tally: &mut PushTally,
+        entity: &T,
+        body: UpsertPayload,
+    ) {
+        let kind = T::KIND;
+        let (name, id) = (kind.as_store_name(), entity.id());
+        debug!("[sync] Upserting {name} {id}");
+        match self.remote.upsert_entity(kind, id, body).await {
+            Ok(response) => match self.settle_upsert(entity, response).await {
+                Ok(()) => tally.synced += 1,
+                Err(e) => {
+                    warn!("Upserted {name} {id}, but failed to record it locally: {e:#}");
+                    tally.failed += 1;
+                }
+            },
+            // A refused plan or tag write (a member deleted meanwhile, a
+            // duplicate name) would be refused again: set it aside and let
+            // the re-pull restore the server's copy (D3). Other kinds stay
+            // dirty.
+            Err(e)
+                if matches!(kind, EntityKind::Plans | EntityKind::Tags)
+                    && is_rejected_request(&e) =>
+            {
+                warn!("Server refused {name} {id}: {e}");
+                match self.set_aside_refused(entity, &e).await {
+                    Ok(RefusedOutcome::SetAside) => {
+                        tally.rejected += 1;
+                        if kind == EntityKind::Tags {
+                            tally.rejected_tags += 1;
+                        }
+                    }
+                    Ok(RefusedOutcome::Missing) => {}
+                    Ok(RefusedOutcome::Kept) => tally.refused += 1,
+                    Err(e) => {
+                        warn!("Failed to set refused {name} {id} aside; kept: {e:#}");
+                        tally.refused += 1;
+                    }
+                }
+            }
+            Err(e) => {
+                warn!("Failed to upsert {name} {id}: {e}");
+                self.count_unsent(tally, &e);
+            }
+        }
+    }
+
+    /// Record a write the server took: its stored copy (the rank may have
+    /// been repaired: incoming loses) replaces what was pushed.
+    async fn settle_upsert<T: StoredEntity>(
+        &self,
+        pushed: &T,
+        response: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let (name, id) = (T::KIND.as_store_name(), pushed.id());
+        let server = response
+            .filter(|_| adopts_push_response(T::KIND))
+            .and_then(|value| Self::parse_pushed::<T>(name, id, value));
+        let store = self.store.lock().await;
+        let outcome = match server {
+            Some(server) => store.adopt_pushed(pushed, server),
+            None => store.mark_pushed_synced(pushed),
+        }?;
+        match outcome {
+            AdoptOutcome::Adopted => Ok(()),
+            AdoptOutcome::EditedSince => {
+                debug!("[sync] {name} {id} changed during its push; stays dirty");
+                Ok(())
+            }
+            AdoptOutcome::Missing => {
+                debug!("[sync] {name} {id} deleted during its push; delete queued");
+                store.tombstone_pushed(pushed.clone())
+            }
+        }
+    }
+
+    /// Count a write the server didn't take: refused for good, or worth
+    /// another try.
+    fn count_unsent(&self, tally: &mut PushTally, err: &anyhow::Error) {
+        self.note_if_account_refusal(err);
+        if is_rejected_request(err) {
+            tally.refused += 1;
+        } else {
+            tally.failed += 1;
         }
     }
 

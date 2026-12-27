@@ -177,7 +177,7 @@ async fn a_refused_task_write_still_retries() {
 
     let tally = service.push_changes(&tx).await.unwrap();
 
-    assert_eq!((tally.failed, tally.rejected), (1, 0));
+    assert_eq!((tally.failed, tally.refused, tally.rejected), (0, 1, 0));
     let store = service.store.lock().await;
     assert_eq!(store.get_needing_sync::<Task>().unwrap().len(), 1);
 }
