@@ -139,7 +139,7 @@ impl App {
     /// no longer resolves is dropped.
     pub(crate) fn toggle_today_slot(&mut self) {
         if !self.data.plans_enabled {
-            self.undo.feedback = Some("No plans on this server".to_string());
+            self.undo.feedback = Some("Plans aren't available here".to_string());
             return;
         }
         let target = if self.slot_plan().is_some() {
@@ -456,5 +456,23 @@ mod tests {
         assert!(app.take_next_mutation().is_none());
         assert_eq!(app.sidebar.last_slot_plan.as_deref(), Some("a"));
         assert!(app.undo.feedback.is_some());
+    }
+
+    #[test]
+    fn outside_the_lists_sidebar_the_swap_writes_but_stays_put() {
+        // No Today row to land on (like `P` / `t`): the write's status line
+        // says what happened.
+        let mut app = app(vec![plan("a", true)], true);
+        app.sidebar.view = SidebarView::Tags;
+        app.rebuild_sidebar();
+        app.selected_column = 0;
+        let index = app.sidebar.index;
+        app.toggle_today_slot();
+        let Some(PendingMutation::WritePlans(w)) = app.take_next_mutation() else {
+            panic!("expected a plan write");
+        };
+        assert_eq!(w.feedback.as_deref(), Some("Today fills the Today slot"));
+        assert_eq!(app.sidebar.view, SidebarView::Tags);
+        assert_eq!((app.sidebar.index, app.selected_column), (index, 0));
     }
 }
