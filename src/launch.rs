@@ -285,11 +285,8 @@ async fn run_tui_online(
     let sync_service = sync::SyncService::new(store.clone(), client.clone())
         .with_rank_gate(rank_gate.clone())
         .with_account(account.clone());
-    let preview_client = client.clone();
     let sync_handle = tokio::spawn(async move {
         sync_service.run(sync_cmd_rx, sync_event_tx).await;
-        // A preview that quitting stopped may still be renewing the sign-in.
-        preview_client.refresh_finished().await;
     });
 
     let handler = StoreHandler {
@@ -335,16 +332,32 @@ async fn run_tui_online(
         Some(store.clone()),
     )
     .await;
-    let finished = finish_tui(looped);
-
-    // Shut the sync service down on the error path too, then report it.
-    let _ = sync_cmd_tx.send(sync::SyncCommand::Shutdown).await;
-    wait_for_sync(
+    end_sync(
+        finish_tui(looped),
+        &sync_cmd_tx,
         sync_handle,
-        || client.is_refreshing(),
+        &client,
         |line| eprintln!("{line}"),
     )
-    .await;
+    .await
+}
+
+/// Shut the sync service down once the TUI has `finished`, on its error path
+/// too, and only then report that.
+async fn end_sync(
+    finished: Result<()>,
+    sync_cmd_tx: &mpsc::Sender<sync::SyncCommand>,
+    sync: tokio::task::JoinHandle<()>,
+    client: &Client,
+    say: impl FnMut(&str),
+) -> Result<()> {
+    let _ = sync_cmd_tx.send(sync::SyncCommand::Shutdown).await;
+    let ended = async {
+        let _ = sync.await;
+        // A preview that quitting stopped may still be renewing the sign-in.
+        client.refresh_finished().await;
+    };
+    wait_for_sync(ended, || client.is_refreshing(), say).await;
     finished
 }
 
@@ -352,10 +365,11 @@ async fn run_tui_online(
 /// gets a line when that takes a while. Ctrl-C ends the program: the terminal
 /// is back in its normal mode and nothing catches the signal.
 async fn wait_for_sync(
-    mut sync: tokio::task::JoinHandle<()>,
+    sync: impl Future,
     refreshing: impl Fn() -> bool,
     mut say: impl FnMut(&str),
 ) {
+    let mut sync = std::pin::pin!(sync);
     let mut said = Vec::new();
     let mut seen = None;
     let mut patience = std::time::Duration::from_secs(1);
@@ -670,41 +684,49 @@ mod tests {
     }
 
     /// A preview stopped by quitting while it renewed the sign-in: the same
-    /// wait, and the same words, as for the sync.
+    /// wait, and the same words, as for the sync. The TUI may have failed.
     #[tokio::test]
-    async fn quitting_waits_for_the_sign_in_a_stopped_request_renews() {
+    async fn quitting_ends_the_sync_and_waits_for_the_sign_in_a_preview_renews() {
         use crate::api::test_server::{expired_client_for, serve_status_after, token_of};
-        let reply = r#"{"access_token":"fresh","expires_in":3600}"#;
-        let (base, received, answer) = serve_status_after("200 OK", reply).await;
-        let (client, _tokens) = expired_client_for(base);
-        let client = Arc::new(client);
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let running = client.clone();
-        tokio::spawn(async move {
-            let stopped = async {
-                let _ = stopped.await;
-            };
-            running
-                .run_until(running.refresh_token_if_due(), stopped)
-                .await
-        });
-        received.await.unwrap();
-        drop(stop);
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            let _ = answer.send(());
-        });
+        for failure in [None, Some("the terminal is gone")] {
+            let reply = r#"{"access_token":"fresh","expires_in":3600}"#;
+            let (base, received, answer) = serve_status_after("200 OK", reply).await;
+            let (client, _tokens) = expired_client_for(base);
+            let client = Arc::new(client);
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let running = client.clone();
+            tokio::spawn(async move {
+                let stopped = async {
+                    let _ = stopped.await;
+                };
+                running
+                    .run_until(running.refresh_token_if_due(), stopped)
+                    .await
+            });
+            received.await.unwrap();
+            drop(stop);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                let _ = answer.send(());
+            });
+            let (commands, mut received) = mpsc::channel(1);
+            let shut_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = shut_down.clone();
+            let sync = tokio::spawn(async move {
+                let command = received.recv().await;
+                let shutdown = matches!(command, Some(sync::SyncCommand::Shutdown));
+                seen.store(shutdown, std::sync::atomic::Ordering::Relaxed);
+            });
 
-        let mut said = Vec::new();
-        let sync = client.clone();
-        wait_for_sync(
-            tokio::spawn(async move { sync.refresh_finished().await }),
-            || client.is_refreshing(),
-            |line| said.push(line.to_string()),
-        )
-        .await;
+            let finished = failure.map_or(Ok(()), |why| Err(anyhow::anyhow!(why)));
+            let mut said = Vec::new();
+            let say = |line: &str| said.push(line.to_string());
+            let ended = end_sync(finished, &commands, sync, &client, say).await;
 
-        assert_eq!(said, ["Finishing sign-in…"]);
-        assert_eq!(token_of(&client).as_deref(), Some("fresh"));
+            assert_eq!(ended.err().map(|e| e.to_string()).as_deref(), failure);
+            assert!(shut_down.load(std::sync::atomic::Ordering::Relaxed));
+            assert_eq!(said, ["Finishing sign-in…"]);
+            assert_eq!(token_of(&client).as_deref(), Some("fresh"));
+        }
     }
 }
