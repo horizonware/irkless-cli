@@ -409,10 +409,10 @@ impl App {
                 .fg(self.current_theme.text_tertiary),
         ))];
         for (idx, att) in attachments.iter().enumerate() {
-            let name = att
-                .filename
-                .clone()
-                .unwrap_or_else(|| "Unknown".to_string());
+            // Server data: never let control characters reach the terminal.
+            let name = crate::core::attachment_open::sanitize_line(
+                att.filename.as_deref().unwrap_or("Unknown"),
+            );
             let is_selected = matches!(selected, Some(InfoItem::Attachment(sel)) if *sel == idx);
             lines.push(Line::from(attachment_row_spans(
                 att,

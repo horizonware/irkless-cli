@@ -288,6 +288,8 @@ impl App {
             self.render_repeat_form(f);
         } else if matches!(self.input_mode, InputMode::AttachPrompt) {
             self.render_attach_prompt(f);
+        } else if matches!(self.input_mode, InputMode::AttachmentViewer) {
+            self.render_attachment_viewer(f);
         } else if matches!(self.input_mode, InputMode::PlanPicker) {
             self.render_plan_picker(f);
         } else if matches!(self.input_mode, InputMode::PlanCreate) {

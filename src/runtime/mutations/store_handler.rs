@@ -37,6 +37,8 @@ use crate::undo::{self, Direction};
 #[cfg(test)]
 mod area_cue_tests;
 #[cfg(test)]
+mod attachment_open_tests;
+#[cfg(test)]
 mod attachment_tests;
 #[cfg(test)]
 mod auto_logbook_tests;

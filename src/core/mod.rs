@@ -6,6 +6,7 @@
 
 pub(crate) mod account;
 pub(crate) mod area_cue;
+pub(crate) mod attachment_open;
 pub(crate) mod attachments;
 pub(crate) mod calendar_periods;
 pub(crate) mod capture;
