@@ -13,7 +13,7 @@ pub(crate) use commit::Commit;
 #[cfg(test)]
 pub(super) use dispatch::process_next_mutation;
 pub(super) use dispatch::process_next_mutation_in;
-pub(super) use foreground::{Foreground, Wish, take_exit_note};
+pub(super) use foreground::{Foreground, Wish, leave_exit_note, take_exit_note};
 pub(crate) use handler::MutationHandler;
 pub(crate) use mock_handler::MockHandler;
 pub(crate) use store_handler::StoreHandler;

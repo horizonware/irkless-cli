@@ -18,8 +18,9 @@ const TICK: Duration = Duration::from_millis(100);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wish {
     Continue,
+    /// Cancel it and stay in the app.
     Cancel,
-    /// Cancel it and leave the app.
+    /// Leave the app: see [`Transfer::finishing`].
     Quit,
 }
 
@@ -29,12 +30,22 @@ pub(crate) trait Foreground {
     fn tick(&mut self, app: &mut App) -> Wish;
 }
 
-/// Run `call` with `status` on the status line. `None`: the user cancelled
-/// it, and `call` was dropped where it stood.
+/// How a transfer shows itself and what quitting does to it.
+pub(super) struct Transfer<'a> {
+    /// The status line while it runs.
+    pub(super) status: &'a str,
+    /// The status line once the user has asked to quit: the transfer finishes
+    /// first, and asking again cancels it. `None`: quitting cancels at once.
+    pub(super) finishing: Option<&'a str>,
+}
+
+/// Run `call` as `transfer` describes. `None`: it was cancelled, and `call`
+/// was dropped where it stood. `should_quit` then says whether the app is
+/// leaving too.
 pub(super) async fn wait_or_cancel<T>(
     app: &mut App,
     ui: &mut dyn Foreground,
-    status: &str,
+    transfer: Transfer<'_>,
     call: impl Future<Output = T>,
 ) -> Option<T> {
     let mut call = pin!(call);
@@ -45,13 +56,24 @@ pub(super) async fn wait_or_cancel<T>(
             done = &mut call => return Some(done),
             () = tokio::time::sleep(TICK) => {}
         }
+        let status = match transfer.finishing {
+            Some(finishing) if app.loop_flags.should_quit => finishing,
+            _ => transfer.status,
+        };
         app.undo.feedback = Some(status.to_string());
         match ui.tick(app) {
             Wish::Continue => {}
-            Wish::Cancel => return None,
-            Wish::Quit => {
-                app.loop_flags.should_quit = true;
+            Wish::Cancel => {
+                app.loop_flags.should_quit = false;
+                app.attach.exit_notes.clear();
                 return None;
+            }
+            Wish::Quit => {
+                let again = app.loop_flags.should_quit;
+                app.loop_flags.should_quit = true;
+                if again || transfer.finishing.is_none() {
+                    return None;
+                }
             }
         }
     }
@@ -59,11 +81,14 @@ pub(super) async fn wait_or_cancel<T>(
 
 static EXIT_NOTE: Mutex<Option<String>> = Mutex::new(None);
 
-/// Keep `note` for the shell: the app is quitting, so its status line is not
-/// going to be read.
-pub(super) fn leave_exit_note(note: &str) {
+/// Hand what the app wants to say after it closed to the shell.
+pub(crate) fn leave_exit_note(app: &mut App) {
+    if app.attach.exit_notes.is_empty() {
+        return;
+    }
+    let note = std::mem::take(&mut app.attach.exit_notes).join("\n");
     match EXIT_NOTE.lock() {
-        Ok(mut slot) => *slot = Some(note.to_string()),
+        Ok(mut slot) => *slot = Some(note),
         Err(_) => log::warn!("Exit note lost, its lock is poisoned: {note}"),
     }
 }
@@ -84,23 +109,24 @@ mod tests {
     use super::super::dispatch::process_next_mutation_in;
     use super::super::{MutationHandler, StoreHandler};
     use super::*;
-    use crate::api::test_server::{client_for, serve_nothing, serve_once};
+    use crate::api::test_server::{client_for, serve_nothing, serve_once, serve_status_after};
     use crate::app::PendingMutation;
     use crate::core::attachments::AttachParent;
     use crate::models::{Attachment, Task};
     use crate::store::Store;
     use std::sync::Arc;
 
-    /// Answers `wish` on the third tick and records the status line it drew.
+    /// Answers with `wishes`, one per tick from the third on, and records the
+    /// status line it drew.
     struct FakeUi {
-        wish: Wish,
+        wishes: Vec<Wish>,
         drawn: Vec<String>,
     }
 
     impl FakeUi {
-        const fn new(wish: Wish) -> Self {
+        fn new(wishes: &[Wish]) -> Self {
             Self {
-                wish,
+                wishes: [&[Wish::Continue; 2], wishes].concat(),
                 drawn: Vec::new(),
             }
         }
@@ -110,13 +136,12 @@ mod tests {
         fn tick(&mut self, app: &mut App) -> Wish {
             self.drawn
                 .push(app.undo.feedback.clone().unwrap_or_default());
-            if self.drawn.len() == 3 {
-                self.wish
-            } else {
-                Wish::Continue
-            }
+            let wish = self.wishes.get(self.drawn.len() - 1);
+            wish.copied().unwrap_or(Wish::Continue)
         }
     }
+
+    const FINISHING: &str = "Finishing upload, then quitting. Esc cancels, q quits now";
 
     struct Fixture {
         app: App,
@@ -134,7 +159,9 @@ mod tests {
             ..Default::default()
         };
         let dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(dir.path().join("report.pdf"), b"pdf").unwrap();
+        for name in ["report.pdf", "second.pdf"] {
+            std::fs::write(dir.path().join(name), b"pdf").unwrap();
+        }
         let store = Store::new_at(dir.path().join("store")).unwrap();
         store.merge_snapshot(vec![task.clone()]).unwrap();
         let (client, tokens) = client_for(base);
@@ -153,10 +180,10 @@ mod tests {
     }
 
     impl Fixture {
-        fn queue_upload(&mut self) {
+        fn queue_upload(&mut self, name: &str) {
             self.app.enqueue_mutation(PendingMutation::UploadAttachment(
                 AttachParent::Task("t1".to_string()),
-                self.dir.path().join("report.pdf"),
+                self.dir.path().join(name),
             ));
         }
 
@@ -178,10 +205,10 @@ mod tests {
     async fn a_stalled_upload_keeps_drawing_and_can_be_cancelled() {
         let (base, _server) = serve_nothing().await;
         let mut f = fixture(base);
-        f.queue_upload();
+        f.queue_upload("report.pdf");
         f.app
             .enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
-        let mut ui = FakeUi::new(Wish::Cancel);
+        let mut ui = FakeUi::new(&[Wish::Cancel]);
 
         step(&mut f.app, &f.handler, &mut ui).await;
 
@@ -201,18 +228,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quitting_during_an_upload_cancels_it_and_leaves_a_note() {
+    async fn quitting_lets_the_upload_finish_first() {
+        let (base, received, answer) =
+            serve_status_after("201 Created", r#"{"id":"a1","filename":"report.pdf"}"#).await;
+        let mut f = fixture(base);
+        f.queue_upload("report.pdf");
+        let mut ui = FakeUi::new(&[Wish::Quit]);
+
+        let ((), ()) = tokio::join!(step(&mut f.app, &f.handler, &mut ui), async {
+            received.await.unwrap();
+            tokio::time::sleep(TICK * 8).await;
+            answer.send(()).unwrap();
+        });
+
+        assert_eq!(ui.drawn[2], "Uploading (Esc cancels): report.pdf");
+        assert_eq!(ui.drawn[3], FINISHING);
+        assert!(f.app.loop_flags.should_quit);
+        assert_eq!(f.stored().await.attachments[0].id, "a1");
+        assert!(f.app.attach.exit_notes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_fails_while_quitting_is_named_in_the_shell() {
+        let (base, _received, answer) =
+            serve_status_after("422 Unprocessable Entity", r#"{"message":"Too big"}"#).await;
+        answer.send(()).unwrap();
+        let mut f = fixture(base);
+        f.queue_upload("report.pdf");
+        f.app.loop_flags.should_quit = true;
+
+        step(&mut f.app, &f.handler, &mut FakeUi::new(&[])).await;
+
+        assert_eq!(
+            f.app.attach.exit_notes,
+            ["Not attached: report.pdf: Too big"]
+        );
+    }
+
+    #[tokio::test]
+    async fn quitting_twice_gives_up_on_every_queued_upload_and_names_them() {
         let (base, _server) = serve_nothing().await;
         let mut f = fixture(base);
-        f.queue_upload();
+        f.queue_upload("report.pdf");
+        f.queue_upload("second.pdf");
+        f.app
+            .enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
 
-        step(&mut f.app, &f.handler, &mut FakeUi::new(Wish::Quit)).await;
+        let mut ui = FakeUi::new(&[Wish::Quit, Wish::Quit]);
+        step(&mut f.app, &f.handler, &mut ui).await;
 
         assert!(f.app.loop_flags.should_quit);
-        assert!(!f.app.has_pending_mutations(), "nothing holds the quit up");
+        assert_eq!(
+            f.app.attach.exit_notes,
+            [
+                "Upload cancelled; the file may still have arrived: report.pdf",
+                "Not uploaded: second.pdf"
+            ]
+        );
+        // Changes that aren't uploads are still written before the exit.
+        step(&mut f.app, &f.handler, &mut ui).await;
+        assert!(f.app.data.tasks[0].is_flagged);
+        assert!(!f.app.has_pending_mutations());
+
+        leave_exit_note(&mut f.app);
         let note = take_exit_note().unwrap();
-        assert!(note.contains("may still have arrived"), "{note}");
+        assert!(
+            note.contains("report.pdf\nNot uploaded: second.pdf"),
+            "{note}"
+        );
         assert_eq!(take_exit_note(), None, "printed once");
+    }
+
+    #[tokio::test]
+    async fn cancelling_also_drops_the_pending_quit() {
+        let (base, _server) = serve_nothing().await;
+        let mut f = fixture(base);
+        f.queue_upload("report.pdf");
+        f.queue_upload("second.pdf");
+
+        let mut ui = FakeUi::new(&[Wish::Quit, Wish::Cancel]);
+        step(&mut f.app, &f.handler, &mut ui).await;
+
+        assert!(!f.app.loop_flags.should_quit);
+        assert!(f.app.attach.exit_notes.is_empty());
+        assert!(f.app.has_pending_mutations(), "the second upload goes on");
     }
 
     #[tokio::test]
@@ -220,9 +319,9 @@ mod tests {
         let (base, _server) =
             serve_once("201 Created", r#"{"id":"a1","filename":"report.pdf"}"#).await;
         let mut f = fixture(base);
-        f.queue_upload();
+        f.queue_upload("report.pdf");
 
-        step(&mut f.app, &f.handler, &mut FakeUi::new(Wish::Continue)).await;
+        step(&mut f.app, &f.handler, &mut FakeUi::new(&[Wish::Continue])).await;
 
         assert_eq!(f.app.data.tasks[0].attachments[0].id, "a1");
         assert_eq!(f.stored().await.attachments[0].id, "a1");
@@ -240,7 +339,7 @@ mod tests {
             AttachParent::Task("t1".to_string()),
             attachment,
         ));
-        let mut ui = FakeUi::new(Wish::Cancel);
+        let mut ui = FakeUi::new(&[Wish::Cancel]);
 
         // The first step only announces it.
         step(&mut f.app, &f.handler, &mut ui).await;

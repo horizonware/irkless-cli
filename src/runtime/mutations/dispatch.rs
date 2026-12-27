@@ -1,6 +1,6 @@
 //! Pending mutation dispatcher.
 
-use super::foreground::{Foreground, leave_exit_note, wait_or_cancel};
+use super::foreground::{Foreground, Transfer, wait_or_cancel};
 use super::{HistoryRequest, MutationHandler, QuickAddRequest, task_from_form};
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::MutationOutcome;
@@ -559,22 +559,42 @@ async fn upload_attachment(
     parent: crate::core::attachments::AttachParent,
     path: std::path::PathBuf,
 ) {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let name = sanitize_line(&name);
-    let status = format!("Uploading (Esc cancels): {name}");
+    let name = shown_file_name(&path);
+    let transfer = Transfer {
+        status: &format!("Uploading (Esc cancels): {name}"),
+        finishing: Some("Finishing upload, then quitting. Esc cancels, q quits now"),
+    };
     let ctx = app.mutation_context();
     let call = handler.handle_upload_attachment(&ctx, parent, path);
-    if let Some(outcome) = wait_or_cancel(app, ui, &status, call).await {
+    let outcome = wait_or_cancel(app, ui, transfer, call).await;
+    let quitting = app.loop_flags.should_quit;
+    if let Some(outcome) = outcome {
+        let attached = !outcome.effects.is_empty();
         app.apply_outcome(outcome);
+        // The status line of an app that is closing is never read.
+        if quitting && !attached {
+            let why = app.undo.feedback.clone().unwrap_or_default();
+            app.attach
+                .exit_notes
+                .push(format!("Not attached: {name}: {why}"));
+        }
         return;
     }
-    if app.loop_flags.should_quit {
-        leave_exit_note(&format!(
+    if quitting {
+        app.attach.exit_notes.push(format!(
             "Upload cancelled; the file may still have arrived: {name}"
         ));
+        let unsent = app.drop_queued_uploads();
+        let unsent = unsent.iter().map(|path| shown_file_name(path));
+        let notes = unsent.map(|name| format!("Not uploaded: {name}"));
+        app.attach.exit_notes.extend(notes);
     }
     // The status line can be about 30 columns wide: what matters goes first.
     app.undo.feedback = Some(format!("Cancelled; may have arrived: {name}"));
+}
+
+fn shown_file_name(path: &std::path::Path) -> String {
+    sanitize_line(&path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// `OpenAttachment`: get the bytes (this run's written file, the image
@@ -608,9 +628,12 @@ async fn open_attachment(
     let limit = crate::app::attachments::viewer::download_limit(&attachment);
     let stall = crate::app::attachments::viewer::DOWNLOAD_STALL;
     let name = attachment.filename.as_deref().unwrap_or("attachment");
-    let status = format!("Opening (Esc cancels): {}", sanitize_line(name));
+    let transfer = Transfer {
+        status: &format!("Opening (Esc cancels): {}", sanitize_line(name)),
+        finishing: None,
+    };
     let call = client.download_attachment(&attachment.id, limit, stall);
-    let Some(downloaded) = wait_or_cancel(app, ui, &status, call).await else {
+    let Some(downloaded) = wait_or_cancel(app, ui, transfer, call).await else {
         app.undo.feedback = Some("Download cancelled".to_string());
         return;
     };
