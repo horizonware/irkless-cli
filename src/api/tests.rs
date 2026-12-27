@@ -613,3 +613,11 @@ fn bundled_mock_data_loads_without_a_file_on_disk() {
     assert!(!data.projects.is_empty());
     assert!(!data.areas.is_empty());
 }
+
+#[test]
+fn a_long_reply_is_cut_between_characters() {
+    // Byte 500 falls inside a three-byte character.
+    let text = "\u{8CB7}".repeat(600);
+    let capped = cap_response_body(&text);
+    assert_eq!(capped, format!("{}...[truncated]", "\u{8CB7}".repeat(500)));
+}

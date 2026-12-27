@@ -210,6 +210,26 @@ fn wrap_text_empty_input_yields_empty_line() {
     assert_eq!(lines, vec![String::new()]);
 }
 
+#[test]
+fn wrap_text_breaks_multibyte_words_between_characters() {
+    // Two columns each, three bytes.
+    assert_eq!(
+        wrap_text("\u{8CB7}\u{3044}\u{7269}", 5),
+        ["\u{8CB7}\u{3044}", "\u{7269}"]
+    );
+    let text =
+        "\u{8CB7}\u{3044}\u{7269} e\u{301}e\u{301} \u{1F468}\u{200D}\u{1F469}\u{1F600} caf\u{e9}s";
+    for width in 0..=4 {
+        let lines = wrap_text(text, width);
+        assert_eq!(lines.concat().replace(' ', ""), text.replace(' ', ""));
+    }
+}
+
+#[test]
+fn wrap_text_also_breaks_a_long_word_after_a_short_one() {
+    assert_eq!(wrap_text("a bcdefgh", 4), ["a", "bcde", "fgh"]);
+}
+
 // ── compute_col_widths ───────────────────────────────────────────────
 
 #[test]

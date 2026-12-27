@@ -538,7 +538,7 @@ impl Client {
             Ok(d) => d,
             Err(e) => {
                 warn!("Failed to parse sync data: {e}");
-                debug!("Raw JSON: {}", &text[..text.len().min(500)]);
+                debug!("Raw JSON: {}", cap_response_body(&text));
                 return Err(anyhow::anyhow!("Failed to parse sync data: {e}"));
             }
         };

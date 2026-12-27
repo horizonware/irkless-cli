@@ -5,7 +5,9 @@
 
 use super::{OutputArgs, OutputFormat, QueryData};
 use crate::core::sanitize::{escape_json, sanitize_line};
+use crate::core::text_wrap::fit_prefix;
 use crate::models::{Area, Project, Tag, Task};
+use unicode_width::UnicodeWidthStr;
 
 // ---------------------------------------------------------------------------
 // Public entry points
@@ -312,13 +314,11 @@ fn compute_col_widths(specs: &[ColSpec], rows: &[Vec<String>], term_w: usize) ->
     widths
 }
 
-/// Wrap a string into lines of at most `width` characters, breaking at word boundaries.
+/// Wrap a string into lines of at most `width` columns, breaking at word
+/// boundaries and, inside a word longer than a line, between characters.
 /// `pub(crate)`: also used by the Collections summary quote box in `app::rendering::tasks`.
 pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
-    if width == 0 {
-        return vec![text.to_string()];
-    }
-    if text.len() <= width {
+    if width == 0 || text.width() <= width {
         return vec![text.to_string()];
     }
 
@@ -326,24 +326,24 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let mut current = String::new();
 
     for word in text.split_whitespace() {
-        if current.is_empty() {
-            if word.len() > width {
-                // Force-break long words
-                let mut remaining = word;
-                while remaining.len() > width {
-                    lines.push(remaining[..width].to_string());
-                    remaining = &remaining[width..];
-                }
-                current = remaining.to_string();
-            } else {
-                current = word.to_string();
+        if !current.is_empty() {
+            if current.width() + 1 + word.width() <= width {
+                current.push(' ');
+                current.push_str(word);
+                continue;
             }
-        } else if current.len() + 1 + word.len() <= width {
-            current.push(' ');
-            current.push_str(word);
-        } else {
-            lines.push(current);
-            current = word.to_string();
+            lines.push(std::mem::take(&mut current));
+        }
+        // Force-break a word longer than the line.
+        let mut rest = word;
+        loop {
+            let (line, left) = rest.split_at(fit_prefix(rest, width));
+            if left.is_empty() {
+                current = line.to_string();
+                break;
+            }
+            lines.push(line.to_string());
+            rest = left;
         }
     }
     if !current.is_empty() {
