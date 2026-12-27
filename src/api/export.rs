@@ -94,7 +94,10 @@ fn parse_envelope(mut body: Value) -> Result<ExportPayload> {
             .or_else(|| body.get("message"))
             .and_then(Value::as_str)
             .unwrap_or("no reason given");
-        anyhow::bail!("the server could not export your data: {reason}");
+        anyhow::bail!(
+            "the server could not export your data: {}",
+            super::shown_body(reason)
+        );
     }
     let filename = body
         .get("filename")

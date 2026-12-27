@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::core::sanitize::sanitize_line;
 use crate::fs_security::set_private_file_permissions;
 
 pub(crate) const LOG_FILE: &str = "irkless.log";
@@ -22,7 +23,12 @@ pub(crate) fn init(profile_root: &Path) {
     let mut builder = env_logger::Builder::from_env(env);
     match CappedLog::open(profile_root.join(LOG_FILE), MAX_LOG_BYTES) {
         Ok(sink) => {
-            builder.target(env_logger::Target::Pipe(Box::new(sink)));
+            builder
+                .target(env_logger::Target::Pipe(Box::new(sink)))
+                .format(|out, record| {
+                    let time = out.timestamp();
+                    write_record(out, &time, record)
+                });
         }
         Err(_) => {
             builder.filter_level(log::LevelFilter::Off);
@@ -30,6 +36,23 @@ pub(crate) fn init(profile_root: &Path) {
     }
     // A second init (tests) is harmless: keep whichever logger won.
     let _ = builder.try_init();
+}
+
+/// One record on one line. A message can quote a server's reply or a title,
+/// so it is made safe to print: no forged lines, and nothing that acts on the
+/// terminal when the file is shown.
+fn write_record(
+    out: &mut impl Write,
+    time: &impl std::fmt::Display,
+    record: &log::Record<'_>,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "[{time} {:<5} {}] {}",
+        record.level(),
+        record.target(),
+        sanitize_line(&record.args().to_string())
+    )
 }
 
 /// Append-only file writer that rotates to `<path>.1` once it passes `cap`.
@@ -109,6 +132,25 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn a_record_is_one_line_without_control_characters() {
+        let mut out = Vec::new();
+        write_record(
+            &mut out,
+            &"NOW",
+            &log::Record::builder()
+                .level(log::Level::Warn)
+                .target("irkless::api")
+                .args(format_args!("refused: \u{1b}[2Jno\r\n[NOW ERROR x] forged"))
+                .build(),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "[NOW WARN  irkless::api] refused: no [NOW ERROR x] forged\n"
+        );
     }
 
     #[test]

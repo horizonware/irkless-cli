@@ -621,3 +621,49 @@ fn a_long_reply_is_cut_between_characters() {
     let capped = cap_response_body(&text);
     assert_eq!(capped, format!("{}...[truncated]", "\u{8CB7}".repeat(500)));
 }
+
+/// A reply body that would clear the screen, forge a line and set the title.
+const HOSTILE_BODY: &str = "no\u{1b}[2J\r\nforged\u{1b}]0;t\u{7}\u{9b}\u{202E}end";
+const HOSTILE_SHOWN: &str = "no forged\u{FFFD}\u{FFFD}end";
+
+#[test]
+fn a_server_reply_is_shown_without_control_characters_but_kept_as_sent() {
+    let err = response_error_from_parts(
+        "upsert tasks/\u{1b}[31mt1",
+        reqwest::StatusCode::BAD_REQUEST,
+        HOSTILE_BODY,
+    );
+    assert_eq!(
+        err.to_string(),
+        format!("upsert tasks/t1 failed: 400 Bad Request; response body: {HOSTILE_SHOWN}")
+    );
+    let http = err.downcast_ref::<HttpStatusError>().unwrap();
+    assert_eq!(http.body, HOSTILE_BODY);
+
+    let err = response_error_from_parts(
+        "sync",
+        reqwest::StatusCode::UPGRADE_REQUIRED,
+        r#"{"minimumVersion":"9\u001b[2J.0"}"#,
+    );
+    assert!(
+        err.to_string().ends_with("upgrade to 9.0 or later"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_logout_shows_the_reply_without_control_characters() {
+    let (base, _server) =
+        super::test_server::serve_once("500 Internal Server Error", HOSTILE_BODY).await;
+    let dir = tempfile::TempDir::new().unwrap();
+    let client = test_client(base, dir.path().to_path_buf());
+    let err = client.logout(None).await.unwrap_err();
+    assert!(err.to_string().ends_with(HOSTILE_SHOWN), "{err:?}");
+}
+
+#[test]
+fn the_account_email_is_read_as_one_printable_line() {
+    let user: User =
+        serde_json::from_str(r#"{"id":"u","email":"a\u001b[31m@b.c\u009b\nforged"}"#).unwrap();
+    assert_eq!(user.email, "a@b.c\u{FFFD} forged");
+}

@@ -15,6 +15,7 @@ pub(crate) mod wire;
 
 use crate::core::account::AccountStanding;
 use crate::core::entity::EntityKind;
+use crate::core::sanitize::sanitize_line;
 use crate::environment::Environment;
 use crate::models::{Area, Project, Tag, Task, User};
 use anyhow::{Context, Result};
@@ -267,7 +268,10 @@ impl Client {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            warn!("Cognito token refresh failed: {status} - {body}");
+            warn!(
+                "Cognito token refresh failed: {status} - {}",
+                shown_body(&body)
+            );
 
             // 401/403 is the server refusing the credential itself — revoked
             // (a "sign out everywhere" from any device revokes native clients
@@ -346,7 +350,10 @@ impl Client {
         if !resp.status().is_success() {
             let status = resp.status();
             let detail = resp.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!("Logout failed: {status} - {detail}"));
+            return Err(anyhow::anyhow!(
+                "Logout failed: {status} - {}",
+                shown_body(&detail)
+            ));
         }
 
         Ok(refresh_token.is_some())
@@ -383,7 +390,8 @@ impl Client {
             let status = resp.status();
             let detail = resp.text().await.unwrap_or_default();
             return Err(anyhow::anyhow!(
-                "Sign out everywhere failed: {status} - {detail}"
+                "Sign out everywhere failed: {status} - {}",
+                shown_body(&detail)
             ));
         }
 
@@ -538,7 +546,7 @@ impl Client {
             Ok(d) => d,
             Err(e) => {
                 warn!("Failed to parse sync data: {e}");
-                debug!("Raw JSON: {}", cap_response_body(&text));
+                debug!("Raw JSON: {}", shown_body(&text));
                 return Err(anyhow::anyhow!("Failed to parse sync data: {e}"));
             }
         };
@@ -748,14 +756,16 @@ impl std::fmt::Display for HttpStatusError {
                 env!("CARGO_PKG_VERSION")
             )?;
             return match minimum {
-                Some(min) => write!(f, " to {min} or later"),
+                Some(min) => write!(f, " to {} or later", sanitize_line(&min)),
                 None => Ok(()),
             };
         }
         write!(
             f,
             "{} failed: {}; response body: {}",
-            self.operation, self.status, self.body
+            sanitize_line(&self.operation),
+            self.status,
+            sanitize_line(&self.body)
         )
     }
 }
@@ -782,6 +792,12 @@ pub(crate) fn account_refusal(err: &anyhow::Error, is_read: bool) -> Option<Acco
         return None;
     }
     AccountStanding::from_refusal(&http.body, is_read)
+}
+
+/// A server's reply as shown in an error or the log: capped, on one line and
+/// without control characters.
+fn shown_body(body: &str) -> String {
+    sanitize_line(&cap_response_body(body))
 }
 
 fn cap_response_body(body: &str) -> String {

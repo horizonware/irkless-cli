@@ -58,14 +58,14 @@ pub(crate) struct CappedDownload {
 pub(super) const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The text to show for a non-2xx answer: the JSON body's `error` (or
-/// `message`), else a generic line naming the status.
+/// `message`) made safe to print, else a generic line naming the status.
 pub(super) fn server_error_text(action: &str, status: reqwest::StatusCode, body: &str) -> String {
     let from_body = serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| {
             ["error", "message"]
                 .iter()
-                .find_map(|k| v.get(*k).and_then(|e| e.as_str()).map(str::to_string))
+                .find_map(|k| v.get(*k).and_then(|e| e.as_str()).map(super::shown_body))
         })
         .filter(|text| !text.trim().is_empty());
     from_body.unwrap_or_else(|| format!("{action} failed ({status})"))
@@ -414,6 +414,10 @@ mod tests {
         assert_eq!(
             server_error_text("Upload", status, r#"{"message":"too big"}"#),
             "too big"
+        );
+        assert_eq!(
+            server_error_text("Upload", status, r#"{"error":"no\u001b[2J\nway\u009b"}"#),
+            "no way\u{FFFD}"
         );
     }
 
