@@ -355,6 +355,27 @@ async fn the_move_picker_moves_the_task_it_was_opened_for() {
 }
 
 #[tokio::test]
+async fn leap_goes_to_the_task_the_label_was_shown_on() {
+    let mut window = Window::open().await;
+    window
+        .elsewhere(|store| {
+            let rows = [("delta one", "e"), ("delta two", "f"), ("last", "g")];
+            let rows = rows.map(|(id, order)| inbox(id, order, ""));
+            store.merge_delta(rows.to_vec()).unwrap();
+        })
+        .await;
+    window.reload().await;
+    window.app.rects.tasks = ratatui::layout::Rect::new(0, 0, 80, 20);
+    window.write(";lt");
+    let leap = window.app.modals.leap.as_ref().unwrap();
+    let labels: Vec<char> = leap.matches.iter().filter_map(|m| m.label).collect();
+    window.moved_away("alpha").await;
+    window.press(KeyCode::Char(labels[1]));
+    let task = window.app.selected_task_row().unwrap();
+    assert_eq!(task.id, "delta two");
+}
+
+#[tokio::test]
 async fn marks_whose_tasks_all_left_act_on_no_other_task() {
     for key in ['f', '#', '*', ' '] {
         let mut window = Window::open().await;

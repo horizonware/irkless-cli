@@ -145,7 +145,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
 
     use crate::app::{
         App, ConfirmDeleteState, DeleteTarget, InputMode, MoveTarget, PendingMutation,
@@ -220,6 +222,44 @@ mod tests {
             }
             _ => panic!("wrong mutation"),
         }
+    }
+
+    fn click(app: &mut App, row: u16) {
+        app.move_modal.popup_rect = ratatui::layout::Rect::new(10, 10, 40, 12);
+        app.handle_move_task_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 12,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    #[test]
+    fn a_click_does_what_enter_does() {
+        let mut app = move_app();
+        app.move_modal.for_delete_project = Some("p9".to_string());
+        click(&mut app, 15);
+        let queued = app.take_next_mutation();
+        assert!(matches!(queued, Some(PendingMutation::TrashProject(id, _)) if id == "p9"));
+
+        let mut app = move_app();
+        app.input_mode = InputMode::Normal;
+        app.selected_column = 1;
+        app.handle_key(key(KeyCode::Char('x')));
+        app.input_mode = InputMode::MoveTask;
+        click(&mut app, 15);
+        let queued = app.take_next_mutation();
+        assert!(matches!(queued, Some(PendingMutation::Bulk(..))));
+    }
+
+    #[test]
+    fn a_click_outside_forgets_what_it_was_opened_for() {
+        let mut app = move_app();
+        app.move_modal.for_delete_project = Some("p9".to_string());
+        click(&mut app, 2);
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert!(app.move_modal.for_delete_project.is_none());
+        assert!(app.take_next_mutation().is_none());
     }
 
     #[test]
