@@ -67,6 +67,21 @@ fn a_child() {
             }
         }
         "account" => use_as(&root, &name),
+        "late" => {
+            let store = open(&root);
+            for n in 0.. {
+                match store.add_entity(row(format!("late-{n}"))) {
+                    Ok(added) => assert!(added),
+                    // Its data is in use by an account it wasn't opened for.
+                    Err(e) if e.downcast_ref::<OtherOwner>().is_some() => break,
+                    Err(e) => panic!("{e:#}"),
+                }
+                fs::write(root.join("landed"), n.to_string()).unwrap();
+                // Whoever waits for the lock looks now and then, so it needs a
+                // gap, as there is between the changes a user makes.
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
         "window" => use_window(&root, &name),
         "hold" => {
             let _held = open(&root).hold().unwrap();
@@ -219,4 +234,46 @@ fn windows_that_change_other_things_at_once_keep_both() {
     assert_eq!(state.collapsed_areas, [last.clone()]);
     let config = crate::config::load_config(&dir);
     assert_eq!((config.undo_max_steps, config.theme_id), (ROWS, last));
+}
+
+/// A window without an account keeps adding rows while its data is copied and
+/// taken over. Each one that it was told is saved is in the data after that,
+/// and in the copy as well.
+#[test]
+fn what_a_window_writes_while_data_is_taken_over_is_kept() {
+    let ann = Account {
+        id: "ann",
+        email: "ann@example.com",
+        also: "ann@example.com",
+    };
+    let root = tempfile::TempDir::new().unwrap();
+    let store = open(root.path());
+    store.merge_snapshot(vec![row("gone".to_string())]).unwrap();
+    // The copy takes a while.
+    for n in 0..150 {
+        let other = root.path().join(format!("data/dev/other-{n}.json"));
+        fs::write(other, "[]").unwrap();
+    }
+    store.add_entity(row("new".to_string())).unwrap();
+    let mut data = AccountData::in_root(root.path());
+    data.username = Some(ann.email.to_string());
+    data.note_signs(Some(ann.email.to_string())).unwrap();
+    let server = HashSet::from(["other".to_string()]);
+    let claim = data.claims(&ann, &server, true).unwrap().remove(0);
+
+    let window = child("late", root.path(), "");
+    wait_for(&root.path().join("landed"));
+    let done = data.adopt(&claim, &ann).unwrap();
+    all_succeed(vec![window]);
+
+    let landed = fs::read_to_string(root.path().join("landed")).unwrap();
+    let landed: usize = landed.parse::<usize>().unwrap() + 1;
+    let late = |dir: &Path| {
+        let tasks = Store::new_at(dir.to_path_buf()).unwrap().load::<Task>();
+        let tasks = tasks.unwrap().into_iter().map(|t| t.entity.id);
+        tasks.filter(|id| id.starts_with("late")).count()
+    };
+    assert_eq!(late(&claim.path), landed);
+    assert_eq!(late(&done.copy), landed);
+    assert_eq!(done.left, landed + 1);
 }

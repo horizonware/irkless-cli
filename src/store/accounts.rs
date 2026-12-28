@@ -29,7 +29,8 @@ use crate::fs_security::{ensure_private_dir, set_private_file_permissions};
 use crate::profile::ResolvedProfile;
 
 mod claims;
-pub(crate) use claims::Claim;
+mod cut;
+pub(crate) use claims::{Adopted, Claim};
 
 pub(crate) const SHELF: &str = "other-accounts";
 
@@ -61,8 +62,8 @@ pub(crate) struct PutAway {
     /// the row ids contradict what does.
     pub email: Option<String>,
     pub unsynced: usize,
-    /// The signed-in account may claim it; the email it was last used with.
-    pub claimable: Option<String>,
+    /// The signed-in account may claim it.
+    pub claimable: bool,
 }
 
 /// Whether [`AccountData::settle`] needs the ids in the account's snapshot.
@@ -80,7 +81,7 @@ pub(crate) struct AccountData {
     live: PathBuf,
     shelf: PathBuf,
     /// The profile's username, whatever environment set it.
-    username: Option<String>,
+    pub(super) username: Option<String>,
 }
 
 impl AccountData {
@@ -258,10 +259,8 @@ impl AccountData {
         }
         let unsynced = unsynced(&self.live);
         let contradicted = |email: &str| not_of.is_some_and(|a| a.is_called(email));
-        let claimable = not_of
-            .filter(|a| unsynced > 0 && claims::both_signs_name(&state, a))
-            .and(state.owner_email.clone());
-        let path = self.free_name(email);
+        let claimable = unsynced > 0 && not_of.is_some_and(|a| claims::both_signs_name(&state, a));
+        let path = free_name(&self.shelf, email);
         move_dir(&self.live, &path)?;
         info!("Another account's data was moved to {}", path.display());
         Ok(PutAway {
@@ -281,17 +280,6 @@ impl AccountData {
             state.ok()?.map(|state| (path, state))
         });
         read.collect()
-    }
-
-    fn free_name(&self, email: Option<&str>) -> PathBuf {
-        let name = folder_name(email);
-        let mut path = self.shelf.join(&name);
-        let mut n = 2;
-        while path.symlink_metadata().is_ok() {
-            path = self.shelf.join(format!("{name}-{n}"));
-            n += 1;
-        }
-        path
     }
 
     /// The data of `account` on the shelf. Of several, the one with unsynced
@@ -330,6 +318,17 @@ struct Shelved {
     unsynced: usize,
     refused: bool,
     since: Option<SystemTime>,
+}
+
+fn free_name(dir: &Path, email: Option<&str>) -> PathBuf {
+    let name = folder_name(email);
+    let mut path = dir.join(&name);
+    let mut n = 2;
+    while path.symlink_metadata().is_ok() {
+        path = dir.join(format!("{name}-{n}"));
+        n += 1;
+    }
+    path
 }
 
 /// Characters every file system takes, and none that leads elsewhere.

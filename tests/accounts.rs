@@ -9,7 +9,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 /// A server with two accounts, `ann` and `bob`: `<name>@example.com`, id
 /// `<name>-id`, and one task on the server, `<name>-server`.
@@ -512,8 +513,8 @@ fn data_that_only_the_user_can_place_is_set_aside_with_a_way_back() {
 
     assert!(sync.ok, "{}", sync.said);
     for part in [
-        "last used by ann@example.com, with 1 unsynced change",
-        "none of its synced items are in your account now",
+        "held data, with 1 unsynced change, that may not be yours",
+        "none of its synced items are in your account",
         "other-accounts/dev/ann@example.com",
         "`irkless login` asks",
     ] {
@@ -523,6 +524,94 @@ fn data_that_only_the_user_can_place_is_set_aside_with_a_way_back() {
     // Nobody is there to answer.
     assert!(pc.login("ann").ok);
     assert_eq!(pc.titles(&[]), ["ann on the server"]);
+}
+
+/// A program at a terminal of its own, which `script` makes.
+struct Terminal {
+    child: std::process::Child,
+    screen: mpsc::Receiver<Vec<u8>>,
+    seen: String,
+}
+
+impl Terminal {
+    fn login(pc: &Computer) -> Self {
+        let irkless = env!("CARGO_BIN_EXE_irkless");
+        let mut script = Command::new("script");
+        if cfg!(target_os = "linux") {
+            let command = format!("'{irkless}' --dev login");
+            script.args(["-q", "-c", &command, "/dev/null"]);
+        } else {
+            script.args(["-q", "/dev/null", irkless, "--dev", "login"]);
+        }
+        let mut child = script
+            .env("HOME", pc.home.path())
+            .env("IRKLESS_DEV_API_URL", &pc.server.base)
+            .env("NO_PROXY", "*")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let (tx, screen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(n @ 1..) = out.read(&mut bytes) {
+                let _ = tx.send(bytes[..n].to_vec());
+            }
+        });
+        Self {
+            child,
+            screen,
+            seen: String::new(),
+        }
+    }
+
+    fn wait_for(&mut self, words: &str) {
+        while !self.seen.contains(words) {
+            let Ok(bytes) = self.screen.recv_timeout(Duration::from_secs(30)) else {
+                panic!("no {words:?} in: {}", self.seen);
+            };
+            self.seen.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+
+    fn type_in(&mut self, keys: &str) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        stdin.write_all(keys.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Neither a whole line nor the start of one.
+#[test]
+fn what_was_typed_before_the_question_is_no_answer() {
+    for (early, answer, reply, used) in [
+        ("y\n", "n\n", "asks whether to use it", false),
+        ("no, ", "y\n", "A copy of all the data as it was", true),
+    ] {
+        let pc = Computer::new();
+        pc.signed_in_before("ann", Some("ann@example.com"));
+        pc.old_cache(Synced::Others, true);
+
+        let mut terminal = Terminal::login(&pc);
+        terminal.wait_for("Email");
+        terminal.type_in("\n");
+        terminal.wait_for("Password: ");
+        terminal.type_in(&format!("secret\n{early}"));
+        terminal.wait_for("Use this data? [y/N]");
+        terminal.type_in(answer);
+        terminal.wait_for(reply);
+
+        let copies = pc.profile().join("other-accounts/dev-copies");
+        assert_eq!(copies.exists(), used, "{early:?}: {}", terminal.seen);
+    }
 }
 
 #[test]
