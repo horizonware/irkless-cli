@@ -120,6 +120,8 @@ pub(crate) struct Client {
     refused_session: Mutex<Option<AuthSession>>,
     /// Token refreshes running now: see [`Client::is_refreshing`].
     refreshing: std::sync::atomic::AtomicUsize,
+    /// Held during a token refresh, so requests at the same time share one.
+    refresh_turn: tokio::sync::Mutex<session::RefreshTurn>,
 }
 
 impl Client {
@@ -133,6 +135,7 @@ impl Client {
             token_store: TokenStore::default(),
             refused_session: Mutex::new(None),
             refreshing: std::sync::atomic::AtomicUsize::new(0),
+            refresh_turn: tokio::sync::Mutex::default(),
         }
     }
 

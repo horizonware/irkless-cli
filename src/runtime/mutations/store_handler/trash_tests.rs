@@ -418,7 +418,7 @@ async fn empty_trash_online_drops_trashed_rows_locally_without_queueing_deletes(
     let url = serve_once("200 OK", r#"{"success":true,"tasks":3,"projects":1}"#)
         .await
         .0;
-    h.client = Some(std::sync::Arc::new(authed_client(url, &token_dir)));
+    h.client = Some(authed_client(url, &token_dir).into());
 
     app.apply_outcome(h.handle_empty_trash(&app.mutation_context()).await);
 
@@ -461,7 +461,7 @@ async fn empty_trash_server_failure_keeps_everything_and_reports_it() {
     let url = serve_once("500 Internal Server Error", r#"{"error":"boom"}"#)
         .await
         .0;
-    h.client = Some(std::sync::Arc::new(authed_client(url, &token_dir)));
+    h.client = Some(authed_client(url, &token_dir).into());
 
     app.apply_outcome(h.handle_empty_trash(&app.mutation_context()).await);
 

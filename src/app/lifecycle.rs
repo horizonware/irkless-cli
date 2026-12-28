@@ -188,6 +188,7 @@ impl App {
             image_preview: ImagePreviewUi::default(),
             attach: AttachUi {
                 last_dir: persisted_ui.attach_last_dir,
+                downloads: super::attachments::save::downloads_dir(),
                 ..AttachUi::default()
             },
             repeat: RepeatUi::default(),

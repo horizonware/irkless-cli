@@ -28,7 +28,7 @@ use ratatui::{
 use super::super::{App, DisplayItem, RowHit};
 use crate::models::Task;
 
-/// Rows given to the scrollable notes body. The header above it is fixed.
+/// The most rows notes take, their fixed header included; longer ones scroll.
 const NOTES_DISPLAY_HEIGHT: u16 = 20;
 
 /// Everything the pane draws, built before any layout decisions are made.
@@ -43,8 +43,8 @@ struct InfoSections<'a> {
     date_lines: Vec<Line<'a>>,
     debug_lines: Vec<Line<'a>>,
     notes_lines: Vec<Line<'a>>,
-    /// Largest scroll offset the notes body can take, given its line count.
-    notes_max_scroll: u16,
+    /// Rows for the notes body, without its header.
+    notes_rows: u16,
     attachment_lines: Vec<Line<'a>>,
 }
 
@@ -123,8 +123,7 @@ impl App {
         }
     }
 
-    /// Ask every section for its lines, and clamp the notes scroll to what the
-    /// freshly-built notes can actually offer.
+    /// Ask every section for its lines.
     fn build_info_sections<'a>(
         &mut self,
         task: &'a Task,
@@ -138,11 +137,14 @@ impl App {
         let notes_lines = self.info_notes_lines(task.notes.as_ref(), available_width);
         let attachment_lines = self.info_attachment_lines(task);
 
-        let notes_max_scroll = (notes_lines.len() as u16).saturating_sub(NOTES_DISPLAY_HEIGHT);
-        self.info.notes_max_scroll = Some(notes_max_scroll);
-        if self.info.notes_scroll > notes_max_scroll {
-            self.info.notes_scroll = notes_max_scroll;
-        }
+        // Short notes leave room for the attachments and an image. Each line is
+        // one row: they are wrapped already.
+        let most = NOTES_DISPLAY_HEIGHT.saturating_sub(1);
+        let notes_rows = if task.attachments.is_empty() {
+            most
+        } else {
+            u16::try_from(notes_lines.len()).map_or(most, |rows| rows.min(most))
+        };
 
         InfoSections {
             status_label,
@@ -155,7 +157,7 @@ impl App {
             date_lines,
             debug_lines,
             notes_lines,
-            notes_max_scroll,
+            notes_rows,
             attachment_lines,
         }
     }
@@ -224,7 +226,7 @@ impl App {
         if has_notes {
             constraints.push(Constraint::Length(1));
             constraints.push(Constraint::Length(1)); // Notes header (fixed, never scrolls)
-            constraints.push(Constraint::Length(NOTES_DISPLAY_HEIGHT.saturating_sub(1)));
+            constraints.push(Constraint::Length(sections.notes_rows));
         }
         if has_attachments {
             constraints.push(Constraint::Length(1));
@@ -265,13 +267,9 @@ impl App {
             f.render_widget(Paragraph::new(divider_line.clone()), next(&mut chunk_idx));
             let header_rect = next(&mut chunk_idx);
             let body_rect = next(&mut chunk_idx);
-            self.draw_notes_block(
-                f,
-                header_rect,
-                body_rect,
-                sections.notes_lines,
-                sections.notes_max_scroll,
-            );
+            self.draw_notes_block(f, header_rect, body_rect, sections.notes_lines);
+        } else {
+            self.limit_notes_scroll(0, 0);
         }
 
         if has_attachments {
@@ -328,18 +326,34 @@ impl App {
         );
     }
 
+    /// Keep the notes scroll to the lines that do not fit the rows drawn. With
+    /// no rows there is nothing to scroll.
+    fn limit_notes_scroll(&mut self, lines: usize, rows: u16) {
+        let hidden = if rows == 0 {
+            0
+        } else {
+            lines.saturating_sub(usize::from(rows))
+        };
+        let max = u16::try_from(hidden).unwrap_or(u16::MAX);
+        self.info.notes_max_scroll = Some(max);
+        self.info.notes_scroll = self.info.notes_scroll.min(max);
+    }
+
     /// Notes: a fixed header carrying the scroll affordance, over a scrollable
     /// body.
     fn draw_notes_block(
-        &self,
+        &mut self,
         f: &mut Frame,
         header_rect: Rect,
         body_rect: Rect,
         notes_lines: Vec<Line<'_>>,
-        max_scroll: u16,
     ) {
+        self.limit_notes_scroll(notes_lines.len(), body_rect.height);
         let can_scroll_up = self.info.notes_scroll > 0;
-        let can_scroll_down = self.info.notes_scroll < max_scroll;
+        let can_scroll_down = self
+            .info
+            .notes_max_scroll
+            .is_some_and(|max| self.info.notes_scroll < max);
         let scroll_hint = if can_scroll_up && can_scroll_down {
             " ▲▼"
         } else if can_scroll_down {

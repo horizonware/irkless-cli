@@ -94,7 +94,6 @@ pub(crate) enum UiEffect {
     CacheAttachmentAdded(AttachParent, Attachment),
     /// The attachment is gone from `parent`.
     CacheAttachmentRemoved(AttachParent, String),
-    ClearImagePreview,
     /// The server's copy of a repeat template.
     CacheTemplate(Box<Task>),
     /// The series was stopped: its template is gone.
@@ -191,7 +190,6 @@ impl App {
                 UiEffect::CacheAttachmentRemoved(parent, id) => {
                     self.cache_attachment_removed(&parent, &id);
                 }
-                UiEffect::ClearImagePreview => self.clear_image_preview(),
                 UiEffect::CacheTemplate(template) => self.cache_template(*template),
                 UiEffect::CacheSeriesStopped(id) => self.cache_series_stopped(&id),
                 UiEffect::OpenRepeatEditor { focus, template } => {

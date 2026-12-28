@@ -3,8 +3,9 @@
 use anyhow::Result;
 use log::{debug, error, warn};
 use ratatui::crossterm::{
+    cursor::Show,
     event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
         ModifierKeyCode, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
@@ -21,21 +22,39 @@ use std::sync::{Arc, Once, OnceLock};
 use std::thread::ThreadId;
 use tokio::sync::{Mutex, mpsc};
 
+use super::input::Input;
 use super::mutations::{
     MutationHandler, leave_exit_note, process_next_mutation_in, take_exit_note,
 };
+use super::screen::{Screen, cell_pixels, detect_images, image_protocol, take_down_image};
 use super::sync_events::apply_sync_event;
-use super::transfer_ui::{TransferUi, TypedAhead, draw, next_event};
-use crate::app::{App, DECODE_THREAD, SyncStatus};
+use super::transfer_ui::{TransferUi, TypedAhead};
+use crate::app::{App, DECODE_THREAD, PendingMutation, SyncStatus};
 use crate::core::keymap::Mod as KeyMod;
+use crate::graphics::detect::KeyboardProbe;
 use crate::store::Store;
 use crate::sync;
 
-/// Unified TUI event loop shared by API, store, and mock modes.
-/// Inlines the crossterm event poll so sync events are checked each cycle.
-pub(crate) async fn run_event_loop(
+/// Unified TUI event loop shared by API, store, and mock modes. A download it
+/// stops may still be renewing the sign-in: the caller waits for that.
+pub(crate) async fn run_event_loop<W: io::Write>(
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    input: &mut Input,
+    handler: &dyn MutationHandler,
+    sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
+    store: Option<Arc<Mutex<Store>>>,
+) -> Result<()> {
+    let result = run_until_quit(app, terminal, input, handler, sync_event_rx, store).await;
+    app.stop_image_preview();
+    result
+}
+
+/// Waits for input inline, so sync events are checked each cycle.
+async fn run_until_quit<W: io::Write>(
+    app: &mut App,
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    input: &mut Input,
     handler: &dyn MutationHandler,
     mut sync_event_rx: Option<mpsc::Receiver<sync::SyncEvent>>,
     store: Option<Arc<Mutex<Store>>>,
@@ -43,15 +62,10 @@ pub(crate) async fn run_event_loop(
     const REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
     let mut last_full_redraw = std::time::Instant::now();
     let no_color = crate::theme::no_color::no_color_from_env();
-    // Attachment files a crashed run left for the system viewer.
-    let swept = app.attach.files.sweep_stale(
-        crate::app::attachments::temp::STALE_AFTER,
-        std::time::SystemTime::now(),
-    );
-    if swept > 0 {
-        log::info!("Removed {swept} stale attachment temp dir(s)");
-    }
+    sweep_stale_attachments(app);
 
+    app.image_preview.protocol = image_protocol();
+    let mut screen = Screen::new(terminal, no_color);
     let mut typed_ahead = TypedAhead::default();
     loop {
         note_background_panic(app);
@@ -75,46 +89,33 @@ pub(crate) async fn run_event_loop(
             let _ = reconcile_server_data_update(app, store.as_ref()).await;
         }
 
-        app.poll_image_preview(std::time::Instant::now());
+        // Nobody looks at a new image while the app waits to quit.
+        let now = std::time::Instant::now();
+        if !app.loop_flags.should_quit
+            && let Some(missing) = app.poll_image_preview(now, handler.image_client(), cell_pixels)
+        {
+            app.enqueue_mutation(PendingMutation::ReconcileMissingAttachment(missing));
+        }
 
         // After the reload, so the sweep judges the freshly merged rows.
         app.maybe_queue_auto_logbook(std::time::Instant::now(), chrono::Utc::now());
 
         // --- Draw ---
         if app.loop_flags.needs_clear {
-            terminal.clear()?;
+            screen.clear(app)?;
             app.loop_flags.needs_clear = false;
         }
-        draw(terminal, app, no_color)?;
+        screen.draw(app)?;
 
         // --- Poll crossterm events (100ms timeout) ---
-        if event::poll(std::time::Duration::from_millis(100))? {
-            match event::read()? {
-                Event::Key(key) if typed_ahead.swallows(&key, std::time::Instant::now()) => {}
-                Event::Key(key) => {
-                    let before = app.view_key();
-                    route_key_event(app, key);
-                    app.note_view_after_key(&before, &key);
-                }
-                Event::Mouse(mouse) => {
-                    let before = app.view_key();
-                    let nav_before = app.nav_key();
-                    app.handle_mouse_event(mouse);
-                    app.note_navigation(&nav_before);
-                    app.note_view_after_mouse(&before, &mouse);
-                }
-                // Bracketed paste: the text arrives whole and is inserted as
-                // text, never replayed as keys (a paste in Normal mode must
-                // not run commands). It changes no view, so none is recorded.
-                Event::Paste(text) => app.handle_paste(&text),
-                _ => {}
-            }
+        if let Some(event) = input.next(std::time::Duration::from_millis(100))? {
+            apply_input(app, &mut typed_ahead, event);
         }
 
         prepare_quit(app);
         if app.loop_flags.dispatcher_wakeup || app.has_pending_mutations() {
-            let mut redraw = |app: &mut App| draw(terminal, app, no_color);
-            let mut next = next_event;
+            let mut redraw = |app: &mut App| screen.draw(app);
+            let mut next = || input.next(std::time::Duration::ZERO);
             let mut ui = TransferUi::new(&mut redraw, &mut next, &mut typed_ahead);
             let _ = process_next_mutation_in(app, handler, &mut ui).await;
             // Catch tasks that just left the Inbox — handlers may edit
@@ -125,12 +126,45 @@ pub(crate) async fn run_event_loop(
         if app.loop_flags.should_quit {
             if !app.has_pending_mutations() {
                 leave_exit_note(app);
-                break;
+                return Ok(());
             }
             hurry_quit(app, store.as_ref()).await;
         }
     }
-    Ok(())
+}
+
+/// Attachment files a crashed run left for the system viewer.
+fn sweep_stale_attachments(app: &App) {
+    let swept = app.attach.files.sweep_stale(
+        crate::app::attachments::temp::STALE_AFTER,
+        std::time::SystemTime::now(),
+    );
+    if swept > 0 {
+        log::info!("Removed {swept} stale attachment temp dir(s)");
+    }
+}
+
+fn apply_input(app: &mut App, typed_ahead: &mut TypedAhead, event: Event) {
+    match event {
+        Event::Key(key) if typed_ahead.swallows(&key, std::time::Instant::now()) => {}
+        Event::Key(key) => {
+            let before = app.view_key();
+            route_key_event(app, key);
+            app.note_view_after_key(&before, &key);
+        }
+        Event::Mouse(mouse) => {
+            let before = app.view_key();
+            let nav_before = app.nav_key();
+            app.handle_mouse_event(mouse);
+            app.note_navigation(&nav_before);
+            app.note_view_after_mouse(&before, &mouse);
+        }
+        // Bracketed paste: the text arrives whole and is inserted as
+        // text, never replayed as keys (a paste in Normal mode must
+        // not run commands). It changes no view, so none is recorded.
+        Event::Paste(text) => app.handle_paste(&text),
+        _ => {}
+    }
 }
 
 /// Quit waits for the queue to drain so no write is lost, but a queued read
@@ -341,8 +375,8 @@ fn note_background_panic(app: &mut App) {
     }
 }
 
-/// Setup terminal for TUI mode.
-pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
+/// Setup terminal for TUI mode. Read events from the [`Input`] only.
+pub(crate) fn setup_terminal() -> Result<(Terminal<CrosstermBackend<io::Stdout>>, Input)> {
     let _ = TUI_THREAD.set(std::thread::current().id());
     install_panic_hook();
     enable_raw_mode()?;
@@ -372,18 +406,26 @@ pub(crate) fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>>
     // the other end nothing ever replies and it would stall for the full
     // timeout, so don't ask.
     let opted_out = std::env::var_os("IRKLESS_NO_KITTY").is_some() || !stdout.is_terminal();
-    if !opted_out && matches!(supports_keyboard_enhancement(), Ok(true)) {
+    let asked = std::time::Instant::now();
+    let answer = (!opted_out).then(supports_keyboard_enhancement);
+    let probe = match answer {
+        None => KeyboardProbe::NotSent,
+        Some(Ok(_)) => KeyboardProbe::Answered(asked.elapsed()),
+        Some(Err(_)) => KeyboardProbe::Unanswered,
+    };
+    // Before the protocol is on: what is typed meanwhile is plain text then.
+    let input = detect_images(probe);
+    if matches!(answer, Some(Ok(true))) {
         match execute!(stdout, PushKeyboardEnhancementFlags(KEYBOARD_FLAGS)) {
             Ok(()) => KEYBOARD_ENHANCED.store(true, Ordering::Relaxed),
             Err(e) => warn!("[event-loop] Keyboard enhancement push failed: {e}"),
         }
     }
 
-    let backend = CrosstermBackend::new(stdout);
-    Terminal::new(backend).map_err(|e| {
+    let terminal = Terminal::new(CrosstermBackend::new(stdout)).inspect_err(|_| {
         let _ = restore_terminal();
-        e.into()
-    })
+    })?;
+    Ok((terminal, input))
 }
 
 /// Restore terminal after TUI mode. Best effort: every step runs even when
@@ -393,6 +435,7 @@ fn restore_terminal() -> Result<()> {
     let mut first_error = None;
     keep_first(&mut first_error, disable_raw_mode());
     let mut stdout = io::stdout();
+    take_down_image(&mut stdout);
     // Pop before leaving the alternate screen, matching the push order.
     if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
         let _ = execute!(stdout, PopKeyboardEnhancementFlags);
@@ -401,7 +444,11 @@ fn restore_terminal() -> Result<()> {
         keep_first(&mut first_error, execute!(stdout, DisableBracketedPaste));
     }
     keep_first(&mut first_error, execute!(stdout, LeaveAlternateScreen));
-    keep_first(&mut first_error, execute!(stdout, DisableMouseCapture));
+    // The wait after quitting can be ended with Ctrl-C, which skips ratatui's own.
+    keep_first(
+        &mut first_error,
+        execute!(stdout, DisableMouseCapture, Show),
+    );
     first_error.map_or(Ok(()), |e| Err(e.into()))
 }
 
@@ -539,7 +586,7 @@ mod tests {
             att,
         ));
         app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
-        app.enqueue_mutation(PendingMutation::ImagePreview);
+        app.enqueue_mutation(PendingMutation::FetchTemplateOf("t1".to_string()));
 
         prepare_quit(&mut app);
         assert!(app.has_pending_mutations(), "not quitting: nothing dropped");

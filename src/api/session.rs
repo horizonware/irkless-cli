@@ -13,8 +13,11 @@ use super::{Client, body, shown_body};
 use crate::environment::Environment;
 use anyhow::Result;
 use log::{debug, info, warn};
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 /// Refresh this long before the token expires.
 const REFRESH_MARGIN_SECS: i64 = 120;
@@ -24,6 +27,9 @@ const REFRESH_MARGIN_SECS: i64 = 120;
 /// process that used it first may not have saved the new one yet. If it takes
 /// longer, the next request finds it.
 const REPLACEMENT_WAIT: Duration = Duration::from_secs(2);
+
+/// Pause between two looks at a running refresh.
+const REFRESH_PAUSE: Duration = Duration::from_millis(20);
 
 /// How often one request follows a session another process keeps replacing.
 const MAX_ADOPTIONS: usize = 3;
@@ -61,6 +67,14 @@ impl std::fmt::Display for SessionEnded {
 }
 
 impl std::error::Error for SessionEnded {}
+
+/// What one refresh leaves for the requests that waited for it. After a
+/// success they find the new session; this is for a failure.
+#[derive(Default)]
+pub(super) struct RefreshTurn {
+    /// When the last refresh failed without ending the session, and why.
+    failed: Option<(Instant, String)>,
+}
 
 /// Counts a refresh in [`Client::is_refreshing`] until dropped.
 struct Refreshing<'a>(&'a AtomicUsize);
@@ -142,6 +156,25 @@ impl Client {
         Some(self.loaded_session()?.email)
     }
 
+    /// Run `call`, a request through this client, until it is done or `stop`
+    /// is. `None`: stopped, and `call` was dropped, but not before a refresh
+    /// it needed was saved.
+    pub(crate) async fn run_until<T>(
+        &self,
+        call: impl Future<Output = T>,
+        stop: impl Future<Output = ()>,
+    ) -> Option<T> {
+        unless_stopped(|| self.is_refreshing(), call, stop).await
+    }
+
+    /// Wait for a running refresh to end, before the program does. The
+    /// refresh's own time limit bounds it.
+    pub(crate) async fn refresh_finished(&self) {
+        while self.is_refreshing() {
+            tokio::time::sleep(REFRESH_PAUSE).await;
+        }
+    }
+
     /// The account whose stored session the server refused to renew.
     pub(crate) fn refused_account(&self) -> Option<String> {
         let refused = self.refused_session.lock().ok()?;
@@ -170,7 +203,12 @@ impl Client {
         Ok(())
     }
 
+    /// Make sure the session is ours and lasts a while longer. One refresh at a
+    /// time: a refresh token can be good for one use only. Dropping this while
+    /// it waits its turn is harmless; see [`Self::is_refreshing`] for later.
     pub(crate) async fn refresh_token_if_due(&self) -> Result<()> {
+        let asked = Instant::now();
+        let mut turn = None;
         let Some(env) = self.environment else {
             return Ok(());
         };
@@ -184,7 +222,8 @@ impl Client {
                 stored
             }
         };
-        for _ in 0..MAX_ADOPTIONS {
+        // One more round: after waiting for the turn everything is looked at again.
+        for _ in 0..=MAX_ADOPTIONS {
             let live = session.is_live_at(chrono::Utc::now().timestamp() + REFRESH_MARGIN_SECS);
             // One small file read per request, so a sign-out or a change of
             // account elsewhere ends this client at its next request.
@@ -199,13 +238,30 @@ impl Client {
                 Some(newer) => Some(newer),
                 None if live => return Ok(()),
                 None if self.was_refused(&session) => return Err(SessionEnded::Refused.into()),
-                None => match session.refresh_token.clone() {
-                    Some(token) => self.refresh_access_token(&env, &session, &token).await?,
-                    None => {
+                None => {
+                    let Some(token) = session.refresh_token.clone() else {
                         debug!("Session expired and has no refresh token; re-login required");
-                        None
-                    }
-                },
+                        return Ok(());
+                    };
+                    let Some(turn) = &mut turn else {
+                        let taken = self.refresh_turn.lock().await;
+                        if let Some((at, why)) = &taken.failed
+                            && *at > asked
+                        {
+                            anyhow::bail!("{why}");
+                        }
+                        turn = Some(taken);
+                        session = self.loaded_session().unwrap_or(session);
+                        continue;
+                    };
+                    let refreshed = self.refresh_access_token(&env, &session, &token).await;
+                    turn.failed = refreshed
+                        .as_ref()
+                        .err()
+                        .filter(|e| !e.is::<SessionEnded>())
+                        .map(|e| (Instant::now(), format!("{e:#}")));
+                    refreshed?
+                }
             };
             let Some(newer) = replaced else {
                 return Ok(());
@@ -311,6 +367,37 @@ impl Client {
             .lock()
             .is_ok_and(|refused| refused.as_ref() == Some(session))
     }
+}
+
+/// `call`, dropped (`None`) once `stop` is done, but never while it renews the
+/// sign-in: the server may have replaced the refresh token already, and losing
+/// the new one signs the user out. It goes no further than that renewal, which
+/// has its own time limit.
+pub(crate) async fn unless_stopped<T>(
+    refreshing: impl Fn() -> bool,
+    call: impl Future<Output = T>,
+    stop: impl Future<Output = ()>,
+) -> Option<T> {
+    let mut call = pin!(call);
+    tokio::select! {
+        biased;
+        done = &mut call => return Some(done),
+        () = stop => {}
+    }
+    while refreshing() {
+        // Looked at after every poll, so nothing follows the renewal.
+        let step = poll_fn(|cx| match call.as_mut().poll(cx) {
+            Poll::Ready(done) => Poll::Ready(Some(done)),
+            Poll::Pending if refreshing() => Poll::Pending,
+            Poll::Pending => Poll::Ready(None),
+        });
+        tokio::select! {
+            ended = step => return ended,
+            // Another request's renewal doesn't wake this one.
+            () = tokio::time::sleep(REFRESH_PAUSE) => {}
+        }
+    }
+    None
 }
 
 /// `None`: the file still holds our session. `Some`: a newer one for the same

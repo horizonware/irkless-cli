@@ -444,6 +444,13 @@ pub(crate) const BINDINGS: &[Binding] = &[
     },
     Binding {
         modes: NORMAL,
+        // On an attachment row of the info pane.
+        trigger: Trigger::Key("D"),
+        desc: "Download the attachment",
+        section: Section::Tasks,
+    },
+    Binding {
+        modes: NORMAL,
         trigger: Trigger::Key("Bksp"),
         desc: "Trash / delete selection",
         section: Section::Tasks,
@@ -526,7 +533,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     Binding {
         modes: &[Mode::AttachPrompt],
         trigger: Trigger::Key("Enter"),
-        desc: "Upload the file (100 MiB max, not undoable); a folder opens",
+        desc: "Upload the file (100 MiB max, not undoable), or save here; a folder opens",
         section: Section::Unlisted,
     },
     Binding {

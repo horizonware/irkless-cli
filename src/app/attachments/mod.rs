@@ -4,15 +4,20 @@
 //! sidebar had focus on when `Enter` opened its info (`AttachUi::project_focus`).
 //! `Enter` on the *Attach file…* row opens the file picker ([`prompt`]: an
 //! editable path over a filtered folder list, [`browser`]);
-//! `Bksp` on an attachment row asks for confirmation. Both are online-only,
+//! `D` on an attachment row saves it to a folder ([`save`]).
+//! `Bksp` on an attachment row asks for confirmation. Both changes are online-only,
 //! never queued and never undoable; the network call and the cache write are
 //! the `UploadAttachment` / `DeleteAttachment` mutations.
 
 pub(crate) mod browser;
 pub(crate) mod path;
 mod prompt;
+pub(crate) mod save;
+pub(crate) mod save_file;
 pub(crate) mod temp;
 pub(crate) mod viewer;
+
+use std::path::Path;
 
 use super::{
     AccountMode, App, ConfirmDeleteState, DeleteTarget, DisplayItem, InfoItem, InputMode,
@@ -23,7 +28,8 @@ use crate::models::Attachment;
 use browser::DirListing;
 
 /// State of the attach picker (`InputMode::AttachPrompt`). The input text
-/// is the single source of truth; the list is derived from it.
+/// is the single source of truth; the list is derived from it. The same
+/// picker asks where to save an attachment when `save` is set.
 #[derive(Clone, Debug)]
 pub(crate) struct PathPromptState {
     pub parent: AttachParent,
@@ -39,6 +45,23 @@ pub(crate) struct PathPromptState {
     /// Still the prefilled start folder: a typed `/`, `~` or quote (a typed
     /// or dropped path) replaces it instead of appending.
     pub pristine: bool,
+    /// Saving this attachment instead of choosing a file to upload.
+    pub save: Option<save::SaveTarget>,
+}
+
+impl PathPromptState {
+    fn new(parent: AttachParent) -> Self {
+        Self {
+            parent,
+            input: String::new(),
+            error: None,
+            listing: None,
+            selected: 0,
+            cycle: None,
+            pristine: true,
+            save: None,
+        }
+    }
 }
 
 /// Everything the attachment feature keeps on `App`.
@@ -54,6 +77,8 @@ pub(crate) struct AttachUi {
     /// The folder the last upload came from, as typed (`~/…`); the picker
     /// opens there. Persisted per profile in `workspace.json`.
     pub last_dir: Option<String>,
+    /// The user's Downloads folder, where saving an attachment starts.
+    pub downloads: Option<std::path::PathBuf>,
     /// The text viewer overlay (`InputMode::AttachmentViewer`).
     pub viewer: Option<viewer::ViewerState>,
     /// Files written for the system viewer; removed when the app exits.
@@ -141,7 +166,6 @@ impl App {
         self.image_preview
             .cache
             .remove(&preview_cache_key(attachment_id));
-        self.clear_image_preview();
         self.update_info_items();
     }
 
@@ -155,7 +179,6 @@ impl App {
         self.selected_column = 2;
         self.info.state.select(None);
         self.update_info_items();
-        self.enqueue_mutation(super::PendingMutation::ImagePreview);
     }
 
     /// `Enter` on *Attach file…*: open the picker in the last folder used
@@ -170,23 +193,20 @@ impl App {
             return;
         }
         let home = dirs::home_dir();
-        let start = self
+        let mut prompt = PathPromptState::new(parent);
+        prompt.input = self
             .attach
             .last_dir
             .clone()
             .filter(|d| browser::dir_path(d, home.as_deref()).is_dir())
             .or_else(|| home.as_ref().map(|_| "~/".to_string()))
             .unwrap_or_default();
-        let mut prompt = PathPromptState {
-            parent,
-            input: start,
-            error: None,
-            listing: None,
-            selected: 0,
-            cycle: None,
-            pristine: true,
-        };
-        prompt.refresh(home.as_deref());
+        self.show_path_prompt(prompt, home.as_deref());
+    }
+
+    /// Put the picker on screen, reading the folder its path names.
+    fn show_path_prompt(&mut self, mut prompt: PathPromptState, home: Option<&Path>) {
+        prompt.refresh(home);
         self.attach.prompt = Some(prompt);
         self.input_mode = InputMode::AttachPrompt;
         // A click that opened the picker must not pair with one on its list.
@@ -236,31 +256,34 @@ impl App {
         self.info.state.select(Some(pos));
         if item == InfoItem::AttachFile {
             self.open_attach_prompt();
-        } else {
-            self.enqueue_mutation(super::PendingMutation::ImagePreview);
         }
         true
+    }
+
+    /// The attachment under the info pane's cursor, and its parent.
+    pub(super) fn selected_attachment(&self) -> Option<(AttachParent, Attachment)> {
+        if self.selected_column != 2 {
+            return None;
+        }
+        let row = self.info.state.selected()?;
+        let Some(InfoItem::Attachment(idx)) = self.info.items.get(row) else {
+            return None;
+        };
+        let parent = self.info_parent()?;
+        let attachment = self.attachments_of(&parent).get(*idx).cloned()?;
+        Some((parent, attachment))
+    }
+
+    /// Take the picker off the screen.
+    fn close_path_prompt(&mut self) -> Option<PathPromptState> {
+        self.input_mode = InputMode::Normal;
+        self.attach.prompt.take()
     }
 
     /// `Bksp` on an attachment row: confirm before the hard delete. Returns
     /// whether the key was claimed.
     pub(crate) fn request_attachment_delete(&mut self) -> bool {
-        if self.selected_column != 2 {
-            return false;
-        }
-        let Some(InfoItem::Attachment(idx)) = self
-            .info
-            .state
-            .selected()
-            .and_then(|i| self.info.items.get(i))
-            .cloned()
-        else {
-            return false;
-        };
-        let Some(parent) = self.info_parent() else {
-            return false;
-        };
-        let Some(att) = self.attachments_of(&parent).get(idx).cloned() else {
+        let Some((parent, att)) = self.selected_attachment() else {
             return false;
         };
         if self.profile.mode != AccountMode::Online {

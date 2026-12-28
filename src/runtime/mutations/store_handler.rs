@@ -54,7 +54,7 @@ mod entity_tests;
 #[cfg(test)]
 mod follow_up_tests;
 #[cfg(test)]
-mod handler_tests;
+pub(super) mod handler_tests;
 #[cfg(test)]
 mod hierarchy_tests;
 #[cfg(test)]
@@ -509,8 +509,16 @@ impl MutationHandler for StoreHandler {
         }
     }
 
-    fn image_client(&self) -> Option<&Client> {
-        self.client.as_deref()
+    fn image_client(&self) -> Option<&Arc<Client>> {
+        self.client.as_ref()
+    }
+
+    async fn handle_reconcile_missing_attachment(
+        &self,
+        _ctx: &MutationContext,
+        missing: crate::core::attachments::MissingFile,
+    ) -> MutationOutcome {
+        self.reconcile_missing_attachment(missing).await
     }
 
     async fn handle_missing_attachment(
@@ -524,6 +532,21 @@ impl MutationHandler for StoreHandler {
         };
         self.reconcile_missing_attachment_with(client, parent, attachment)
             .await
+    }
+
+    async fn handle_save_attachment(
+        &self,
+        ctx: &MutationContext,
+        request: crate::app::attachments::save::SaveRequest,
+    ) -> MutationOutcome {
+        let (parent, attachment) = (request.parent.clone(), request.attachment.clone());
+        match super::save_attachment::save(self.client.as_deref(), request).await {
+            Some(outcome) => outcome,
+            None => {
+                self.handle_missing_attachment(ctx, parent, attachment)
+                    .await
+            }
+        }
     }
 
     async fn handle_upload_attachment(

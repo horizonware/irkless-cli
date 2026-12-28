@@ -9,9 +9,11 @@ use std::time::Instant;
 
 use super::preview_cache::PreviewCache;
 use crate::app::display::image_decode::PreviewDecoder;
+use crate::app::display::image_preview::PreviewProgress;
 use crate::app::{AccountMode, DragState, ForecastInterval, ForecastMode, SyncStatus};
 use crate::core::account::SessionLoss;
 use crate::core::keymap::Mod as KeyMod;
+use crate::graphics::Protocol;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProfileUiState {
@@ -66,13 +68,14 @@ pub(crate) struct TaskFormRects {
     pub location_picker: Rect,
 }
 
-/// Inline image-preview viewer state for the info pane.
+/// The image preview in the info pane.
 #[derive(Default)]
 pub(crate) struct ImagePreviewUi {
+    /// How this terminal shows images. `None`: it doesn't, so no previews.
+    pub protocol: Option<Protocol>,
     pub cache: PreviewCache,
-    pub lines: Vec<String>,
-    pub visible: bool,
     pub decoder: PreviewDecoder,
+    pub progress: PreviewProgress,
 }
 
 /// Pending multi-key chord prefixes (vim-style two-key shortcuts). Each flag

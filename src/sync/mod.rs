@@ -21,7 +21,6 @@ use anyhow::Result;
 use log::{debug, error, info, warn};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::Poll;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 
@@ -33,6 +32,7 @@ mod recovery;
 mod session;
 mod validation;
 
+use crate::api::session::unless_stopped;
 use crate::api::wire::SyncData;
 use crate::api::{Client, SyncStatusProbe};
 use crate::core::account::{AccountStanding, SessionLoss};
@@ -140,26 +140,14 @@ pub(crate) trait RemoteSyncApi: Send + Sync {
 }
 
 /// `work`, dropped at the deadline (`None`), but never while it renews the
-/// sign-in: the server may have replaced the refresh token already, and losing
-/// the new one signs the user out. That request has its own time limit.
+/// sign-in: see [`unless_stopped`].
 async fn until<T>(
     deadline: tokio::time::Instant,
     remote: &dyn RemoteSyncApi,
     work: impl Future<Output = T>,
 ) -> Option<T> {
-    let mut work = std::pin::pin!(work);
-    if let Ok(done) = tokio::time::timeout_at(deadline, &mut work).await {
-        return Some(done);
-    }
-    if !remote.is_refreshing() {
-        return None;
-    }
-    std::future::poll_fn(|cx| match work.as_mut().poll(cx) {
-        Poll::Ready(done) => Poll::Ready(Some(done)),
-        Poll::Pending if remote.is_refreshing() => Poll::Pending,
-        Poll::Pending => Poll::Ready(None),
-    })
-    .await
+    let stop = tokio::time::sleep_until(deadline);
+    unless_stopped(|| remote.is_refreshing(), work, stop).await
 }
 
 #[async_trait::async_trait]
