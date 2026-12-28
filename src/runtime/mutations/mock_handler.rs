@@ -5,6 +5,8 @@ use super::{
     Commit, HistoryRequest, MutationHandler, QuickAddRequest, build_header_task, collection_saved,
     create_task_commit, next_sort_order, quick_add_task,
 };
+use std::sync::Arc;
+
 use crate::api::Client;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{
@@ -81,8 +83,16 @@ impl MutationHandler for MockHandler {
         outcome
     }
 
-    fn image_client(&self) -> Option<&Client> {
+    fn image_client(&self) -> Option<&Arc<Client>> {
         None
+    }
+
+    async fn handle_reconcile_missing_attachment(
+        &self,
+        _ctx: &MutationContext,
+        _missing: crate::core::attachments::MissingFile,
+    ) -> MutationOutcome {
+        MutationOutcome::default()
     }
 
     async fn handle_missing_attachment(
@@ -92,6 +102,16 @@ impl MutationHandler for MockHandler {
         _attachment: crate::models::Attachment,
     ) -> MutationOutcome {
         MutationOutcome::default()
+    }
+
+    async fn handle_save_attachment(
+        &self,
+        _ctx: &MutationContext,
+        request: crate::app::attachments::save::SaveRequest,
+    ) -> MutationOutcome {
+        super::save_attachment::save(None, request)
+            .await
+            .unwrap_or_default()
     }
 
     async fn handle_upload_attachment(

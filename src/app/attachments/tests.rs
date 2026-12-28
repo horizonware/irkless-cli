@@ -648,11 +648,6 @@ fn esc_leaves_the_project_pane() {
 fn attach_and_delete_work_on_the_project() {
     let mut app = project_app();
     app.handle_key(key(KeyCode::Enter));
-    // Entering the pane queued the preview refresh.
-    assert!(matches!(
-        app.take_next_mutation(),
-        Some(PendingMutation::ImagePreview)
-    ));
     app.handle_key(key(KeyCode::Backspace));
     app.handle_key(key(KeyCode::Char('d')));
     assert!(matches!(

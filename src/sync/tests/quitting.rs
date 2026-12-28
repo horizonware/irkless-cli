@@ -148,7 +148,7 @@ async fn quitting_during_an_upload_still_sends_the_edits() {
     let handler = StoreHandler {
         store: store.clone(),
         sync_cmd_tx: cmd_tx.clone(),
-        client: Some(client),
+        client: Some(Arc::new(client)),
     };
     let mut app = App::new(vec![], vec![], vec![synced], vec![], None);
     let parent = AttachParent::Task(TASK_ID.to_string());

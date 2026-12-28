@@ -189,6 +189,11 @@ panel of the keys that work where you are.
    so this needs the [synced version](#sync); mock and local profiles tell you so.
    `Enter` on an attachment opens it: text files (`.txt`, `.md`, `.csv`, `.json`, …)
    in the app, PDFs, images, audio, video and office documents in your system viewer.
+   `D` on an attachment saves a copy of any type: it offers your Downloads folder
+   and never replaces a file that is already there. If the app is killed while it
+   writes, a hidden `.irkless-….part` file can stay in that folder; delete it.
+   A terminal that can show images, such as Ghostty, WezTerm, kitty or iTerm2, also
+   shows a preview of the selected image.
 9. **Search.** `/` finds tasks, projects, areas, tags and lists as you type. `↑`
    and `↓` choose a result and `Enter` goes to it. `;` followed by the two letters
    shown beside a row jumps straight to it.
@@ -335,6 +340,7 @@ A few environment variables help too:
 |---|---|
 | `IRKLESS_PROFILE` | The profile plain `irkless` opens |
 | `NO_COLOR` | Draws without colour |
+| `IRKLESS_NO_IMAGES` | Turns off image previews |
 | `IRKLESS_NO_KITTY` | Turns off the enhanced keyboard mode, for a terminal that claims to support it and then misbehaves |
 
 ## Other ways to use Irkless

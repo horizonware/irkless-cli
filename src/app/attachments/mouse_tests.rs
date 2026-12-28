@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use super::tests::{att, listed, project_app, prompting, receipts, selected, task_app, uploaded};
-use crate::app::{App, InfoItem, InputMode, PendingMutation};
+use crate::app::{App, InfoItem, InputMode};
 use crate::core::attachments::AttachParent;
 
 fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
@@ -90,7 +90,7 @@ fn clicking_attach_file_opens_the_picker_for_the_task() {
 }
 
 #[test]
-fn clicking_an_attachment_selects_it_and_refreshes_the_preview() {
+fn clicking_an_attachment_selects_it() {
     let mut app = task_app(
         vec![att("a1", "taxi.pdf"), att("a2", "hotel.png")],
         Some("short"),
@@ -100,10 +100,10 @@ fn clicking_an_attachment_selects_it_and_refreshes_the_preview() {
     click(&mut app, find(&text, "hotel.png"));
     assert!(matches!(app.input_mode, InputMode::Normal));
     assert_eq!(selected_item(&app), Some(InfoItem::Attachment(1)));
-    assert!(matches!(
-        app.take_next_mutation(),
-        Some(PendingMutation::ImagePreview)
-    ));
+    assert!(
+        !app.has_pending_mutations(),
+        "the preview follows by itself"
+    );
 }
 
 #[test]

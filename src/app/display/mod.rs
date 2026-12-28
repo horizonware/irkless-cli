@@ -5,8 +5,10 @@
 pub(super) mod date_format;
 pub(super) mod glyphs;
 pub(crate) mod image_decode;
-pub(super) mod image_preview;
+pub(crate) mod image_preview;
+mod jpeg_info;
 pub(super) mod layout;
 pub(super) mod markdown;
+mod preview_download;
 pub(super) mod text_cursor;
 mod webp_size;

@@ -28,7 +28,7 @@ fn project(id: &str) -> Project {
 
 /// Build a `StoreHandler` over a temp store seeded with one synced task,
 /// plus an App holding that task.
-pub(super) fn harness() -> (
+pub(in crate::runtime::mutations) fn harness() -> (
     StoreHandler,
     App,
     TempDir,

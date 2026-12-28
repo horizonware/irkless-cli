@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::{
     Terminal,
     backend::CrosstermBackend,
@@ -25,6 +25,7 @@ use ratatui::{
 use crate::config;
 use crate::environment::Environment;
 use crate::healthcheck::{self, CheckResult, GLYPH_SAMPLES, Status};
+use crate::runtime::Input;
 
 /// Hand-authored block-letter banner — avoids pulling in figlet as a dep.
 /// Width = 45 cols, height = 5 rows.
@@ -42,6 +43,7 @@ const BANNER: &[&str] = &[
 /// Returns Ok(true) when the overlay was shown, Ok(false) when skipped.
 pub(crate) async fn show_first_run(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    input: &mut Input,
     data_dir: &Path,
     env: &Environment,
     offline: bool,
@@ -57,7 +59,7 @@ pub(crate) async fn show_first_run(
     // to the healthcheck page.
     let checks = healthcheck::run_all_for_profile(env, offline, token_dir).await;
 
-    run_overlay_loop(terminal, &checks)?;
+    run_overlay_loop(terminal, input, &checks)?;
 
     if !simulate {
         cfg.first_run_completed = true;
@@ -109,6 +111,7 @@ impl Page {
 
 fn run_overlay_loop(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    input: &mut Input,
     checks: &[CheckResult],
 ) -> Result<()> {
     let mut page = Page::Welcome;
@@ -122,8 +125,7 @@ fn run_overlay_loop(
             }
         })?;
 
-        if event::poll(Duration::from_millis(250))?
-            && let Event::Key(key) = event::read()?
+        if let Some(Event::Key(key)) = input.next(Duration::from_millis(250))?
             && key.kind == KeyEventKind::Press
         {
             match key.code {

@@ -59,6 +59,13 @@ pub(crate) enum Feedback {
     AttachmentsOffline,
     Attached(String),
     AttachmentDeleted(String),
+    /// Saved to this path, as shown to the user.
+    AttachmentSaved(String),
+    /// Not saved, and why.
+    AttachmentNotSaved {
+        name: String,
+        why: String,
+    },
     /// A preview 404'd and the server no longer lists the attachment.
     AttachmentRemovedElsewhere(String),
     /// A preview 404'd but the server still lists the attachment.
@@ -112,6 +119,9 @@ impl Feedback {
             }
             Self::Attached(name) => format!("Attached {name} — {NOT_UNDOABLE}"),
             Self::AttachmentDeleted(name) => format!("Deleted {name} — {NOT_UNDOABLE}"),
+            // A narrow status line cuts the end: the outcome goes first.
+            Self::AttachmentSaved(path) => format!("Saved: {path}"),
+            Self::AttachmentNotSaved { name, why } => format!("Not saved: {why} ({name})"),
             Self::AttachmentRemovedElsewhere(name) => {
                 format!("{name} was removed on another device — list updated")
             }

@@ -238,7 +238,7 @@ fn create_private_dir(path: &Path) -> Result<()> {
 }
 
 /// Create a new file, `0600`; fails if anything is already there.
-fn new_private_file(path: &Path) -> Result<fs::File> {
+pub(super) fn new_private_file(path: &Path) -> Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -269,7 +269,7 @@ fn spawn_system_opener(path: &Path) -> std::io::Result<()> {
     let target = path
         .to_str()
         .ok_or_else(|| std::io::Error::other("temp path is not UTF-8"))?;
-    mark_downloaded(target);
+    mark_downloaded(path);
     let (program, args) = crate::core::links::opener_command(target);
     let mut child = std::process::Command::new(program)
         .args(&args)
@@ -282,9 +282,13 @@ fn spawn_system_opener(path: &Path) -> std::io::Result<()> {
 }
 
 /// Mark `path` as downloaded from the internet so the platform treats it
-/// with caution. Best effort: a failure is logged, never blocks the open.
-#[cfg(not(test))]
-fn mark_downloaded(path: &str) {
+/// with caution. Best effort: a failure is logged, never blocks the open or
+/// the save.
+pub(super) fn mark_downloaded(path: &Path) {
+    let Some(path) = path.to_str() else {
+        log::warn!("mark {} as downloaded: not UTF-8", path.display());
+        return;
+    };
     #[cfg(target_os = "macos")]
     {
         let secs = SystemTime::now()

@@ -29,7 +29,7 @@ use crate::theme;
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout, Margin, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, ListItem, Paragraph},
@@ -218,6 +218,10 @@ impl App {
         self.render_sidebar(f, main_chunks[0]);
         self.render_tasks(f, main_chunks[1]);
         self.render_info(f, main_chunks[2]);
+        // Inside the border, above the pane's status bar.
+        let mut inner = main_chunks[2].inner(Margin::new(1, 1));
+        inner.height = inner.height.saturating_sub(1);
+        self.find_image_space(f, inner);
 
         // Leap overlay (vim-sneak): highlight 2-char matches + label chars.
         // Drawn after the three panes so it sits on top of the rendered list
@@ -258,6 +262,7 @@ impl App {
         self.render_emoji_picker_overlay(f);
 
         strip_bidi_controls(f.buffer_mut());
+        self.settle_image(f.buffer_mut());
     }
 
     /// The one-at-a-time overlay for the current input mode: the notes and
