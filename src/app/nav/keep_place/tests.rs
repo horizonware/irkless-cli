@@ -149,12 +149,12 @@ fn a_held_key_that_opens_nothing_holds_no_others() {
 }
 
 #[test]
-fn text_is_held_for_two_seconds_at_most_and_undo_and_quick_add_never() {
+fn a_repeated_key_is_held_for_two_seconds_at_most_and_undo_and_quick_add_never() {
     let held = || {
         let mut app = app();
         app.inbox_watch.show = false;
         reload(&mut app, someday("b"));
-        type_in(&mut app, "ej");
+        type_in(&mut app, "ek");
         assert_eq!(focused(&app).as_deref(), Some("c"), "held");
         assert!(app.undo.feedback.as_deref().unwrap().contains("Pause"));
         app
@@ -174,6 +174,31 @@ fn text_is_held_for_two_seconds_at_most_and_undo_and_quick_add_never() {
     std::thread::sleep(super::QUIET / 20);
     type_in(&mut app, "k");
     assert_eq!(focused(&app).as_deref(), Some("a"));
+}
+
+#[test]
+fn a_title_typed_for_a_form_that_did_not_open_runs_no_commands() {
+    let mut app = app();
+    app.inbox_watch.show = false;
+    reload(&mut app, someday("b"));
+    type_in(&mut app, "e");
+    for c in "Ask Zoe about the quote".chars() {
+        // Typed for longer than a repeated key is held, and nearly a pause.
+        app.place_guard.held_first(super::AT_MOST);
+        app.place_guard.until = Some(std::time::Instant::now() + super::QUIET / 5);
+        press(&mut app, KeyCode::Char(c));
+        let held_on = std::time::Instant::now() + super::QUIET / 2;
+        assert!(app.place_guard.until.unwrap() > held_on, "{c}");
+    }
+    assert!(app.take_next_mutation().is_none());
+    assert!(matches!(app.input_mode, InputMode::Normal));
+    assert_eq!(focused(&app).as_deref(), Some("c"));
+    assert!(!app.loop_flags.should_quit);
+
+    // Esc ends it at once.
+    press(&mut app, KeyCode::Esc);
+    type_in(&mut app, "q");
+    assert!(app.loop_flags.should_quit);
 }
 
 #[test]

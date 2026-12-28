@@ -19,7 +19,8 @@ const ON_ITS_WAY: Duration = Duration::from_millis(800);
 /// After a key was held back: how long the keyboard has to be quiet. What
 /// follows `e` is text for a form that didn't open, not commands.
 const QUIET: Duration = Duration::from_millis(500);
-/// The longest that goes on, pause or none.
+/// The longest that goes on without a pause while one key repeats. Other keys
+/// are typing, which is held for as long as it goes on.
 const AT_MOST: Duration = Duration::from_secs(2);
 
 /// What a task-pane row shows, whatever its place in the list.
@@ -83,6 +84,8 @@ pub(crate) struct PlaceGuard {
     holding: bool,
     /// When the first such key was.
     held_since: Option<Instant>,
+    /// The last one; another than that starts the time again.
+    last_held: Option<KeyCode>,
     /// The rows before they last moved by themselves, and when that was.
     moved: Option<(Instant, Vec<Option<RowKey>>)>,
 }
@@ -93,11 +96,17 @@ impl PlaceGuard {
         if now < *self.until.get_or_insert(now + ON_ITS_WAY) {
             return Some(lost);
         }
-        self.lost = None;
-        self.until = None;
-        self.holding = false;
-        self.held_since = None;
+        self.end_hold();
         None
+    }
+
+    /// No key is held back any more.
+    fn end_hold(&mut self) {
+        let moved = self.moved.take();
+        *self = Self {
+            moved,
+            ..Self::default()
+        };
     }
 
     /// The user went to another list: what comes is meant for that. Not if
@@ -267,6 +276,10 @@ impl App {
         let Some(lost) = self.place_guard.lost_at(now) else {
             return false;
         };
+        if self.place_guard.holding && key.code == KeyCode::Esc {
+            self.place_guard.end_hold();
+            return false;
+        }
         // Undo and quick add are no text.
         let is_command = key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('z' | 'n'));
@@ -282,6 +295,9 @@ impl App {
         let guard = &mut self.place_guard;
         if guard.holding || !acts_at_once(key) {
             guard.holding = true;
+            if guard.last_held.replace(key.code) != Some(key.code) {
+                guard.held_since = Some(now);
+            }
             let at_most = *guard.held_since.get_or_insert(now) + AT_MOST;
             guard.until = guard.until.max(Some((now + QUIET).min(at_most)));
         }
@@ -325,7 +341,7 @@ impl App {
 
     fn say_held_back(&mut self) {
         self.undo.feedback = Some(
-            "The list changed under the cursor, so that did nothing. Pause a moment, then go on"
+            "The list changed under the cursor, so that did nothing. Pause or press Esc, then go on"
                 .to_string(),
         );
     }
