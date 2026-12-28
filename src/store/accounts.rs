@@ -222,20 +222,25 @@ impl AccountData {
     pub(crate) fn may_show(&self, email: &str) -> Result<Shown> {
         let _held = self.hold()?;
         let state = read_state(&self.live)?.unwrap_or_default();
-        let rows = Rows::of(&self.live);
-        if state.owner.is_none() && (rows.is_empty() || never_synced(&state, &rows)) {
+        let objection = if let Some(owner) = known(state.owner_email.as_ref()) {
+            (!same_email(owner, email)).then(|| Shown::BelongsTo(owner.to_string()))
+        } else {
+            let was_named =
+                known(state.last_username.as_ref()).is_some_and(|u| same_email(u, email));
+            (state.owner_email.is_some() && !was_named).then_some(Shown::Unclear)
+        };
+        let Some(objection) = objection else {
             return Ok(Shown::Yes);
+        };
+        // The rows come last: every command asks this, and reading them all
+        // takes as long as the command itself.
+        if state.owner.is_none() {
+            let rows = Rows::of(&self.live);
+            if rows.is_empty() || never_synced(&state, &rows) {
+                return Ok(Shown::Yes);
+            }
         }
-        if let Some(owner) = known(state.owner_email.as_ref()) {
-            return Ok(if same_email(owner, email) {
-                Shown::Yes
-            } else {
-                Shown::BelongsTo(owner.to_string())
-            });
-        }
-        let was_named = known(state.last_username.as_ref()).is_some_and(|u| same_email(u, email));
-        let open = state.owner_email.is_some() && !was_named;
-        Ok(if open { Shown::Unclear } else { Shown::Yes })
+        Ok(objection)
     }
 
     /// Move the data here to the shelf. None of it is in `not_of`'s snapshot:

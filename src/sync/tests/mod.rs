@@ -11,6 +11,7 @@ use tempfile::TempDir;
 
 mod account;
 mod accounts;
+mod cut_off;
 mod data_generation;
 mod failing_kinds;
 mod outages;
@@ -33,6 +34,8 @@ struct MockRemote {
     rank_epoch: StdMutex<Option<char>>,
     data_generation: StdMutex<Option<u64>>,
     sync_data: StdMutex<SyncData>,
+    /// Delta replies given before `sync_data`; `None` fails as if offline.
+    delta_pages: StdMutex<std::collections::VecDeque<Option<SyncData>>>,
     full_snapshot: StdMutex<SyncData>,
     full_fetches: StdMutex<usize>,
     fetch_since: StdMutex<Vec<String>>,
@@ -123,6 +126,9 @@ impl RemoteSyncApi for MockRemote {
         self.fetch_since.lock().unwrap().push(since.to_string());
         if *self.delta_offline.lock().unwrap() {
             anyhow::bail!("offline");
+        }
+        if let Some(page) = self.delta_pages.lock().unwrap().pop_front() {
+            return page.ok_or_else(|| anyhow::anyhow!("offline"));
         }
         Ok(self.sync_data.lock().unwrap().clone())
     }

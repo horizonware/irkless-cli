@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 
 mod account;
 pub(crate) mod payload;
+mod pull;
 mod push;
 mod queue;
 mod quitting;
@@ -532,92 +533,6 @@ impl SyncService {
                 Ok(None)
             }
         }
-    }
-
-    /// Fetch delta from server and merge into local store. A delta carrying
-    /// ranks from another bucket (a rebalance that landed since the status
-    /// poll) is not merged: it hands over to the rank epoch resync. Returns
-    /// whether the store is now current (a deferred resync leaves it stale).
-    async fn fetch_and_merge(
-        &mut self,
-        event_tx: &mpsc::Sender<SyncEvent>,
-        new_etag: Option<String>,
-    ) -> Result<bool> {
-        let since = self
-            .last_sync_time
-            .as_deref()
-            .unwrap_or("1970-01-01T00:00:00Z");
-        debug!("Fetching changes since {since}");
-
-        let sync_data = self.remote.fetch_changes_since(since).await?;
-        if let Some(bucket) = self.foreign_rank_bucket(&sync_data) {
-            info!("[sync] Pulled ranks from bucket {bucket}: rank epoch resync");
-            self.pending_epoch = Some(bucket);
-            let generation = self.pending_generation;
-            return self
-                .resync_snapshot(event_tx, Some(bucket), generation, new_etag)
-                .await;
-        }
-        // The gate follows every pull: a server that stops sending `plans`
-        // (a rollback) turns plan features off again.
-        self.plans_enabled = sync_data.plans.is_some();
-        let plans = sync_data.plans.unwrap_or_default();
-        let has_changes = !sync_data.tasks.is_empty()
-            || !sync_data.projects.is_empty()
-            || !sync_data.areas.is_empty()
-            || !sync_data.tags.is_empty()
-            || !sync_data.collections.is_empty()
-            || !plans.is_empty();
-
-        debug!(
-            "[sync] Delta received: {} tasks, {} projects, {} areas, {} tags, {} collections",
-            sync_data.tasks.len(),
-            sync_data.projects.len(),
-            sync_data.areas.len(),
-            sync_data.tags.len(),
-            sync_data.collections.len()
-        );
-
-        if has_changes {
-            debug!("[sync] Merging server changes into local store...");
-            let store = self.store().await;
-            let held = store.hold()?;
-            if !sync_data.areas.is_empty() {
-                store.merge_delta(sync_data.areas)?;
-            }
-            if !sync_data.projects.is_empty() {
-                store.merge_delta(sync_data.projects)?;
-            }
-            if !sync_data.tags.is_empty() {
-                store.merge_delta(sync_data.tags)?;
-            }
-            if !sync_data.tasks.is_empty() {
-                store.merge_delta(sync_data.tasks)?;
-                store.strip_deleted_tags()?;
-            }
-            if !sync_data.collections.is_empty() {
-                store.merge_delta(sync_data.collections)?;
-            }
-            if !plans.is_empty() {
-                store.merge_plans_delta(plans)?;
-            }
-            drop(held);
-            drop(store);
-
-            notify_reload(event_tx).await;
-        } else {
-            debug!("[sync] No changes to merge");
-        }
-
-        if let Some(server_time) = sync_data.server_time {
-            self.last_sync_time = Some(server_time);
-        }
-        if let Some(etag) = new_etag {
-            self.last_etag = Some(etag);
-        }
-
-        self.save_state().await?;
-        Ok(true)
     }
 
     /// Run the sync loop until a Shutdown command is received.

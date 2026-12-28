@@ -87,7 +87,7 @@ impl App {
             .data
             .tasks
             .iter()
-            .filter(|t| t.project_id.as_ref() == Some(&project_id.to_string()))
+            .filter(|t| t.project_id.as_deref() == Some(project_id))
             .collect();
 
         if project_tasks.is_empty() {
@@ -160,12 +160,11 @@ impl App {
             }
             // A recurring template (and its checklist rows) is the series'
             // hidden source row; only its instances are listed (IR-16).
-            if t.is_completed
-                || t.is_logged
-                || t.is_template
-                || t.is_header()
-                || self.in_logged_project(t)
-            {
+            if t.is_completed || t.is_logged || t.is_template || t.is_header() {
+                continue;
+            }
+            // Before what has to look up the parent or the project.
+            if !matches(t) {
                 continue;
             }
             if is_subtask(t)
@@ -174,7 +173,7 @@ impl App {
             {
                 continue;
             }
-            if !matches(t) {
+            if self.in_logged_project(t) {
                 continue;
             }
             total += 1;

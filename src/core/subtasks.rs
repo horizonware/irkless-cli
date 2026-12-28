@@ -6,6 +6,8 @@
 //! parent row shows an `n/m` completed-subtask count (D2). Display-only —
 //! no mutation/interaction here.
 
+use std::collections::HashMap;
+
 use crate::core::rank::compare_by_rank;
 use crate::models::Task;
 
@@ -22,6 +24,21 @@ pub(crate) fn subtasks_of<'a>(tasks: &'a [Task], parent_id: &str) -> Vec<&'a Tas
         .collect();
     children.sort_by(compare_by_rank);
     children
+}
+
+/// [`subtasks_of`] for every parent at once, for lists long enough that going
+/// through all tasks again for each row takes noticeable time.
+pub(crate) fn subtasks_by_parent(tasks: &[Task]) -> HashMap<&str, Vec<&Task>> {
+    let mut families: HashMap<&str, Vec<&Task>> = HashMap::new();
+    for task in tasks {
+        if let Some(parent) = task.parent_id.as_deref() {
+            families.entry(parent).or_default().push(task);
+        }
+    }
+    for children in families.values_mut() {
+        children.sort_by(compare_by_rank);
+    }
+    families
 }
 
 /// The live (non-trashed) children of `parent_id`, in store order.
@@ -218,6 +235,22 @@ mod tests {
         let children = subtasks_of(&tasks, "p");
         let ids: Vec<&str> = children.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, vec!["c1", "c2"]);
+    }
+
+    #[test]
+    fn families_match_a_lookup_per_parent() {
+        let tasks = vec![
+            task("p", None, None, false),
+            task("c-late", Some("p"), Some("0|t"), false),
+            task("c-early", Some("p"), Some("0|c"), false),
+            task("other", Some("q"), Some("0|c"), false),
+        ];
+        let families = subtasks_by_parent(&tasks);
+        for parent in ["p", "q"] {
+            let ids = |rows: &[&Task]| rows.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+            assert_eq!(ids(&families[parent]), ids(&subtasks_of(&tasks, parent)));
+        }
+        assert!(!families.contains_key("c-late"));
     }
 
     #[test]

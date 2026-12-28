@@ -84,7 +84,8 @@ fn screen(app: &mut App) -> String {
     terminal
         .draw(|f| {
             let area = f.area();
-            app.render_info(f, area);
+            let rows = app.get_display_tasks();
+            app.render_info(f, area, &rows);
         })
         .unwrap();
     terminal
