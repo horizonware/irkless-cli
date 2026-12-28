@@ -33,8 +33,9 @@ impl App {
         let dropdown_height = (picker.filtered_tags.len().min(max_items) + 3) as u16; // +3 for borders + search line
         let dropdown_width = 30u16.min(self.rects.tasks.width.saturating_sub(2));
         let dropdown_x = self.rects.tasks.x + 1;
-        let dropdown_y =
-            task_row.min(self.rects.tasks.y + self.rects.tasks.height - dropdown_height - 1);
+        let dropdown_y = task_row.min(
+            (self.rects.tasks.y + self.rects.tasks.height).saturating_sub(dropdown_height + 1),
+        );
 
         let popup = Rect::new(dropdown_x, dropdown_y, dropdown_width, dropdown_height);
         self.rects.inline_tag_picker = popup;

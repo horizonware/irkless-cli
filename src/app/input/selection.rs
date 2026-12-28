@@ -10,9 +10,9 @@ impl App {
             // Sidebar navigation - skip Spacer/Divider/ReviewHeader items
             let mut new_index = self.sidebar.index;
             if delta > 0 {
-                new_index = (new_index + 1).min(self.sidebar.items.len() - 1);
+                new_index = (new_index + 1).min(self.sidebar.items.len().saturating_sub(1));
                 // Skip non-selectable items going down
-                while new_index < self.sidebar.items.len() - 1
+                while new_index < self.sidebar.items.len().saturating_sub(1)
                     && self
                         .sidebar
                         .items
