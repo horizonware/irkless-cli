@@ -44,9 +44,10 @@ fn claimed_data_keeps_only_what_was_never_sent() {
     let p = anns_cache();
     let claim = claims(&p, false).remove(0);
     assert!(claim.live);
-    assert_eq!((claim.email.as_str(), claim.unsynced), (ANN.email, 4));
+    assert_eq!(claim.unsynced, 4);
+    assert_eq!(claim.last_synced.as_deref(), Some("2026-12-01"));
 
-    assert_eq!(AccountData::adopt(&claim, &ANN).unwrap(), 1);
+    assert_eq!(p.data().adopt(&claim, &ANN).unwrap().left, 1);
     let settled = p.data().settle(&ANN, Some(&elsewhere())).unwrap();
 
     assert_eq!(settled, Settled::default());
@@ -57,9 +58,7 @@ fn claimed_data_keeps_only_what_was_never_sent() {
     assert_eq!(state.owner.as_deref(), Some(ANN.id));
     assert_eq!((state.last_sync_time, state.last_etag), (None, None));
     assert_eq!(state.store_shape, 0, "the next pull is a full one");
-    let copies = fs::read_to_string(p.data().live.join("set_aside.jsonl")).unwrap();
-    assert_eq!(copies.lines().count(), 2);
-    assert!(copies.contains("edited") && copies.contains("maybe-sent"));
+    assert!(!p.data().live.join("set_aside.jsonl").exists());
 }
 
 /// Not claimed: it goes to the shelf under the name both signs give, keeps
@@ -69,7 +68,7 @@ fn unclaimed_data_can_be_claimed_later() {
     let p = anns_cache();
     let away = p.data().settle(&ANN, Some(&elsewhere())).unwrap().put_away;
     let away = away.unwrap();
-    assert_eq!(away.claimable.as_deref(), Some(ANN.email));
+    assert!(away.claimable);
     assert_eq!(away.email, None);
     assert_eq!(p.shelf(), [ANN.email]);
 
@@ -82,7 +81,7 @@ fn unclaimed_data_can_be_claimed_later() {
     p.settle(&ANN);
     let claim = claims(&p, true).remove(0);
     assert!(!claim.live);
-    AccountData::adopt(&claim, &ANN).unwrap();
+    p.data().adopt(&claim, &ANN).unwrap();
     let settled = p.data().settle(&ANN, Some(&elsewhere())).unwrap();
     assert_eq!(settled.returned, Some(1));
     assert_eq!(p.ids(), ["made-here"]);
@@ -96,7 +95,7 @@ fn claimed_data_waits_for_the_changes_in_use() {
     p.data().settle(&ANN, Some(&elsewhere())).unwrap();
     p.add("newer");
     let claim = claims(&p, true).remove(0);
-    AccountData::adopt(&claim, &ANN).unwrap();
+    p.data().adopt(&claim, &ANN).unwrap();
 
     assert_eq!(p.settle(&ANN), Settled::default());
     assert_eq!(p.ids(), ["newer"]);
@@ -130,7 +129,7 @@ fn nobody_is_asked_about_data_one_sign_contradicts() {
             "lastUsername": username}));
         assert_eq!(claims(&p, true), [], "{session:?} {username:?}");
         let away = p.data().settle(&ANN, Some(&elsewhere())).unwrap().put_away;
-        assert_eq!(away.unwrap().claimable, None);
+        assert!(!away.unwrap().claimable);
         assert_eq!(claims(&p, true), []);
     }
 }
@@ -144,15 +143,73 @@ fn nobody_is_asked_about_data_without_changes() {
     assert_eq!(claims(&p, true), []);
 }
 
-/// Changes that can't be copied are not given up for it.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let entries = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    let mut files: Vec<_> = entries
+        .map(|path| {
+            let name = path.file_name().unwrap().into();
+            (name, fs::read(&path).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The answer can be wrong. Then this is all its owner has left.
 #[test]
-fn nothing_is_dropped_without_a_copy() {
+fn all_of_it_is_copied_first_and_never_offered_again() {
     let p = anns_cache();
-    fs::create_dir(p.data().live.join("set_aside.jsonl")).unwrap();
+    fs::write(p.data().live.join("set_aside.jsonl"), "{}\n").unwrap();
+    let before = files(&p.data().live);
     let claim = claims(&p, false).remove(0);
-    let error = AccountData::adopt(&claim, &ANN).unwrap_err();
-    assert!(error.to_string().contains("can't be copied"), "{error:#}");
-    assert_eq!(p.ids().len(), 4, "all but the deleted one");
+    let copy = p.data().adopt(&claim, &ANN).unwrap().copy;
+
+    let copies = p.dir.path().join("other-accounts/prod-copies");
+    assert_eq!(copy, copies.join(ANN.email));
+    assert_eq!(files(&copy), before);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&copies), mode(&copy)), (0o700, 0o700));
+        assert_eq!(mode(&copy.join("tasks.json")), 0o600);
+    }
+
+    p.data().settle(&ANN, Some(&elsewhere())).unwrap();
+    assert_eq!(claims(&p, true), []);
+    assert_eq!(p.data().question(&ANN).unwrap(), Question::None);
+    p.settle(&BOB);
+    assert_eq!(p.settle(&ANN).returned, Some(1));
+    assert_eq!(p.ids(), ["made-here"]);
+    assert_eq!(files(&copy), before);
+}
+
+#[test]
+fn a_copy_never_replaces_another() {
+    let p = anns_cache();
+    let copies = p.dir.path().join("other-accounts/prod-copies");
+    fs::create_dir_all(copies.join(ANN.email)).unwrap();
+    // One that was cut short.
+    let partial = copies.join(format!("{}-2.partial", ANN.email));
+    fs::create_dir(&partial).unwrap();
+    fs::write(partial.join("half"), "").unwrap();
+    let claim = claims(&p, false).remove(0);
+    let copy = p.data().adopt(&claim, &ANN).unwrap().copy;
+    assert_eq!(copy, copies.join(format!("{}-2", ANN.email)));
+    assert!(!partial.exists() && !copy.join("half").exists());
+}
+
+#[test]
+fn without_a_copy_nothing_is_changed() {
+    let p = anns_cache();
+    let shelves = p.dir.path().join("other-accounts");
+    fs::create_dir_all(&shelves).unwrap();
+    fs::write(shelves.join("prod-copies"), "in the way").unwrap();
+    let before = files(&p.data().live);
+    let claim = claims(&p, false).remove(0);
+    let error = p.data().adopt(&claim, &ANN).unwrap_err();
+    assert!(error.to_string().contains("left as it is"), "{error:#}");
+    assert_eq!(files(&p.data().live), before);
     assert_eq!(claims(&p, false).len(), 1);
 }
 
@@ -165,7 +222,7 @@ fn data_behind_a_link_can_be_claimed() {
     fs::rename(&live, &real).unwrap();
     std::os::unix::fs::symlink(&real, &live).unwrap();
     let claim = claims(&p, false).remove(0);
-    AccountData::adopt(&claim, &ANN).unwrap();
+    p.data().adopt(&claim, &ANN).unwrap();
     assert_eq!(p.settle(&ANN), Settled::default());
     assert_eq!(p.ids(), ["made-here"]);
 }

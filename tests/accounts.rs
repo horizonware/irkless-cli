@@ -512,8 +512,8 @@ fn data_that_only_the_user_can_place_is_set_aside_with_a_way_back() {
 
     assert!(sync.ok, "{}", sync.said);
     for part in [
-        "last used by ann@example.com, with 1 unsynced change",
-        "none of its synced items are in your account now",
+        "held data, with 1 unsynced change, that may not be yours",
+        "none of its synced items are in your account",
         "other-accounts/dev/ann@example.com",
         "`irkless login` asks",
     ] {

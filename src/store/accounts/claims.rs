@@ -4,32 +4,42 @@
 //! older version signed another account in and out. Only the user can tell, so
 //! they are asked.
 //!
-//! What they claim is cut down to the rows that never left this computer.
-//! Everything else is not in the account any more: pushing an edit of it would
-//! bring a purged row back, so those are copied to the set-aside file.
+//! What they claim is cut down to the rows that never left this computer
+//! ([`super::cut`]). Everything else is not in the account any more: pushing an
+//! edit of it would bring a purged row back. As the answer can be wrong, all of
+//! it is copied first, untouched, to `other-accounts/<env>-copies`. Nothing
+//! reads that again.
 
 use super::{
-    Account, AccountData, PersistentSyncState, Rows, Store, judge, known, read_state, set_aside,
+    Account, AccountData, PersistentSyncState, Rows, Store, free_name, judge, known, read_state,
     stamp, unsynced,
 };
-use crate::core::sync_metadata::SyncState;
-use crate::models::{Area, Collection, Plan, Project, Tag, Task};
-use crate::store::StoredEntity;
+use crate::fs_security::{ensure_private_dir, replace_private_file};
 use crate::store::whose::Verdict;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Data that may be the signed-in account's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Claim {
     pub path: PathBuf,
-    /// Who used it last.
-    pub email: String,
+    /// When it last synced, as the server or this computer wrote it down.
+    pub last_synced: Option<String>,
     /// Never 0: without unsynced changes there is nothing to gain.
     pub unsynced: usize,
     /// It is the data in use, not on the shelf.
     pub live: bool,
+}
+
+/// What [`AccountData::adopt`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Adopted {
+    /// How many changes are left to sync.
+    pub left: usize,
+    /// The data as it was.
+    pub copy: PathBuf,
 }
 
 /// Both the session's email and the username are `account`'s.
@@ -63,7 +73,13 @@ impl AccountData {
         let claims = claimed.map(|(path, state)| Claim {
             unsynced: unsynced(&path),
             live: path == self.live,
-            email: state.owner_email.unwrap_or_default(),
+            last_synced: known(
+                state
+                    .last_sync_time
+                    .as_ref()
+                    .or(state.last_full_fetch.as_ref()),
+            )
+            .map(str::to_string),
             path,
         });
         Ok(claims.filter(|claim| claim.unsynced > 0).collect())
@@ -72,49 +88,57 @@ impl AccountData {
     /// The user says it is theirs: make it so. [`Self::settle`] then puts it
     /// in use, once nothing else waits there to be synced. Should this stop
     /// half-way, nothing is lost and the signs still name the account.
-    /// Returns how many changes are left to sync.
-    pub(crate) fn adopt(claim: &Claim, account: &Account<'_>) -> Result<usize> {
-        let store = Store::new_at(claim.path.clone())?;
-        store.keep_only_never_sent::<Area>()?;
-        store.keep_only_never_sent::<Project>()?;
-        store.keep_only_never_sent::<Tag>()?;
-        store.keep_only_never_sent::<Task>()?;
-        store.keep_only_never_sent::<Collection>()?;
-        store.keep_only_never_sent::<Plan>()?;
+    pub(crate) fn adopt(&self, claim: &Claim, account: &Account<'_>) -> Result<Adopted> {
+        let copy = self.copy_untouched(&claim.path, account).context(
+            "The data on this computer couldn't be copied first, so it was left as it is",
+        )?;
+        Store::new_at(claim.path.clone())?.keep_only_never_sent()?;
         // Without a cursor the next pull is a full one.
         stamp(&claim.path, PersistentSyncState::default(), account)?;
-        Ok(unsynced(&claim.path))
+        Ok(Adopted {
+            left: unsynced(&claim.path),
+            copy,
+        })
     }
 
-    /// Where the changes that [`Self::adopt`] couldn't keep are.
-    pub(crate) fn copies_in(dir: &Path) -> Option<PathBuf> {
-        let path = dir.join(set_aside::FILE_NAME);
-        path.exists().then_some(path)
+    /// Beside the shelf, so that nothing on it is ever judged or offered.
+    fn copies(&self) -> PathBuf {
+        let env = self.shelf.file_name().unwrap_or_default().to_string_lossy();
+        self.shelf.with_file_name(format!("{env}-copies"))
+    }
+
+    fn copy_untouched(&self, dir: &Path, account: &Account<'_>) -> Result<PathBuf> {
+        let copies = self.copies();
+        for dir in copies.parent().into_iter().chain([&*copies]) {
+            ensure_private_dir(dir)?;
+        }
+        let path = free_name(&copies, Some(account.email));
+        // Under its own name only once it is complete.
+        let mut partial = path.clone().into_os_string();
+        partial.push(".partial");
+        if fs::symlink_metadata(&partial).is_ok() {
+            fs::remove_dir_all(&partial)?;
+        }
+        copy_private(dir, Path::new(&partial))?;
+        fs::rename(&partial, &path)?;
+        Ok(path)
     }
 }
 
-impl Store {
-    fn keep_only_never_sent<T: StoredEntity>(&self) -> Result<()> {
-        let (kept, sent): (Vec<_>, Vec<_>) = self
-            .load::<T>()?
-            .into_iter()
-            .partition(|row| row.sync.is_local_only());
-        if sent.is_empty() {
-            return Ok(());
+fn copy_private(from: &Path, to: &Path) -> Result<()> {
+    ensure_private_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type()?.is_dir() {
+            copy_private(&from, &to)?;
+        } else {
+            let bytes =
+                fs::read(&from).with_context(|| format!("Failed to read {}", from.display()))?;
+            replace_private_file(&to, bytes)?;
         }
-        let edited: Vec<_> = sent
-            .into_iter()
-            .filter(|row| row.sync.needs_sync() && row.sync.sync_state != SyncState::Deleted)
-            .collect();
-        if !edited.is_empty() && !self.set_aside(&edited, "no longer in the account") {
-            anyhow::bail!(
-                "Some of its changes can't be copied to {}. Move that file elsewhere, then try \
-                 again. Nothing was lost",
-                self.set_aside_path().display()
-            );
-        }
-        self.save(&kept)
     }
+    Ok(())
 }
 
 #[cfg(test)]

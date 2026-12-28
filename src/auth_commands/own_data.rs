@@ -157,10 +157,10 @@ fn put_away_words(away: &PutAway) -> String {
         claimable,
     } = away;
     let (unsynced, path) = (with_unsynced(*unsynced), shown(path));
-    if let Some(last) = claimable.as_deref().map(sanitize_line) {
+    if *claimable {
         return format!(
-            "This profile held data last used by {last}{unsynced}, but none of its synced items \
-             are in your account now. It was set aside unchanged in {path}. {ASK_AGAIN}."
+            "This profile held data{unsynced}, that may not be yours: none of its synced items \
+             are in your account. It was set aside unchanged in {path}. {ASK_AGAIN}."
         );
     }
     match email.as_deref().map(sanitize_line) {

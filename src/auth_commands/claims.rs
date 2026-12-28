@@ -1,14 +1,15 @@
-//! The question about data that was last used by the signed-in account, but
-//! has nothing in common with it any more (`store::accounts::claims`).
+//! The question about data that was in use when the signed-in account last
+//! signed in, but has nothing in common with it (`store::accounts::claims`).
 
 use anyhow::Result;
+use chrono::{DateTime, Local, NaiveDate};
 use log::warn;
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 
 use super::own_data::{shown, with_unsynced};
 use crate::core::sanitize::sanitize_line;
-use crate::store::accounts::{Account, AccountData, Claim, Settled};
+use crate::store::accounts::{Account, AccountData, Adopted, Claim, Settled};
 
 /// Whether the user can be asked, and about what.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,39 +45,60 @@ pub(super) fn settle_claims(
         Some(server) => data.claims(account, server, asking == Asking::Again)?,
         None => vec![],
     };
-    let mut told = vec![];
     let mut adopted = None;
+    let mut left_there = vec![];
     for claim in claims {
-        if adopted.is_none() && asking != Asking::Never && confirm(&question(&claim, account.email))
-        {
-            let left = AccountData::adopt(&claim, account)?;
-            adopted = Some((claim, left));
+        let asked = adopted.is_none() && asking != Asking::Never;
+        if asked && confirm(&question(&claim, account.email)) {
+            let done = data.adopt(&claim, account)?;
+            adopted = Some((claim, done));
         } else if !claim.live {
             // The data in use is about to be moved, and told about then.
-            told.push(stays(&claim));
+            left_there.push(claim);
         }
     }
-    let settled = data.settle(account, server)?;
-    if let Some((claim, left)) = adopted {
-        told.extend(not_in_use_yet(&claim, left, &settled));
+    if let (Some((taken, _)), Some(server)) = (&adopted, server) {
+        // One at a time. Also those they weren't asked about at this start.
+        left_there = data.claims(account, server, true)?;
+        left_there.retain(|claim| !claim.live && claim.path != taken.path);
     }
+    let settled = data.settle(account, server)?;
+    let mut told = vec![];
+    if let Some((claim, done)) = &adopted {
+        told.push(added(claim, done, account.email));
+    }
+    told.extend(left_there.iter().map(stays));
     Ok((settled, told))
 }
 
+/// Only what is known: that this account signed in last doesn't mean that the
+/// data is its user's, and what is in it could be another's.
 fn question(claim: &Claim, email: &str) -> String {
-    let (last, email) = (sanitize_line(&claim.email), sanitize_line(email));
-    let whose = format!(
-        "There is data on this computer that was last used by {last}{}, but none of its synced \
-         items are in your account now.",
-        with_unsynced(claim.unsynced)
-    );
+    let email = sanitize_line(email);
+    let synced = claim.last_synced.as_deref().and_then(day);
+    let synced = synced.map_or_else(String::new, |day| format!(" It last synced on {day}."));
     format!(
-        "\n{whose} That's expected if the account was emptied, or restored from a backup. If \
-         not, the data may be someone else's.\n\
-         If you use it, what was only ever on this computer is added to {email}. Changes to \
-         items that are gone from the account are copied to a file instead.\n\
-         Use this data? [y/N] "
+        "\nThe data in {}{}, may not be yours.{synced} This account ({email}) was the last to \
+         sign in while the data was in use, but none of the data's synced items are in the \
+         account.\n\n\
+         That's expected if you emptied the account, or restored it from a backup. But if anyone \
+         else has used irkless on this computer, the data may be theirs, and Yes adds it to YOUR \
+         account, {email}.\n\n\
+         Yes adds only what never left this computer, not changes to synced items. A copy of all \
+         the data as it is now stays on this computer.\n\
+         Use this data? [y/N] ",
+        shown(&claim.path),
+        with_unsynced(claim.unsynced),
     )
+}
+
+/// The local day of a time in either of the forms that are written down.
+fn day(time: &str) -> Option<String> {
+    let day = DateTime::parse_from_rfc3339(time).map_or_else(
+        |_| NaiveDate::parse_from_str(time.get(..10)?, "%Y-%m-%d").ok(),
+        |time| Some(time.with_timezone(&Local).date_naive()),
+    )?;
+    Some(day.format("%-d %B %Y").to_string())
 }
 
 /// No answer is a no.
@@ -98,30 +120,33 @@ pub(super) const ASK_AGAIN: &str = "`irkless login` asks whether to use it";
 
 fn stays(claim: &Claim) -> String {
     format!(
-        "Data last used by {}{}, stays in {}, because none of its synced items are in your \
+        "Other data that may be yours{}, is waiting in {}. None of its synced items are in your \
          account. {ASK_AGAIN}.",
-        sanitize_line(&claim.email),
         with_unsynced(claim.unsynced),
         shown(&claim.path)
     )
 }
 
-/// Data from the shelf that [`AccountData::settle`] left there.
-fn not_in_use_yet(claim: &Claim, left: usize, settled: &Settled) -> Option<String> {
-    if claim.live || settled.returned.is_some() {
-        return None;
-    }
-    if left > 0 {
-        return Some(format!(
+/// After a yes.
+fn added(claim: &Claim, done: &Adopted, email: &str) -> String {
+    let what = if done.left == 0 {
+        "Nothing in that data could be added: all of it was changes to synced items.".to_string()
+    } else if claim.live || !claim.path.exists() {
+        format!(
+            "What never left this computer is now part of the data of {}.",
+            sanitize_line(email)
+        )
+    } else {
+        format!(
             "The data in {} comes back at the first start after what waits here is synced.",
             shown(&claim.path)
-        ));
-    }
-    let copies = AccountData::copies_in(&claim.path)?;
-    Some(format!(
-        "Everything in it was a change to an item that is gone. Copies are in {}.",
-        shown(&copies)
-    ))
+        )
+    };
+    format!(
+        "{what} A copy of all the data as it was is in {}. If the data turns out to be someone \
+         else's, that copy has all of it.",
+        shown(&done.copy)
+    )
 }
 
 #[cfg(test)]

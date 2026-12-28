@@ -22,6 +22,8 @@
 //!   (`mismatched`), and the signs are kept. Until a snapshot does match, no
 //!   sign gives it the data. Only its user can, if both signs name the
 //!   account: see [`AccountData::claims`](super::accounts::AccountData::claims).
+//!   Those signs only say who signed in last, not who made the rows, so the
+//!   user is told that, and a yes leaves an untouched copy of all of it.
 //! * If the snapshot can't be had, line 3 decides when the account is locked,
 //!   but line 4 doesn't: all environments share the username, and a sign-in
 //!   to any of them replaces it. Otherwise it stays undecided, and nothing is
