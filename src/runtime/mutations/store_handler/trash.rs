@@ -200,8 +200,7 @@ mod tests {
             h.handle_trash_task(&app.mutation_context(), "t1".to_string())
                 .await,
         );
-        // Store writes go through `<kind>.tmp`: a directory there fails them.
-        std::fs::create_dir(tmp.path().join("tasks.tmp")).unwrap();
+        std::fs::write(tmp.path().join("tasks.blocked"), "").unwrap();
 
         app.apply_outcome(
             h.handle_permanent_delete(&app.mutation_context(), TrashEntity::Task("t1".to_string()))

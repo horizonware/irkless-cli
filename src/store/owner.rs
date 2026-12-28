@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use super::whose::same_email;
 use crate::core::sync_metadata::PersistentSyncState;
 
-const STATE_FILE: &str = "sync_state.json";
+pub(super) const STATE_FILE: &str = "sync_state.json";
 
 /// The data now belongs to another account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

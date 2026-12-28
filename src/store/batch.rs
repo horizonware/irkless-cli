@@ -4,7 +4,7 @@
 //! Each op runs against an in-memory copy of its file (loaded on first
 //! touch), with exactly the single-op semantics of `Store::add_entity` /
 //! `update_entity` / `mark_deleted`. [`Batch::commit`] then writes every
-//! touched file's `.tmp` first and renames only once they all landed; a
+//! touched file's temp file first and renames only once they all landed; a
 //! failed rename puts the already-renamed files back. Nothing is written
 //! before `commit`, so dropping a batch (or an op error) writes nothing.
 //!
@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use super::{Store, StoredEntity, WithSync, add_in, mark_deleted_in, update_in};
 use crate::core::entity::EntityKind;
 use crate::file_lock::Held;
-use crate::fs_security::set_private_file_permissions;
+use crate::fs_security::PrivateTemp;
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 
 /// One entity file staged in memory.
@@ -79,7 +79,6 @@ struct Prepared {
     #[cfg_attr(not(test), allow(dead_code))]
     kind: EntityKind,
     path: PathBuf,
-    tmp: PathBuf,
     json: String,
     /// The file's bytes before the batch; `None` when it didn't exist.
     original: Option<String>,
@@ -164,57 +163,32 @@ impl Batch<'_> {
         self.prepare(self.plans.as_ref(), &mut prepared)?;
 
         // Phase 1: every temp file, before any real file changes.
-        for (i, p) in prepared.iter().enumerate() {
-            let written = fs::write(&p.tmp, &p.json)
-                .with_context(|| format!("Failed to write temp file {}", p.tmp.display()))
-                .and_then(|()| {
-                    set_private_file_permissions(&p.tmp).with_context(|| {
-                        format!("Failed to set private mode on {}", p.tmp.display())
-                    })
-                });
-            if let Err(e) = written {
-                for done in &prepared[..=i] {
-                    let _ = fs::remove_file(&done.tmp);
-                }
-                return Err(e);
-            }
+        let mut temps = Vec::with_capacity(prepared.len());
+        for p in &prepared {
+            temps.push(PrivateTemp::write(&p.path, p.json.as_bytes(), false)?);
         }
 
         // Phase 2: swap them in. A rename failing here is rare (same
         // directory); put back what was already swapped so the files still
         // agree with each other.
-        for (i, p) in prepared.iter().enumerate() {
-            let renamed = self.rename(p);
-            if let Err(e) = renamed {
-                for left in &prepared[i..] {
-                    let _ = fs::remove_file(&left.tmp);
-                }
+        for (i, (p, temp)) in prepared.iter().zip(temps).enumerate() {
+            if let Err(e) = self.swap_in(p, temp) {
                 for done in prepared[..i].iter().rev() {
                     roll_back(done);
                 }
                 return Err(e);
             }
-            // The temp file was already made private and rename keeps its
-            // mode; failing here would strand a half-swapped batch.
-            if let Err(e) = set_private_file_permissions(&p.path) {
-                log::warn!("Failed to set private mode on {}: {e:#}", p.path.display());
-            }
         }
         Ok(())
     }
 
-    fn rename(&self, p: &Prepared) -> Result<()> {
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    fn swap_in(&self, p: &Prepared, temp: PrivateTemp) -> Result<()> {
         #[cfg(test)]
         if self.fail_rename_of == Some(p.kind) {
             anyhow::bail!("injected rename failure for {}", p.path.display());
         }
-        fs::rename(&p.tmp, &p.path).with_context(|| {
-            format!(
-                "Failed to rename {} to {}",
-                p.tmp.display(),
-                p.path.display()
-            )
-        })
+        temp.swap_in()
     }
 
     fn prepare<T: Batched>(
@@ -237,7 +211,6 @@ impl Batch<'_> {
         };
         out.push(Prepared {
             kind: T::KIND,
-            tmp: path.with_extension("tmp"),
             path,
             json,
             original,

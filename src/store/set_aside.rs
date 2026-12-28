@@ -26,7 +26,7 @@ pub(super) const FILE_NAME: &str = "set_aside.jsonl";
 
 /// Beside it: how many of its bytes the user has been told about, so that a
 /// crash before the words were shown doesn't lose them.
-const SEEN_FILE_NAME: &str = "set_aside.seen";
+pub(super) const SEEN_FILE_NAME: &str = "set_aside.seen";
 
 /// Size at which the file is full. One batch may overshoot it, so a merge
 /// that sets many rows aside at once is never split.

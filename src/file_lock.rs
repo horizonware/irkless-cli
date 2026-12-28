@@ -29,11 +29,14 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-/// How long somebody else may keep a lock before a write is given up. Then
-/// the holder is stuck, and nobody waits that long for it again.
+/// How long one holder may keep a lock before a write is given up. Then it is
+/// stuck, and nobody waits that long for it again.
 pub(crate) const WAIT: Duration = Duration::from_secs(3);
+
+/// How long others may go on taking it, one after the other.
+const WAIT_IN_ALL: Duration = Duration::from_secs(15);
 
 /// How often a lock that is taken is tried again.
 const STEP: Duration = Duration::from_millis(3);
@@ -77,11 +80,15 @@ struct State {
     warned: bool,
 }
 
-/// Since when the lock has been found taken, and when last.
+/// The lock has been found taken, each time it was tried, from `first` to
+/// `last`, and since `since` by the same holder.
 #[derive(Debug, Clone, Copy)]
 struct Taken {
+    first: Instant,
     since: Instant,
     last: Instant,
+    /// When that holder took it: every holder dates the file.
+    held_from: Option<SystemTime>,
 }
 
 /// The lock is this thread's until the last of these is dropped.
@@ -153,14 +160,14 @@ impl FileLock {
         match state.holder {
             Some(holder) if holder == me => {}
             Some(_) => {
-                state.found_taken();
+                state.found_taken(&self.0.path);
                 return None;
             }
             None => {
                 state.file = match open_and_lock(&self.0.path) {
                     Ok(Some(file)) => Some(file),
                     Ok(None) => {
-                        state.found_taken();
+                        state.found_taken(&self.0.path);
                         return None;
                     }
                     Err(e) => {
@@ -206,22 +213,33 @@ impl FileLock {
         self.try_hold().is_some() || self.is_stuck()
     }
 
-    /// Whether the last tries found it taken for [`WAIT`].
+    /// Whether the last tries found it taken for too long.
     fn is_stuck(&self) -> bool {
-        self.state()
-            .taken
-            .is_some_and(|taken| taken.last.duration_since(taken.since) >= WAIT)
+        self.state().taken.is_some_and(|taken| {
+            taken.last.duration_since(taken.since) >= WAIT
+                || taken.last.duration_since(taken.first) >= WAIT_IN_ALL
+        })
     }
 }
 
 impl State {
-    fn found_taken(&mut self) {
+    fn found_taken(&mut self, path: &Path) {
         let now = Instant::now();
-        let since = self
+        let held_from = path.metadata().and_then(|meta| meta.modified()).ok();
+        let mut taken = self
             .taken
             .filter(|taken| now.duration_since(taken.last) < GAP)
-            .map_or(now, |taken| taken.since);
-        self.taken = Some(Taken { since, last: now });
+            .unwrap_or(Taken {
+                first: now,
+                since: now,
+                last: now,
+                held_from,
+            });
+        if taken.held_from != held_from {
+            (taken.since, taken.held_from) = (now, held_from);
+        }
+        taken.last = now;
+        self.taken = Some(taken);
     }
 }
 
@@ -285,7 +303,13 @@ fn open_and_lock(path: &Path) -> io::Result<Option<File>> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let file = options.open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => {
+            // For those who wait: see `Taken`.
+            if let Err(e) = file.set_modified(SystemTime::now()) {
+                log::debug!("{} can't be dated: {e}", path.display());
+            }
+            Ok(Some(file))
+        }
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
@@ -379,6 +403,23 @@ mod tests {
         assert!(again.elapsed() < Duration::from_millis(200));
         drop(theirs);
         assert!(lock.hold().is_ok());
+    }
+
+    #[test]
+    fn holders_that_come_and_go_are_not_stuck() {
+        let tmp = TempDir::new().unwrap();
+        let lock = lock_of(tmp.path());
+        lock.state().taken = None;
+        let mut theirs = Turn::take(&lock.0.path).unwrap();
+        for _ in 0..12 {
+            for _ in 0..3 {
+                assert!(!lock.is_ready());
+                std::thread::sleep(WAIT / 30);
+            }
+            drop(theirs);
+            theirs = Turn::take(&lock.0.path).unwrap();
+        }
+        assert!(!lock.is_ready(), "none of them had it for long");
     }
 
     #[test]

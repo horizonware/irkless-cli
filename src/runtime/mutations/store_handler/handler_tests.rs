@@ -86,9 +86,9 @@ fn quick_add_state(lines: &[&str], location: Option<app::SidebarItem>) -> app::Q
 async fn a_change_whose_second_file_fails_writes_nothing_and_records_nothing() {
     let (h, mut app, tmp, mut rx) = harness();
     let tasks_before = fs::read_to_string(tmp.path().join("tasks.json")).unwrap();
-    // Tasks are written before projects; projects.tmp as a directory makes
-    // the projects half of the change fail after the tasks half staged.
-    fs::create_dir(tmp.path().join("projects.tmp")).unwrap();
+    // Tasks are written before projects; this makes the
+    // projects half of the change fail after the tasks half staged.
+    fs::write(tmp.path().join("projects.blocked"), "").unwrap();
     let changes = ChangeSet {
         added_tasks: vec![task("t2", "Two")],
         updated_tasks: vec![task("t1", "Edited")],

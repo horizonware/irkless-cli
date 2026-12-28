@@ -475,10 +475,10 @@ mod tests {
         }
     }
 
-    /// Block writes of one kind while its file stays readable: every write
-    /// goes through `<kind>.tmp`, so a directory there refuses it.
+    /// Block writes of one kind while its file stays readable.
     fn break_store_writes(tmp: &tempfile::TempDir, kind: EntityKind) {
-        std::fs::create_dir(tmp.path().join(format!("{}.tmp", kind.as_store_name()))).unwrap();
+        let name = format!("{}.blocked", kind.as_store_name());
+        std::fs::write(tmp.path().join(name), "").unwrap();
     }
 
     #[tokio::test]

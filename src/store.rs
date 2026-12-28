@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use crate::core::entity::EntityKind;
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
 use crate::file_lock::{FileLock, Held};
-use crate::fs_security::{ensure_private_dir, set_private_file_permissions};
+use crate::fs_security::ensure_private_dir;
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 use crate::query::trash;
 
@@ -104,6 +104,7 @@ impl Store {
         let _held = files.hold()?;
         ensure_private_dir(&data_dir)
             .with_context(|| format!("Failed to create data dir: {}", data_dir.display()))?;
+        sweep_temps(&data_dir);
         Ok(Self {
             notices: Mutex::new(set_aside::Notices::left_over(&data_dir)),
             guard: OwnerGuard::open(&data_dir),
@@ -808,21 +809,15 @@ fn write_durably<T: Serialize>(path: &Path, data: &T) -> Result<()> {
 }
 
 fn atomic_write_str(path: &Path, content: &str) -> Result<()> {
-    let tmp_path = path.with_extension("tmp");
-    fs::write(&tmp_path, content)
-        .with_context(|| format!("Failed to write temp file {}", tmp_path.display()))?;
-    set_private_file_permissions(&tmp_path)
-        .with_context(|| format!("Failed to set private mode on {}", tmp_path.display()))?;
-    fs::rename(&tmp_path, path).with_context(|| {
-        format!(
-            "Failed to rename {} to {}",
-            tmp_path.display(),
-            path.display()
-        )
-    })?;
-    set_private_file_permissions(path)
-        .with_context(|| format!("Failed to set private mode on {}", path.display()))?;
-    Ok(())
+    crate::fs_security::rewrite_private_file(path, content)
+}
+
+/// Remove what crashed writes of the store's files left.
+fn sweep_temps(dir: &Path) {
+    let kinds = EntityKind::ALL.map(|kind| format!("{}.json", kind.as_store_name()));
+    let others = [owner::STATE_FILE, set_aside::SEEN_FILE_NAME, "config.json"];
+    let names: Vec<&str> = kinds.iter().map(String::as_str).chain(others).collect();
+    crate::fs_security::sweep_old_temps(dir, &names);
 }
 
 #[cfg(test)]
