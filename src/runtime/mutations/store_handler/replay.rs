@@ -57,10 +57,16 @@ impl StoreHandler {
     }
 
     /// Whether a running push pass may include this row: it took the row, or
-    /// the row is still dirty while the pass runs.
-    pub(super) fn push_may_include(store: &Store, kind: EntityKind, id: &str) -> bool {
+    /// the row is still dirty while the pass runs, here or `elsewhere`.
+    pub(super) fn push_may_include(
+        store: &Store,
+        elsewhere: bool,
+        kind: EntityKind,
+        id: &str,
+    ) -> bool {
         let gate = store.push_gate();
-        gate.has_taken(kind, id) || (gate.is_up() && Self::kind_needs_sync(store, kind, id))
+        gate.has_taken(kind, id)
+            || ((elsewhere || gate.is_up()) && Self::kind_needs_sync(store, kind, id))
     }
 
     /// Whether an entity currently needs syncing.

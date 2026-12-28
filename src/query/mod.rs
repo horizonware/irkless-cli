@@ -378,6 +378,13 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
     }
     let store = Store::new_at(profile.data_dir.clone())?;
     store.require_owner(&settled.account_id)?;
+    let wait = std::time::Duration::from_secs(10);
+    let Some(_turn) = crate::sync::wait_for_turn(&profile.data_dir, wait).await else {
+        anyhow::bail!(
+            "Another irkless window or command is syncing this profile and takes long. Leave out \
+             --sync to see the data as it is here, or try again"
+        );
+    };
     let sync_data = crate::sync::RemoteSyncApi::fetch_full_snapshot(&client).await?;
     let merged = merge_pulled(&store, sync_data);
     if merged.is_ok() {
@@ -392,6 +399,7 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
 }
 
 fn merge_pulled(store: &Store, sync_data: crate::api::wire::SyncData) -> Result<()> {
+    let _held = store.hold()?;
     store.merge_workspace_from_server(WorkspaceData {
         tasks: sync_data.tasks,
         projects: sync_data.projects,

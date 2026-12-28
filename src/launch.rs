@@ -214,6 +214,11 @@ async fn fetch_and_cache_workspace(
     client: &Client,
 ) -> Result<Option<AccountStanding>> {
     let env = &profile.environment;
+    let Some(_turn) = sync::wait_for_turn(&profile.data_dir, sync::START_WAIT).await else {
+        // It is bringing the same data in; this window shows it as it comes.
+        info!("Another window or command is syncing; starting on the local data");
+        return Ok(None);
+    };
     info!("Fetching data from API...");
     let sync_data = match sync::RemoteSyncApi::fetch_full_snapshot(client).await {
         Ok(sync_data) => sync_data,
@@ -243,6 +248,7 @@ async fn fetch_and_cache_workspace(
 /// didn't land, and the cleared marker makes the poll take a full snapshot.
 /// An error: the sync state can't be read, and nothing was merged.
 fn cache_full_snapshot(s: &Store, sync_data: SyncData) -> Result<()> {
+    let _held = s.hold()?;
     s.load_sync_state()?;
     let server_time = sync_data.server_time.clone();
     let merged = merge_full_snapshot(s, sync_data);

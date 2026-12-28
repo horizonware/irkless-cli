@@ -16,6 +16,13 @@
 //! but can't stop it. The wait is one request long (two, when the pass starts
 //! with the plans: it first asks which of them are gone).
 //!
+//! Another process shows a running pass by the lock `push.<env>.lock`, taken
+//! and looked at under the data lock, so the same reasoning holds: a pass has
+//! it before it reads its first row. Which rows it took can't be told from
+//! outside, but a row is unsynced for as long as it is being sent, so an undo
+//! waits for the unsynced ones. It asks by dating the file `push.<env>.asked`,
+//! which counts for as long as [`PushGate::ask`] does.
+//!
 //! The gate only knows this side. A request is given up after its time limit
 //! (60 s) and the gate drops, while the server may still be working on it. If
 //! it carries the write out after the undo's own push, the older state wins:
@@ -23,7 +30,9 @@
 //! next pull then takes that over (see `sync::queue`).
 
 use crate::core::entity::EntityKind;
+use crate::file_lock::{FileLock, Turn};
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -38,14 +47,57 @@ struct State {
     asked: Option<Instant>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct PushGate(Arc<Mutex<State>>);
+#[derive(Debug, Clone)]
+pub(crate) struct PushGate(Arc<Shared>);
+
+#[derive(Debug)]
+struct Shared {
+    state: Mutex<State>,
+    /// Held by a pass, for other processes to see.
+    lock: PathBuf,
+    /// Dated by another process that waits.
+    asked: PathBuf,
+}
 
 impl PushGate {
-    /// Raise the gate until the returned pass drops.
+    pub(super) fn of(data: &FileLock) -> Self {
+        let lock = data.beside("push");
+        Self(Arc::new(Shared {
+            state: Mutex::default(),
+            asked: lock.with_extension("asked"),
+            lock,
+        }))
+    }
+
+    /// Raise the gate until the returned pass drops. Call it under the data
+    /// lock. Only one process syncs at a time, so nobody else's gate is up.
     pub(crate) fn begin(&self) -> PushPass {
+        let turn = Turn::take(&self.0.lock);
+        if turn.is_none() {
+            log::warn!("Another process is pushing too");
+        }
         self.state().taken = Some(HashSet::new());
-        PushPass(self.clone())
+        PushPass {
+            gate: self.clone(),
+            _turn: turn,
+        }
+    }
+
+    /// A pass of another process is running. Call it under the data lock.
+    pub(crate) fn is_up_elsewhere(&self) -> bool {
+        !self.is_up() && Turn::take(&self.0.lock).is_none()
+    }
+
+    /// [`Self::ask`] the pass of another process.
+    pub(crate) fn ask_elsewhere(&self) {
+        // Writing dates it, on every file system.
+        if let Err(e) = crate::fs_security::write_private_file(&self.0.asked, "asked") {
+            log::warn!("Can't ask another process to let an undo go first: {e:#}");
+        }
+    }
+
+    fn is_asked_elsewhere(&self) -> bool {
+        is_recent(&self.0.asked)
     }
 
     /// A pass is running.
@@ -70,16 +122,23 @@ impl PushGate {
     /// Nothing waits any more.
     pub(crate) fn thank(&self) {
         self.state().asked = None;
+        // Usually there is none. One that stays doesn't count for long.
+        let _ = std::fs::remove_file(&self.0.asked);
     }
 
-    pub(crate) fn is_asked(&self) -> bool {
+    /// Something in this window waits.
+    pub(crate) fn is_asked_here(&self) -> bool {
         self.state()
             .asked
             .is_some_and(|at| at.elapsed() < ASK_LASTS)
     }
 
+    pub(crate) fn is_asked(&self) -> bool {
+        self.is_asked_here() || self.is_asked_elsewhere()
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| {
+        self.0.state.lock().unwrap_or_else(|e| {
             // Every critical section is one assignment or set operation, so
             // the value is still whole: go on guarding with it.
             log::warn!("push gate lock poisoned: {e}");
@@ -90,25 +149,35 @@ impl PushGate {
 
 /// A running push pass; dropping it lowers the [`PushGate`].
 #[derive(Debug)]
-pub(crate) struct PushPass(PushGate);
+pub(crate) struct PushPass {
+    gate: PushGate,
+    _turn: Option<Turn>,
+}
 
 impl PushPass {
     /// Name the rows about to be sent. Call it under the store lock they
     /// were read with.
     pub(crate) fn take(&self, kind: EntityKind, ids: impl Iterator<Item = String>) {
-        if let Some(rows) = self.0.state().taken.as_mut() {
+        if let Some(rows) = self.gate.state().taken.as_mut() {
             rows.extend(ids.map(|id| (kind, id)));
         }
     }
 
     /// See [`PushGate::ask`].
     pub(crate) fn is_asked(&self) -> bool {
-        self.0.is_asked()
+        self.gate.is_asked()
     }
+}
+
+/// Whether the file was dated within [`ASK_LASTS`].
+fn is_recent(path: &Path) -> bool {
+    path.metadata()
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < ASK_LASTS))
 }
 
 impl Drop for PushPass {
     fn drop(&mut self) {
-        self.0.state().taken = None;
+        self.gate.state().taken = None;
     }
 }

@@ -21,6 +21,7 @@ mod refused;
 mod session;
 mod store_current;
 mod store_shape;
+mod two_processes;
 mod undo;
 mod undo_property;
 

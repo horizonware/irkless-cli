@@ -177,7 +177,10 @@ impl SyncService {
         let latest = tokio::time::Instant::now() + MAX_HOLD;
         loop {
             {
-                let store = self.store.lock().await;
+                let store = self.store().await;
+                // Another process looks at the gate under it. If it can't be
+                // had, the pass reads no row either.
+                let _held = store.hold();
                 let gate = store.push_gate();
                 if !gate.is_asked() || tokio::time::Instant::now() >= latest {
                     return gate.begin();
@@ -197,7 +200,7 @@ impl SyncService {
             if let Ok(done) = tokio::time::timeout(step, &mut work).await {
                 return Some(done);
             }
-            if gate.is_asked() && !self.remote.is_refreshing() {
+            if gate.is_asked_here() && !self.remote.is_refreshing() {
                 return None;
             }
         }
@@ -329,7 +332,7 @@ impl SyncService {
         T: StoredEntity + std::fmt::Debug,
     {
         let (dirty, mut unsent) = {
-            let store = self.store.lock().await;
+            let store = self.store().await;
             let read = store.get_needing_sync().and_then(|dirty| {
                 // Every kind's: a late kind goes after the ones that name it.
                 let new = if dirty.is_empty() {
@@ -452,7 +455,7 @@ impl SyncService {
         match self.bounded(self.remote.delete_entity(T::KIND, id)).await {
             Ok(()) => {
                 self.late_rows().clear(row);
-                if let Err(e) = self.store.lock().await.remove_entity::<T>(id) {
+                if let Err(e) = self.store().await.remove_entity::<T>(id) {
                     warn!("Remote delete succeeded but failed to remove local {name} {id}: {e}");
                     tally.failed += 1;
                 } else {
@@ -471,7 +474,7 @@ impl SyncService {
     /// a lost answer could leave the row on the server for good.
     async fn record_first_push<T: StoredEntity>(&self, tally: &mut PushTally, entity: &T) -> bool {
         let (name, id) = (T::KIND.as_store_name(), entity.id());
-        match self.store.lock().await.mark_sent::<T>(id) {
+        match self.store().await.mark_sent::<T>(id) {
             Ok(true) => true,
             Ok(false) => {
                 debug!("[sync] {name} {id} deleted before its first push; not sent");
@@ -552,7 +555,7 @@ impl SyncService {
         let server = response
             .filter(|_| adopts_push_response(T::KIND))
             .and_then(|value| Self::parse_pushed::<T>(name, id, value));
-        let store = self.store.lock().await;
+        let store = self.store().await;
         let outcome = match server {
             Some(server) => store.adopt_pushed(pushed, server),
             None => store.mark_pushed_synced(pushed),
@@ -598,7 +601,7 @@ impl SyncService {
         row: &WithSync<T>,
         message: String,
     ) -> Result<RefusedOutcome> {
-        let store = self.store.lock().await;
+        let store = self.store().await;
         let outcome = store.set_aside_refused(&row.entity, &message)?;
         if outcome == RefusedOutcome::SetAside {
             if T::KIND == EntityKind::Tags {

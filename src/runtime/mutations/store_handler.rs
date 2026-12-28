@@ -123,11 +123,17 @@ impl StoreHandler {
             Ok(held) => held,
             Err(e) => return MutationOutcome::save_failed(&e),
         };
+        let gate = store.push_gate();
+        let elsewhere = gate.is_up_elsewhere();
         if crate::undo::referenced_ids(&entry)
             .iter()
-            .any(|(kind, id)| Self::push_may_include(&store, *kind, id))
+            .any(|(kind, id)| Self::push_may_include(&store, elsewhere, *kind, id))
         {
-            store.push_gate().ask();
+            if elsewhere {
+                gate.ask_elsewhere();
+            } else {
+                gate.ask();
+            }
             return MutationOutcome {
                 deferred: Some(Deferred {
                     retry_after: Duration::from_millis(300),
@@ -137,7 +143,7 @@ impl StoreHandler {
             };
         }
 
-        store.push_gate().thank();
+        gate.thank();
         let replay = Self::replay(&store, &entry, dir);
         // A partial replay changed the store too: show what landed.
         let workspace = Self::log_store_result("reload after undo", store.load_workspace());

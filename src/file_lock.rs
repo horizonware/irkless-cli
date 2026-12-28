@@ -21,7 +21,7 @@
 //! of smaller locked steps needs no special care. What it gives out can't be
 //! sent to another thread, so no spawned task holds one across an `await`.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -153,6 +153,14 @@ impl FileLock {
                 }))
             })
             .clone()
+    }
+
+    /// The file `name` beside a data lock, for the same data: `sync` is
+    /// `sync.<env>.lock`.
+    pub(crate) fn beside(&self, name: &str) -> PathBuf {
+        let file = self.0.path.file_name().unwrap_or_default();
+        let file = file.to_string_lossy().replacen("data", name, 1);
+        self.0.path.with_file_name(file)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -328,15 +336,6 @@ fn open_and_lock(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
-/// Where the locks of a sync are, for the data in `dir`: `name` is `sync` or
-/// `push`.
-pub(crate) fn beside_data(dir: &Path, name: &str) -> Result<PathBuf> {
-    let data = FileLock::of_data(dir);
-    let file = data.0.path.file_name().and_then(|n| n.to_str());
-    let file = file.context("a lock file has a name")?;
-    Ok(data.0.path.with_file_name(file.replacen("data", name, 1)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,10 +355,7 @@ mod tests {
         assert!(Arc::ptr_eq(&live.0, &away.0));
         let other = FileLock::of_data(&root.join("data/prod"));
         assert!(!Arc::ptr_eq(&live.0, &other.0));
-        assert_eq!(
-            beside_data(&root.join("data/dev"), "sync").unwrap(),
-            root.join("sync.dev.lock")
-        );
+        assert_eq!(live.beside("sync"), root.join("sync.dev.lock"));
     }
 
     #[test]
