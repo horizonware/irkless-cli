@@ -2,7 +2,7 @@
 //! client bootstrap the TUI shares with them: cached-token or credential
 //! login. Signing out is in `sign_out`.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use log::{info, warn};
 use std::io::{self, IsTerminal, Read, Write};
 
@@ -27,6 +27,11 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
             profile.display_name()
         );
     }
+    // A sign-in replaces what tells whose the data here is.
+    note_signs(profile).context(
+        "Not signed in: whose data this profile holds has to be written down first, and that \
+         failed. Fix what is named below, then run `irkless login` again",
+    )?;
     let (email, password) = if credential_stdin {
         let email = profile_username(profile)?.to_string();
         println!(
@@ -70,10 +75,6 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
         .with_environment(*env)
         .with_token_dir(profile.root_dir.clone());
 
-    if let Err(e) = note_signs(profile) {
-        // Settling meets the same error, and tells.
-        warn!("Whose the local data is wasn't noted: {e:#}");
-    }
     match client.login(&email, &password, env).await {
         Ok(()) => {
             if profile.config.username.as_deref() != Some(email.as_str()) {

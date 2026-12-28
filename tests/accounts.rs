@@ -474,6 +474,33 @@ fn an_unreadable_sync_state_stops_the_sync_and_is_kept() {
     assert_eq!(pc.username(), "bob@example.com");
 }
 
+/// A sign-in replaces the signs, so there is none until they are noted.
+#[test]
+fn a_login_is_refused_while_whose_the_data_is_cant_be_noted() {
+    let pc = Computer::new();
+    pc.signed_in_before("ann", Some("ann@example.com"));
+    pc.add_unsynced("ann-new");
+    let state = pc.data().join("sync_state.json");
+    std::fs::write(&state, "{damaged").unwrap();
+    let session = pc.profile().join("auth.dev.json");
+    let before = std::fs::read_to_string(&session).unwrap();
+
+    let login = pc.login("bob");
+
+    assert!(!login.ok);
+    assert!(login.said.contains("Not signed in"), "{}", login.said);
+    assert!(login.said.contains("sync_state.json"), "{}", login.said);
+    assert_eq!(std::fs::read_to_string(&session).unwrap(), before);
+
+    // What the message says to do.
+    std::fs::rename(&state, pc.data().join("sync_state.damaged")).unwrap();
+    pc.signed_in_before("ann", Some("ann@example.com"));
+    assert!(pc.login("bob").ok);
+    assert!(!all_text(&pc.data()).contains("ann-new"));
+    let shelf = pc.profile().join("other-accounts/dev/ann@example.com");
+    assert!(all_text(&shelf).contains("ann-new"));
+}
+
 /// Both signs say it is Ann's, and no row of it is in her account.
 #[test]
 fn data_that_only_the_user_can_place_is_set_aside_with_a_way_back() {
