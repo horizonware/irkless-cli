@@ -154,3 +154,103 @@ fn looking_around_still_works() {
     press(&mut app, &[plain('q')]);
     assert!(app.loop_flags.should_quit);
 }
+
+const TAB: KeyEvent = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+const LEFT: KeyEvent = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
+const RIGHT: KeyEvent = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
+
+/// What a terminal sends for Shift-Tab.
+const BACK_TAB: KeyEvent = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+
+fn stop(app: &mut App) {
+    app.sync.note_session(Some(SessionLoss::OtherAccount));
+}
+
+/// In every form the keys can open: nothing is saved, and what was typed is
+/// still there.
+#[test]
+fn moving_between_fields_changes_no_open_form() {
+    let mut moved = vec![];
+    for keys in all_keys() {
+        let mut app = app(false);
+        press(&mut app, &keys);
+        if !app.input_mode.is_form() || app.has_pending_mutations() {
+            continue;
+        }
+        press(&mut app, &[plain('x'), plain('q'), plain('z')]);
+        if !app.input_mode.is_form() || app.has_pending_mutations() {
+            continue;
+        }
+        let typed = draw(&mut app).contains("xqz");
+        let mode = format!("{:?}", app.input_mode);
+        stop(&mut app);
+
+        for key in [TAB, BACK_TAB, LEFT, RIGHT, LEFT, TAB, TAB, TAB, LEFT, RIGHT] {
+            app.undo.feedback = None;
+            let focus = draw(&mut app);
+            press(&mut app, &[key]);
+            assert_eq!(format!("{:?}", app.input_mode), mode, "{keys:?}");
+            assert!(!app.has_pending_mutations(), "{mode} {keys:?}");
+            if app.undo.feedback.is_none() && draw(&mut app) != focus {
+                moved.push(mode.clone());
+            }
+        }
+        assert_eq!(draw(&mut app).contains("xqz"), typed, "{mode} {keys:?}");
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut app, &[enter]);
+        assert!(!app.has_pending_mutations(), "{mode}");
+        assert_eq!(app.undo.feedback.as_deref(), Some(STOPPED), "{mode}");
+    }
+    moved.sort();
+    moved.dedup();
+    assert_eq!(moved, ["CreateTask", "RepeatForm", "TagForm"]);
+}
+
+/// Tab indents there in a running window.
+#[test]
+fn tab_leaves_the_lines_of_a_stopped_quick_add_alone() {
+    use crate::app::{QuickAddField, QuickAddState};
+    for (line, column) in [("milk", 0), ("  milk", 1)] {
+        for key in [TAB, BACK_TAB] {
+            let mut app = app(false);
+            app.modals.quick_add = Some(QuickAddState {
+                lines: vec![line.to_string()],
+                cursor_line: 0,
+                cursor_col: column,
+                location: None,
+                active_field: QuickAddField::Text,
+                show_location_picker: false,
+                location_search: String::new(),
+                location_filtered: vec![],
+                location_selected: 0,
+            });
+            app.input_mode = InputMode::QuickAdd;
+            stop(&mut app);
+
+            press(&mut app, &[key]);
+
+            let form = app.modals.quick_add.as_ref().unwrap();
+            assert_eq!(form.lines, [line]);
+            assert!(form.active_field == QuickAddField::Location);
+            press(&mut app, &[key]);
+            let form = app.modals.quick_add.as_ref().unwrap();
+            assert!(form.active_field == QuickAddField::Text);
+        }
+    }
+}
+
+/// Where Left and Right pick another value they stay refused.
+#[test]
+fn left_and_right_change_no_choice_in_a_stopped_window() {
+    use crate::app::TagFormField;
+    let mut tag = app(false);
+    tag.open_tag_form("g1");
+    let form = tag.modals.tag_form.as_mut().unwrap();
+    form.field = TagFormField::Swatch;
+    stop(&mut tag);
+    let before = draw(&mut tag);
+    press(&mut tag, &[RIGHT]);
+    assert_eq!(tag.undo.feedback.as_deref(), Some(STOPPED));
+    tag.undo.feedback = None;
+    assert_eq!(draw(&mut tag), before);
+}
