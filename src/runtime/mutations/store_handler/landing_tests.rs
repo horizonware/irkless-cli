@@ -261,3 +261,107 @@ async fn one_plan_is_active_when_windows_make_two() {
     assert_eq!(plans::active_plan(&plans).unwrap().id, "p2");
     assert_eq!(plans.iter().filter(|p| p.is_active).count(), 1);
 }
+
+/// Undoing the plan one window made leaves the other's alone and active.
+#[tokio::test]
+async fn undoing_a_new_plan_leaves_the_plan_made_in_another_window() {
+    let (one, mut app_one, tmp, _rx) = harness();
+    let (two, mut app_two) = another_window(&tmp, &app_one);
+    for (window, app, id) in [(&one, &mut app_one, "p1"), (&two, &mut app_two, "p2")] {
+        let ctx = app.mutation_context();
+        let changes = plans::create(&ctx.workspace.plans, id.into(), id, "", false, "now");
+        let write = app::PlanWrite {
+            label: "Plan".into(),
+            changes,
+            feedback: None,
+            record_undo: true,
+            select: None,
+        };
+        let made = window.handle_write_plans(&ctx, write).await;
+        app.apply_outcome(made);
+    }
+    crate::runtime::mutations::dispatch::run_history(&mut app_one, &one, Direction::Undo).await;
+    let store = one.store.lock().await;
+    let kinds = store.load_workspace_kinds(WorkspaceKinds::ALL).unwrap();
+    let left: Vec<_> = kinds.plans.iter().map(|p| (&*p.id, p.is_active)).collect();
+    assert_eq!(left, [("p2", true)]);
+}
+
+/// Notes cleared and put back in this window end as they were, while the
+/// other window's flag, made in between, stays.
+#[tokio::test]
+async fn a_field_cleared_and_put_back_keeps_what_changed_elsewhere() {
+    let (one, app_one, tmp, _rx) = harness();
+    one.handle_update_notes(&app_one.mutation_context(), "t1".into(), "read me".into())
+        .await;
+    let (two, mut app_two) = another_window(&tmp, &app_one);
+    app_two.data.tasks = vec![store_task(&one).unwrap()];
+    for notes in ["", "read me"] {
+        let ctx = app_two.mutation_context();
+        let saved = two.handle_update_notes(&ctx, "t1".into(), notes.into());
+        app_two.apply_outcome(saved.await);
+        let stored = store_task(&one).unwrap();
+        assert_eq!(stored.notes.as_deref().unwrap_or_default(), notes);
+        if notes.is_empty() {
+            one.handle_toggle_flag(&app_one.mutation_context(), "t1".into())
+                .await;
+        }
+    }
+    assert!(store_task(&one).unwrap().is_flagged);
+}
+
+/// Cleared here, then changed in the other window, which hadn't seen it.
+#[tokio::test]
+async fn a_field_cleared_here_can_be_filled_in_another_window() {
+    let (one, app_one, tmp, _rx) = harness();
+    one.handle_update_notes(&app_one.mutation_context(), "t1".into(), "read me".into())
+        .await;
+    let (two, mut app_two) = another_window(&tmp, &app_one);
+    app_two.data.tasks = vec![store_task(&one).unwrap()];
+    one.handle_update_notes(&app_one.mutation_context(), "t1".into(), String::new())
+        .await;
+    let ctx = app_two.mutation_context();
+    two.handle_update_notes(&ctx, "t1".into(), "new".into())
+        .await;
+    assert_eq!(store_task(&one).unwrap().notes.as_deref(), Some("new"));
+}
+
+/// A repeat rule is set or stopped elsewhere; this window, which still shows
+/// the old row, changes something else about it.
+#[tokio::test]
+async fn a_change_from_an_old_row_leaves_the_repeat_rule_alone() {
+    for stopped in [false, true] {
+        let (one, app_one, tmp, _rx) = harness();
+        let rule = |rrule: &str| {
+            let rule = serde_json::json!({"repeatMode": "schedule", "rruleString": rrule});
+            serde_json::from_value(rule).unwrap()
+        };
+        let store = one.store.lock().await;
+        let set = |task: &mut Task| {
+            task.is_template = true;
+            task.recurrence = Some(rule("FREQ=DAILY"));
+            task.template_id = Some("series".into());
+        };
+        store.update_entity::<Task>("t1", set).unwrap().unwrap();
+        drop(store);
+        let (two, mut app_two) = another_window(&tmp, &app_one);
+        app_two.data.tasks = vec![store_task(&one).unwrap()];
+        let store = one.store.lock().await;
+        let change = |task: &mut Task| {
+            task.is_template = !stopped;
+            task.recurrence = (!stopped).then(|| rule("FREQ=WEEKLY"));
+            task.template_id = None;
+        };
+        store.update_entity::<Task>("t1", change).unwrap().unwrap();
+        drop(store);
+
+        let ctx = app_two.mutation_context();
+        two.handle_toggle_flag(&ctx, "t1".into()).await;
+        let stored = store_task(&one).unwrap();
+        assert!(stored.is_flagged);
+        assert_eq!(stored.is_template, !stopped);
+        assert_eq!(stored.template_id, None);
+        let kept = stored.recurrence.map(|r| r.rrule_string);
+        assert_eq!(kept.as_deref(), (!stopped).then_some("FREQ=WEEKLY"));
+    }
+}
