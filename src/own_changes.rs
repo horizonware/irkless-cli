@@ -44,11 +44,16 @@ pub(crate) fn apply<T: Serialize + DeserializeOwned>(
         let changed = |key: &str| before.get(key) != mine.get(key);
         let keys = before.keys().chain(mine.keys()).map(String::as_str);
         let mut take: Vec<&str> = keys.filter(|key| changed(key)).collect();
-        for group in TOGETHER {
-            if group.iter().any(|key| changed(key)) {
+        let mut take_group = |group: &[&'static str]| {
+            let is_changed = group.iter().any(|key| changed(key));
+            if is_changed {
                 take.extend(group);
             }
-        }
+            is_changed
+        };
+        let [status, place, completion] = TOGETHER;
+        take_group(completion);
+        let is_moved = [take_group(status), take_group(place)].contains(&true);
         for key in take.into_iter().chain(always.iter().copied()) {
             let lists = (before.get(key), mine.get(key), merged.get(key));
             if let (Some(old), Some(new), Some(stored)) = lists
@@ -61,6 +66,18 @@ pub(crate) fn apply<T: Serialize + DeserializeOwned>(
                 Some(value) => merged.insert(key.to_string(), value.clone()),
                 None => merged.remove(key),
             };
+        }
+        // The Inbox holds only what has no place yet.
+        let is_placed = ["projectId", "areaId"]
+            .iter()
+            .any(|key| merged.get(*key).is_some_and(|id| !id.is_null()));
+        if is_moved && is_placed && merged.get("isInInbox") == Some(&Value::Bool(true)) {
+            for key in status.iter().chain(place) {
+                match mine.get(*key) {
+                    Some(value) => merged.insert((*key).to_string(), value.clone()),
+                    None => merged.remove(*key),
+                };
+            }
         }
     }
     Ok(serde_json::from_value(merged)?)
@@ -140,6 +157,38 @@ mod tests {
         };
         let merged = apply(&before, &someday, &today, &[]).unwrap();
         assert!(merged.is_in_someday_maybe && !merged.is_in_today);
+    }
+
+    #[test]
+    fn a_task_is_in_the_inbox_or_in_a_project() {
+        let today = Task {
+            is_in_today: true,
+            ..task("a", None, None)
+        };
+        let placed = Task {
+            project_id: Some("p".into()),
+            ..today.clone()
+        };
+        let inbox = Task {
+            is_in_today: false,
+            is_in_inbox: true,
+            ..today.clone()
+        };
+        let merged = apply(&today, &inbox, &placed, &[]).unwrap();
+        assert!(merged.is_in_inbox && merged.project_id.is_none());
+        let merged = apply(&today, &placed, &inbox, &[]).unwrap();
+        assert!(!merged.is_in_inbox && merged.is_in_today);
+        assert_eq!(merged.project_id.as_deref(), Some("p"));
+
+        // Nothing contradicts here: both stay.
+        let anytime = Task {
+            is_in_today: false,
+            is_anytime: true,
+            ..placed
+        };
+        let merged = apply(&inbox, &today, &anytime, &[]).unwrap();
+        assert!(merged.is_in_today && !merged.is_anytime && !merged.is_in_inbox);
+        assert_eq!(merged.project_id.as_deref(), Some("p"));
     }
 
     #[test]
