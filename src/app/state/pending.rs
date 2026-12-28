@@ -189,6 +189,13 @@ impl PendingMutations {
         });
     }
 
+    /// Drop the undos and redos that come next.
+    pub(crate) fn drop_next_history(&mut self) {
+        while let Some(PendingMutation::Undo | PendingMutation::Redo) = self.queue.front() {
+            self.queue.pop_front();
+        }
+    }
+
     /// Take every queued upload out of the queue; their files, in order.
     pub(crate) fn drop_uploads(&mut self) -> Vec<std::path::PathBuf> {
         let mut files = Vec::new();

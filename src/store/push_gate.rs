@@ -20,7 +20,9 @@
 //! and looked at under the data lock, so the same reasoning holds: a pass has
 //! it before it reads its first row. Which rows it took can't be told from
 //! outside, but a row is unsynced for as long as it is being sent, so an undo
-//! waits for the unsynced ones. It asks by dating the file `push.<env>.asked`,
+//! waits for the unsynced ones. That process may be stopped (Ctrl-Z in a shell),
+//! and its pass then never ends, so this wait has a limit, after which the undo
+//! is given up, not carried out (`WaitElsewhere`). It asks by dating the file `push.<env>.asked`,
 //! which counts for as long as [`PushGate::ask`] does.
 //!
 //! The gate only knows this side. A request is given up after its time limit

@@ -6,7 +6,7 @@
 //! order fixed: nothing a failed write produced reaches the UI, and an undo
 //! entry is recorded only for a change that landed.
 
-use super::feedback::Feedback;
+use super::feedback::{Feedback, TRY_AGAIN};
 use super::{App, PendingMutation};
 use crate::core::attachments::AttachParent;
 use crate::core::entity::EntityKind;
@@ -58,6 +58,8 @@ pub(crate) struct HistoryStep {
 pub(crate) struct Deferred {
     pub(crate) retry_after: Duration,
     pub(crate) dir: Direction,
+    /// It is another process that is pushing.
+    pub(crate) elsewhere: bool,
 }
 
 /// A change that reached the store: the workspace to show.
@@ -77,6 +79,9 @@ pub(crate) struct UndoRecord {
 /// A UI change a mutation asks for, as data a test can assert on.
 #[derive(Debug, Clone)]
 pub(crate) enum UiEffect {
+    /// An undo or redo was given up: those pressed right after it counted on
+    /// it, and would now hit something else.
+    DropNextHistory,
     /// Put the task-list cursor on this task.
     SelectTask(String),
     /// Drop every multi-select mark.
@@ -198,6 +203,16 @@ impl App {
         for effect in effects {
             match effect {
                 UiEffect::SelectTask(id) => self.select_task_row(Some(&id)),
+                UiEffect::DropNextHistory => {
+                    self.pending_mutations.drop_next_history();
+                    // The message goes with the window.
+                    if self.loop_flags.should_quit
+                        && let Some(said) = &self.undo.feedback
+                    {
+                        let note = said.trim_end_matches(TRY_AGAIN).to_string();
+                        self.attach.exit_notes.push(note);
+                    }
+                }
                 UiEffect::ClearMarks => self.marks.clear(),
                 UiEffect::RebuildSidebar => self.rebuild_sidebar(),
                 UiEffect::ForgetCollapsedArea(id) => {
@@ -242,7 +257,15 @@ impl App {
 
     /// Undo/redo deferred by the sync-race guard: re-arm it at the front of
     /// the queue behind a short cooldown.
-    fn defer(&mut self, Deferred { retry_after, dir }: Deferred) {
+    fn defer(&mut self, deferred: Deferred) {
+        let Deferred {
+            retry_after,
+            dir,
+            elsewhere,
+        } = deferred;
+        if elsewhere {
+            self.undo.elsewhere.note(Instant::now());
+        }
         self.undo.cooldown_until = Some(Instant::now() + retry_after);
         self.undo.feedback = Some(match dir {
             Direction::Undo => "Undoing once a change has been sent…".to_string(),

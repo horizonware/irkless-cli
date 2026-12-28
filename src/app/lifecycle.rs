@@ -217,6 +217,7 @@ impl App {
             undo: UndoUi {
                 history: crate::undo::UndoHistory::new(app_config.undo_max_steps),
                 cooldown_until: None,
+                elsewhere: super::WaitElsewhere::default(),
                 feedback: None,
             },
         };

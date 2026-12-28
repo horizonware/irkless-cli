@@ -2,7 +2,7 @@
 //! own is turned away by the same locks as one in another process.
 
 use super::*;
-use crate::app::{App, PendingMutation};
+use crate::app::{App, PendingMutation, WaitElsewhere};
 use crate::runtime::{StoreHandler, process_next_mutation};
 use std::time::Duration;
 
@@ -169,4 +169,66 @@ async fn a_process_that_is_refused_gives_the_turn_back() {
     *remote.signed_out.lock().unwrap() = true;
     one.sync_cycle(&tx).await;
     assert!(two.turn().await.is_some(), "signed out");
+}
+
+/// As when it is stopped in a shell: its push never ends.
+#[tokio::test]
+async fn an_undo_is_given_up_when_another_process_never_gets_done() {
+    let remote = Arc::new(MockRemote::default());
+    let (one, tmp) = harness(remote.clone());
+    let (sync_cmd_tx, _) = mpsc::channel(64);
+    let handler = StoreHandler {
+        store: another(&tmp, &remote).store.clone(),
+        sync_cmd_tx,
+        client: None,
+    };
+    let rows = vec![task(TASK_ID, "T"), task(OTHER_ID, "O")];
+    let store = handler.store.lock().await;
+    store.merge_snapshot(rows.clone()).unwrap();
+    drop(store);
+    let mut app = App::new(vec![], vec![], rows, vec![], None);
+    let stored = async || {
+        let store = handler.store.lock().await;
+        let tasks = store.load_workspace().unwrap().tasks;
+        let flag = |id| tasks.iter().find(|t| t.id == id).unwrap().is_flagged;
+        (flag(TASK_ID), flag(OTHER_ID))
+    };
+    app.enqueue_mutation(PendingMutation::ToggleFlag(TASK_ID.into()));
+    process_next_mutation(&mut app, &handler).await;
+
+    let stopped = one.store.lock().await.push_gate().begin().unwrap();
+    // The second undo counts on the first.
+    app.enqueue_mutation(PendingMutation::Undo);
+    app.enqueue_mutation(PendingMutation::Undo);
+    app.enqueue_mutation(PendingMutation::ToggleFlag(OTHER_ID.into()));
+    process_next_mutation(&mut app, &handler).await;
+    assert_eq!(stored().await, (true, false), "put off, and what follows");
+
+    app.undo.cooldown_until = None;
+    app.undo.elsewhere = WaitElsewhere::since(WaitElsewhere::LIMIT);
+    process_next_mutation(&mut app, &handler).await;
+    let said = app.undo.feedback.take().unwrap();
+    assert!(said.starts_with("Not undone: "), "{said}");
+    assert!(app.attach.exit_notes.is_empty());
+    process_next_mutation(&mut app, &handler).await;
+    assert!(!app.has_pending_mutations());
+    assert_eq!(stored().await, (true, true), "the queue goes on");
+
+    // Quitting waits less, and says so in the shell.
+    app.loop_flags.should_quit = true;
+    app.enqueue_mutation(PendingMutation::Undo);
+    app.undo.elsewhere = WaitElsewhere::since(WaitElsewhere::QUIT_LIMIT);
+    process_next_mutation(&mut app, &handler).await;
+    assert!(!app.has_pending_mutations());
+    assert_eq!(app.attach.exit_notes.len(), 1);
+    assert!(app.attach.exit_notes[0].ends_with("doesn't finish"));
+    assert_eq!(stored().await, (true, true));
+
+    drop(stopped);
+    app.loop_flags.should_quit = false;
+    for left in [(true, false), (false, false)] {
+        app.enqueue_mutation(PendingMutation::Undo);
+        process_next_mutation(&mut app, &handler).await;
+        assert_eq!(stored().await, left, "still there to be undone");
+    }
 }

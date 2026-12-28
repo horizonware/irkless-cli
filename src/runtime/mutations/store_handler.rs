@@ -116,8 +116,17 @@ impl StoreHandler {
     /// retry after a cooldown; the push is asked to stop after its current
     /// row. Otherwise replay and reload. Check and replay
     /// share one store lock, so no pass can read the rows in between.
+    ///
+    /// A push in another process may never end (`WaitElsewhere`). Then the
+    /// undo is given up: nothing changes, the entry stays, and it is never
+    /// replayed past the gate.
     async fn run_history(&self, request: HistoryRequest) -> MutationOutcome {
-        let HistoryRequest { dir, view, entry } = request;
+        let HistoryRequest {
+            dir,
+            view,
+            entry,
+            may_wait_elsewhere,
+        } = request;
         let store = self.store.lock().await;
         let _held = match store.hold() {
             Ok(held) => held,
@@ -129,6 +138,17 @@ impl StoreHandler {
             .iter()
             .any(|(kind, id)| Self::push_may_include(&store, elsewhere, *kind, id))
         {
+            if elsewhere && !may_wait_elsewhere {
+                gate.thank();
+                return MutationOutcome {
+                    feedback: Some(Feedback::HistoryGivenUp {
+                        undo: dir == Direction::Undo,
+                        label: entry.label,
+                    }),
+                    effects: vec![UiEffect::DropNextHistory],
+                    ..MutationOutcome::default()
+                };
+            }
             if elsewhere {
                 gate.ask_elsewhere();
             } else {
@@ -138,6 +158,7 @@ impl StoreHandler {
                 deferred: Some(Deferred {
                     retry_after: Duration::from_millis(300),
                     dir,
+                    elsewhere,
                 }),
                 ..MutationOutcome::default()
             };
