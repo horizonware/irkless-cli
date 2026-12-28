@@ -373,19 +373,13 @@ mod tests {
     }
 
     #[test]
-    fn an_orphan_child_tag_leaves_the_view_alone() {
+    fn a_tag_with_a_missing_parent_is_jumped_to() {
         let mut app = app();
-        // `deep`'s parent is missing locally: the Tags sidebar has no row.
+        // `deep`'s parent is missing locally: it has a row at the top level.
         app.data.tags.retain(|t| t.id != "work");
         focus_task(&mut app, "one");
-        let before = app.view_key();
         g_t(&mut app);
-        assert_eq!(app.view_key(), before);
-        assert_eq!(app.sidebar.view, SidebarView::Lists);
-        assert_eq!(
-            app.undo.feedback.as_deref(),
-            Some("That tag isn't in the sidebar")
-        );
+        assert_eq!(sidebar_tag(&app).as_deref(), Some("deep"));
     }
 
     #[test]
