@@ -111,7 +111,11 @@ impl MutationOutcome {
     pub(crate) fn save_failed(e: &anyhow::Error) -> Self {
         log::error!("{e:#}");
         Self {
-            feedback: Some(Feedback::SaveFailed),
+            feedback: Some(if e.downcast_ref::<crate::file_lock::Busy>().is_some() {
+                Feedback::FilesBusy
+            } else {
+                Feedback::SaveFailed
+            }),
             ..Self::default()
         }
     }
@@ -126,7 +130,10 @@ impl MutationOutcome {
 
     /// Whether a local write failed (callers skip their success feedback).
     pub(crate) fn is_failure(&self) -> bool {
-        self.feedback == Some(Feedback::SaveFailed)
+        matches!(
+            self.feedback,
+            Some(Feedback::SaveFailed | Feedback::FilesBusy)
+        )
     }
 }
 

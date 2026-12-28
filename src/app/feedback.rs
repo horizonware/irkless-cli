@@ -24,6 +24,8 @@ pub(crate) const REDO_FAILED: &str = "Couldn't fully redo that on this computer;
 pub(crate) enum Feedback {
     /// A local write failed and nothing was applied.
     SaveFailed,
+    /// Another process keeps the profile's files to itself.
+    FilesBusy,
     /// Polished text produced by the domain layer (task-options follow-ups,
     /// plan writes, refusal reasons): shown as is.
     Notice(String),
@@ -97,6 +99,7 @@ impl Feedback {
     pub(crate) fn text(&self) -> String {
         match self {
             Self::SaveFailed => SAVE_FAILED.to_string(),
+            Self::FilesBusy => crate::file_lock::Busy.to_string(),
             Self::Notice(text) => text.clone(),
             Self::GroupMoved(target) => group_moved(target),
             Self::Trashed { tasks, projects } => trashed(*tasks, *projects),

@@ -85,7 +85,10 @@ async fn run_until_quit<W: io::Write>(
         // --- Check for sync events (non-blocking) ---
         // Before the draw: what an event says is on screen before a key can
         // quit the app.
-        if let Some(ref mut rx) = sync_event_rx {
+        if let Some(ref mut rx) = sync_event_rx
+            && !rx.is_empty()
+            && files_are_ready(store.as_ref()).await
+        {
             while let Ok(event) = rx.try_recv() {
                 apply_sync_event(app, store.as_ref(), event).await;
             }
@@ -119,7 +122,9 @@ async fn run_until_quit<W: io::Write>(
         }
 
         prepare_quit(app);
-        if app.loop_flags.dispatcher_wakeup || app.has_pending_mutations() {
+        if (app.loop_flags.dispatcher_wakeup || app.has_pending_mutations())
+            && files_are_ready(store.as_ref()).await
+        {
             let mut redraw = |app: &mut App| screen.draw(app);
             let mut next = || input.next(std::time::Duration::ZERO);
             let mut ui = TransferUi::new(&mut redraw, &mut next, &mut typed_ahead);
@@ -136,6 +141,16 @@ async fn run_until_quit<W: io::Write>(
             }
             hurry_quit(app, store.as_ref()).await;
         }
+    }
+}
+
+/// Whether using the store won't wait for another process. What needs it stays
+/// queued till then, and the window goes on; if that process never lets go,
+/// it is let through after a while and fails with the reason.
+async fn files_are_ready(store: Option<&Arc<Mutex<Store>>>) -> bool {
+    match store {
+        Some(store) => store.lock().await.is_ready(),
+        None => true,
     }
 }
 
@@ -237,6 +252,11 @@ pub(super) async fn reconcile_server_data_update(
     {
         app.reorder.server_reload_pending = true;
         return StoreReloadOutcome::BackingOff;
+    }
+
+    if !files_are_ready(Some(store)).await {
+        app.reorder.server_reload_pending = true;
+        return StoreReloadOutcome::Deferred;
     }
 
     app.sync.status = SyncStatus::Syncing;
