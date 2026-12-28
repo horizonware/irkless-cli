@@ -8,9 +8,10 @@ use tempfile::TempDir;
 use super::StoreHandler;
 use super::dispatch::process_next_mutation;
 use super::store_handler::handler_tests::harness;
-use crate::app::{App, InfoItem, InputMode, SidebarItem};
+use crate::app::{App, InfoItem, InputMode, PendingMutation, SidebarItem};
+use crate::core::commands::TrashEntity;
 use crate::core::gtd::{GtdStatus, apply_status};
-use crate::models::{Area, Collection, Plan, Project, Tag, Task};
+use crate::models::{Area, Collection, Plan, Project, Tag, Task, TaskType};
 use crate::runtime::event_loop::reconcile_server_data_update;
 use crate::store::{Store, StoredEntity};
 
@@ -288,6 +289,45 @@ async fn a_change_to_something_gone_says_that_nothing_was_done() {
     window.reload().await;
     window.run().await;
     assert!(window.said().contains("Nothing done"), "{}", window.said());
+}
+
+/// Completed, logged and trashed rows and headers are items like any other.
+#[tokio::test]
+async fn nothing_that_is_there_is_taken_for_gone() {
+    let mut window = Window::open().await;
+    let row = |id: &str, change: fn(&mut Task)| {
+        let mut task = inbox(id, "k", "");
+        change(&mut task);
+        task
+    };
+    let rows = vec![
+        row("logged", |t| (t.is_completed, t.is_logged) = (true, true)),
+        row("trashed", |t| t.is_trashed = true),
+        row("header", |t| t.task_type = Some(TaskType::Header)),
+        row("series", |t| t.is_template = true),
+    ];
+    window
+        .elsewhere(|store| store.merge_delta(rows).unwrap())
+        .await;
+    let done = json!({"id": "done", "name": "done", "isCompleted": true, "isLogged": true});
+    window.add::<Project>(done).await;
+    let gone = json!({"id": "gone", "name": "gone", "isTrashed": true});
+    window.add::<Project>(gone).await;
+    for mutation in [
+        PendingMutation::UncompleteLogbook("logged".into()),
+        PendingMutation::ToggleFlag("series".into()),
+        PendingMutation::DeleteHeader("header".into()),
+        PendingMutation::PermanentDelete(TrashEntity::Task("trashed".into())),
+        PendingMutation::ReopenProject("done".into()),
+        PendingMutation::PermanentDelete(TrashEntity::Project("gone".into())),
+    ] {
+        let target = mutation.target().unwrap();
+        assert!(window.app.is_known(target), "{target:?}");
+        window.app.undo.feedback = None;
+        window.app.enqueue_mutation(mutation);
+        window.run().await;
+        assert!(!window.said().contains("Nothing done"), "{}", window.said());
+    }
 }
 
 #[tokio::test]
