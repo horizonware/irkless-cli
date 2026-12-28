@@ -248,8 +248,10 @@ irk() {
 }
 ```
 
-One catch: this copies files around, it doesn't merge changes. Irkless reads its files
-when it starts and won't notice edits made on another machine while it's open. Use one
+The empty `.lock` files that appear there keep several windows on one computer apart. They
+do nothing between computers, so leave them out of git if you like.
+
+One catch: this copies files around, it doesn't merge changes. Use one
 computer at a time and quit before you switch. If two machines do change the list before
 they sync, your sync tool will keep one version and save the other as a conflicted copy
 for you to sort out.
@@ -270,6 +272,19 @@ The price you join at stays yours for as long as you're subscribed.
 <p align="center">
   <a href="https://www.irkless.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=cli"><b>Start a free trial at irkless.com</b></a>
 </p>
+
+### More than one window
+
+You can have irkless open in several windows and run commands like `irkless tasks` beside
+them. A change made in one shows up in the others after a moment. If two windows change
+different things about a task, both changes stay; if they change the same thing, the later
+one counts. Undoing a change puts the whole task back as it was before that change.
+
+Versions up to 0.2.1 don't know that others are there, so while one of those is open a
+change can still get lost now and then. Update and restart all of them.
+
+If a window says that another one doesn't let go of the files, that one hangs: close it and
+try again.
 
 ### More than one account
 
