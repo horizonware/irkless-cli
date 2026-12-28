@@ -231,7 +231,7 @@ fn windows_that_change_other_things_at_once_keep_both() {
     let dir = root.path().join("data/dev");
     let state = crate::config::load_workspace(&dir);
     assert_eq!(state.focus_area_id.as_ref(), Some(&last));
-    assert_eq!(state.collapsed_areas, [last.clone()]);
+    assert_eq!(state.collapsed_areas, std::slice::from_ref(&last));
     let config = crate::config::load_config(&dir);
     assert_eq!((config.undo_max_steps, config.theme_id), (ROWS, last));
 }
