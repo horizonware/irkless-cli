@@ -120,8 +120,8 @@ impl App {
     /// click landed on either bar row, whether or not it hit a shortcut.
     fn bottom_bar_click(&mut self, col: u16, row: u16) -> bool {
         // Bottom bar shortcut clicks (sidebar + tasks)
-        let sidebar_bottom = self.rects.sidebar.y + self.rects.sidebar.height - 1;
-        let tasks_bottom = self.rects.tasks.y + self.rects.tasks.height - 1;
+        let sidebar_bottom = (self.rects.sidebar.y + self.rects.sidebar.height).saturating_sub(1);
+        let tasks_bottom = (self.rects.tasks.y + self.rects.tasks.height).saturating_sub(1);
 
         if row == sidebar_bottom && Self::is_in_rect(col, row, self.rects.sidebar) {
             // Matches `title_bottom`: ` {key} {icon}` per view, plus one extra space between items.

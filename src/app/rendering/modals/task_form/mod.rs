@@ -153,7 +153,7 @@ impl App {
         let scroll_offset = (cursor_pos + 1).saturating_sub(inner_width);
         let visible_title: String = form.title.chars().skip(scroll_offset).collect();
         let title_line = if active {
-            let cursor_in_visible = cursor_pos - scroll_offset;
+            let cursor_in_visible = cursor_pos.saturating_sub(scroll_offset);
             Line::from(input_cursor_spans(
                 &visible_title,
                 cursor_in_visible,

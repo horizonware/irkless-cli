@@ -91,7 +91,7 @@ impl App {
         let scroll_offset = (cursor_pos + 1).saturating_sub(name_inner_w);
         let visible_name: String = form.name.chars().skip(scroll_offset).collect();
         let name_line = if name_active {
-            let cursor_in_visible = cursor_pos - scroll_offset;
+            let cursor_in_visible = cursor_pos.saturating_sub(scroll_offset);
             let before: String = visible_name.chars().take(cursor_in_visible).collect();
             let cursor_ch: String = visible_name
                 .chars()

@@ -21,6 +21,8 @@ mod overlays;
 mod sidebar;
 mod status_bar;
 mod tasks;
+#[cfg(test)]
+mod tiny_window_tests;
 
 use super::{App, InputMode, MoveTarget, completion_to_circle};
 use crate::core::sanitize::strip_bidi_overrides;
