@@ -7,15 +7,16 @@
 //! | # | Evidence | Theirs | Someone else's |
 //! |---|---|---|---|
 //! | 1 | `owner`, the account id | the same id, whatever the email | another id |
-//! | 2 | ids of rows already synced, against the account's full snapshot | any in common | none in common |
+//! | 2 | ids of rows the server has or may have had, against the account's full snapshot | any in common | none in common |
 //! | 3 | the email this environment was signed in with | the same | another |
 //! | 4 | the profile's username | the same | another |
 //! | 5 | nothing of the above, and nothing ever synced | always | – |
 //! | 6 | nothing at all | – | always |
 //!
-//! * Line 2: row ids are unique across accounts on the server. Rows with
-//!   unsynced changes don't count; a cache with nothing but those goes on to
-//!   line 3. An older version may have signed another account in without
+//! * Line 2: row ids are unique across accounts on the server. Every row counts
+//!   that was synced once, edited or deleted here since or not, or that was
+//!   sent without an answer. Only one that never left this computer doesn't; a
+//!   cache with nothing but those goes on to line 3. An older version may have signed another account in without
 //!   touching the cache, so this comes before the email.
 //! * If the snapshot can't be had, line 3 decides when the account is locked,
 //!   but line 4 doesn't: all environments share the username, and a sign-in
@@ -78,8 +79,8 @@ impl Verdict {
 /// What the rows in a directory tell.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Rows {
-    /// Ids of rows without unsynced changes: the server has or had them.
-    synced: HashSet<String>,
+    /// Ids of rows the server has or had, or may have had.
+    sent: HashSet<String>,
     /// There are rows.
     any: bool,
     /// Not everything here was made here and never sent.
@@ -113,14 +114,11 @@ impl Rows {
     fn add(&mut self, row: &serde_json::Value) {
         self.any = true;
         let sync = &row["_sync"];
-        let state = sync["syncState"].as_str();
-        if state == Some("synced")
-            && let Some(id) = row["id"].as_str()
-        {
-            self.synced.insert(id.to_string());
-        }
-        if state != Some("new") || sync["serverMayHave"].as_bool() == Some(true) {
+        let never_sent = sync["syncState"].as_str() == Some("new")
+            && sync["serverMayHave"].as_bool() != Some(true);
+        if !never_sent {
             self.sent_or_unknown = true;
+            self.sent.extend(row["id"].as_str().map(str::to_string));
         }
     }
 
@@ -148,9 +146,9 @@ pub(super) fn judge(
         return verdict(owner == account.id);
     }
     let by_email = known(state.owner_email.as_ref()).map(|email| account.is_called(email));
-    if !rows.synced.is_empty() {
+    if !rows.sent.is_empty() {
         return server.map_or(Verdict::Ask(by_email), |server| {
-            verdict(!rows.synced.is_disjoint(server))
+            verdict(!rows.sent.is_disjoint(server))
         });
     }
     let by_username = || known(state.last_username.as_ref()).map(|name| account.is_called(name));

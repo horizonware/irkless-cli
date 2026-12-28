@@ -35,28 +35,43 @@ impl Sign {
 }
 
 fn row(id: &str, state: &str) -> serde_json::Value {
+    if state == "may-have" {
+        return json!({"id": id, "_sync": {"syncState": "new", "serverMayHave": true}});
+    }
     json!({"id": id, "_sync": {"syncState": state}})
 }
 
 struct Case {
     owner: Sign,
-    synced: Sign,
+    /// The ids of rows the server has or had, and how one of them stands.
+    sent: Sign,
+    how: &'static str,
     email: Sign,
     username: Sign,
     unsynced: bool,
     synced_before: bool,
 }
 
+const SENT: [&str; 4] = ["synced", "updated", "deleted", "may-have"];
+
+fn sent_rows() -> Vec<(Sign, &'static str)> {
+    let found = [Hers, Others].into_iter();
+    let mut rows: Vec<_> = found.flat_map(|s| SENT.map(|how| (s, how))).collect();
+    rows.push((Missing, ""));
+    rows
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cases = vec![];
     for owner in SIGNS {
-        for synced in SIGNS {
+        for (sent, how) in sent_rows() {
             for email in SIGNS {
                 for username in SIGNS {
                     for flags in 0..4 {
                         cases.push(Case {
                             owner,
-                            synced,
+                            sent,
+                            how,
                             email,
                             username,
                             unsynced: flags & 1 == 1,
@@ -83,10 +98,10 @@ impl Case {
 
     fn rows(&self) -> Rows {
         let mut rows = Rows::default();
-        if let Some(id) = self.synced.pick("anns", "bobs") {
-            rows.add(&row(&id, "synced"));
+        if let Some(id) = self.sent.pick("anns", "bobs") {
+            rows.add(&row(&id, self.how));
             // One of many in common is enough.
-            rows.add(&row("gone", "synced"));
+            rows.add(&row("gone", self.how));
         }
         if self.unsynced {
             rows.add(&row("made-here", "new"));
@@ -99,12 +114,12 @@ impl Case {
 fn the_first_line_that_applies_decides() {
     let server = HashSet::from(["anns".to_string(), "made-here".to_string()]);
     for case in all_cases() {
-        // A synced row means it was synced, whatever the state says.
-        let ever = case.synced != Missing || case.synced_before;
+        // A row that was sent means it was synced, whatever the state says.
+        let ever = case.sent != Missing || case.synced_before;
         let last = if ever { Others } else { Hers };
         let decided = case
             .owner
-            .or(case.synced)
+            .or(case.sent)
             .or(case.email)
             .or(case.username)
             .or(last);
@@ -122,7 +137,7 @@ fn the_first_line_that_applies_decides() {
         // Without the snapshot only line 2 is missing, and no username
         // stands in for it.
         let without = judge(&state, &rows, &ANN, None);
-        if case.owner == Missing && case.synced != Missing {
+        if case.owner == Missing && case.sent != Missing {
             let by_email = (case.email != Missing).then_some(case.email == Hers);
             assert_eq!(without, Verdict::Ask(by_email));
         } else {
@@ -131,19 +146,23 @@ fn the_first_line_that_applies_decides() {
     }
 }
 
-/// Only rows without unsynced changes are compared: an edit or a deletion
-/// that never arrived proves nothing.
+/// A row that was never sent has an id only this computer knows.
 #[test]
-fn rows_with_unsynced_changes_are_not_compared() {
-    let server = HashSet::from(["x".to_string()]);
-    for state in ["new", "updated", "deleted"] {
-        let mut rows = Rows::default();
-        rows.add(&row("x", state));
+fn rows_never_sent_are_not_compared() {
+    let mut rows = Rows::default();
+    rows.add(&row("x", "new"));
+    for (email, expected) in [
+        ("bob@example.com", Verdict::Others),
+        ("ann@example.com", Verdict::Theirs),
+    ] {
         let signs = PersistentSyncState {
-            owner_email: Some("bob@example.com".to_string()),
+            owner_email: Some(email.to_string()),
             ..PersistentSyncState::default()
         };
-        assert_eq!(judge(&signs, &rows, &ANN, Some(&server)), Verdict::Others);
+        for server in [HashSet::new(), HashSet::from(["x".to_string()])] {
+            assert_eq!(judge(&signs, &rows, &ANN, Some(&server)), expected);
+            assert_eq!(judge(&signs, &rows, &ANN, None), expected);
+        }
     }
 }
 
@@ -160,8 +179,8 @@ fn only_rows_made_here_and_never_sent_count_as_never_synced() {
     let edited = json!([row("a", "new"), row("b", "updated")]).to_string();
     let restored = json!([{"id": "a", "_sync": {"syncState": "new", "serverMayHave": true}}]);
     assert_eq!(judged(&new), Verdict::Theirs);
-    assert_eq!(judged(&edited), Verdict::Others);
-    assert_eq!(judged(&restored.to_string()), Verdict::Others);
+    assert_eq!(judged(&edited), Verdict::Ask(None));
+    assert_eq!(judged(&restored.to_string()), Verdict::Ask(None));
     assert_eq!(judged("{damaged"), Verdict::Others);
     judged(&new);
     std::fs::write(tmp.path().join("set_aside.jsonl"), "{}").unwrap();
