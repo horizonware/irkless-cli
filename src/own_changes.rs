@@ -1,13 +1,31 @@
 //! What this process changed in something it has a copy of, applied to what is
 //! stored now: another process may have changed the rest of it since.
 //!
-//! Compared by top-level field of its JSON form. A list or an object counts as
-//! one field, so of two processes that change the same one the later wins.
+//! Compared by top-level field of its JSON form. Of two processes that change
+//! the same one the later wins, except that a list of ids, or of things that
+//! have one, gets what each of them put in and took out.
 
 use anyhow::Result;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+use crate::core::commands::same_changes;
+
+/// Fields that only make sense together: when one of them was changed, all
+/// are taken. Else a task could end up in two lists, one from each process.
+const TOGETHER: [&[&str]; 3] = [
+    &[
+        "isInInbox",
+        "isInToday",
+        "isAnytime",
+        "isInSomedayMaybe",
+        "isWaitingFor",
+        "isDelegated",
+    ],
+    &["projectId", "projectName", "areaId", "areaName"],
+    &["isCompleted", "completedAt"],
+];
 
 /// `stored` with the fields in which `mine` differs from `before`, the copy
 /// it was made from, and the fields in `always`.
@@ -23,28 +41,49 @@ pub(crate) fn apply<T: Serialize + DeserializeOwned>(
         (&before, &mine, &mut merged)
     {
         // A field left out of the JSON form is one without a value.
-        let keys = before.keys().chain(mine.keys());
-        for key in keys {
-            let (old, new) = (before.get(key), mine.get(key));
-            if old == new && !always.contains(&key.as_str()) {
+        let changed = |key: &str| before.get(key) != mine.get(key);
+        let keys = before.keys().chain(mine.keys()).map(String::as_str);
+        let mut take: Vec<&str> = keys.filter(|key| changed(key)).collect();
+        for group in TOGETHER {
+            if group.iter().any(|key| changed(key)) {
+                take.extend(group);
+            }
+        }
+        for key in take.into_iter().chain(always.iter().copied()) {
+            let lists = (before.get(key), mine.get(key), merged.get(key));
+            if let (Some(old), Some(new), Some(stored)) = lists
+                && let Some(list) = merge_lists(old, new, stored)
+            {
+                merged.insert(key.to_string(), list);
                 continue;
             }
-            match new {
-                Some(value) => merged.insert(key.clone(), value.clone()),
+            match mine.get(key) {
+                Some(value) => merged.insert(key.to_string(), value.clone()),
                 None => merged.remove(key),
             };
-        }
-        for key in always.iter().filter(|key| !mine.contains_key(**key)) {
-            merged.remove(*key);
         }
     }
     Ok(serde_json::from_value(merged)?)
 }
 
+/// `None`: not lists of ids, or only the order was changed.
+fn merge_lists(before: &Value, mine: &Value, stored: &Value) -> Option<Value> {
+    fn id(item: &Value) -> Option<&str> {
+        item.as_str().or_else(|| item.get("id")?.as_str())
+    }
+    let (before, mine, stored) = (before.as_array()?, mine.as_array()?, stored.as_array()?);
+    let mut all = before.iter().chain(mine).chain(stored);
+    if !all.all(|item| id(item).is_some()) {
+        return None;
+    }
+    let key = |item: &Value| id(item).map(str::to_string);
+    same_changes(before, mine, stored, key).map(Value::Array)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::Task;
+    use crate::models::{Plan, Task};
 
     fn task(title: &str, notes: Option<&str>, order: Option<&str>) -> Task {
         Task {
@@ -67,6 +106,40 @@ mod tests {
         assert_eq!(merged.notes, None, "taken away here");
         assert_eq!(merged.order.as_deref(), Some("0|k"), "changed there");
         assert!(merged.is_flagged, "changed there");
+    }
+
+    #[test]
+    fn a_list_of_ids_takes_what_both_added() {
+        let plan = |ids: &[&str]| Plan {
+            task_ids: ids.iter().map(ToString::to_string).collect(),
+            ..Plan::default()
+        };
+        let merged = |mine, stored| {
+            let merged = apply(&plan(&["a", "b"]), &plan(mine), &plan(stored), &[]);
+            merged.unwrap().task_ids
+        };
+        assert_eq!(merged(&["a", "b", "c"], &["b", "d"]), ["b", "d", "c"]);
+        assert_eq!(merged(&["b", "a"], &["a", "b", "d"]), ["b", "a"], "moved");
+    }
+
+    #[test]
+    fn a_task_never_lands_in_two_lists() {
+        let before = Task {
+            is_in_inbox: true,
+            ..task("a", None, None)
+        };
+        let today = Task {
+            is_in_inbox: false,
+            is_in_today: true,
+            ..before.clone()
+        };
+        let someday = Task {
+            is_in_inbox: false,
+            is_in_someday_maybe: true,
+            ..before.clone()
+        };
+        let merged = apply(&before, &someday, &today, &[]).unwrap();
+        assert!(merged.is_in_someday_maybe && !merged.is_in_today);
     }
 
     #[test]
