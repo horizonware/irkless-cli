@@ -36,8 +36,10 @@ impl StoreHandler {
         };
         self.signal_change();
         // No undo entry, and no older entry may resurrect the row either:
-        // the server's DELETE is irreversible (spec).
-        let tasks = changes.deleted_task_ids.into_iter();
+        // the server's DELETE is irreversible (spec). Nor may one put a task
+        // back into the deleted project.
+        let let_go = changes.updated_tasks.into_iter().map(|task| task.id);
+        let tasks = changes.deleted_task_ids.into_iter().chain(let_go);
         let projects = changes.deleted_project_ids.into_iter();
         let gone = tasks
             .map(|id| (EntityKind::Tasks, id))

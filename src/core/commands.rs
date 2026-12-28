@@ -445,56 +445,6 @@ pub(crate) fn update_task_tags(
     changes
 }
 
-pub(crate) fn delete_project(
-    projects: &mut Vec<Project>,
-    tasks: &mut Vec<Task>,
-    project_id: &str,
-    mode: DeleteProjectMode,
-    now: &str,
-) -> ChangeSet {
-    let mut changes = ChangeSet::default();
-
-    match mode {
-        DeleteProjectMode::MoveTasksThenDelete(target) => {
-            let (new_project_id, new_area_id) = resolve_location(projects, &target);
-
-            for task in tasks
-                .iter_mut()
-                .filter(|t| t.project_id.as_deref() == Some(project_id))
-            {
-                task.project_id = new_project_id.clone();
-                task.area_id = new_area_id.clone();
-                match &target {
-                    LocationTarget::Inbox => gtd::apply_status(task, GtdStatus::Inbox),
-                    LocationTarget::Project(_) | LocationTarget::Area(_) => {
-                        gtd::apply_container_assignment(task);
-                    }
-                    LocationTarget::NoProject => {}
-                }
-                task.updated_at = Some(now.to_string());
-                changes.updated_task(task);
-            }
-        }
-        DeleteProjectMode::Cascade => {
-            let doomed: Vec<String> = tasks
-                .iter()
-                .filter(|t| t.project_id.as_deref() == Some(project_id))
-                .map(|t| t.id.clone())
-                .collect();
-            tasks.retain(|t| !doomed.iter().any(|id| id == &t.id));
-            changes.deleted_task_ids.extend(doomed);
-        }
-    }
-
-    let before = projects.len();
-    projects.retain(|p| p.id != project_id);
-    if projects.len() != before {
-        changes.deleted_project_ids.push(project_id.to_string());
-    }
-
-    changes
-}
-
 pub(crate) fn delete_area(
     areas: &mut Vec<Area>,
     projects: &mut Vec<Project>,

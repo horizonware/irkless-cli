@@ -351,10 +351,13 @@ impl MutationHandler for MockHandler {
                 ..MutationOutcome::default()
             };
         };
-        // Like the store: nothing may resurrect a permanently deleted row.
+        // Like the store: nothing may resurrect a permanently deleted row, or
+        // put a task back into it.
+        let let_go = changes.updated_tasks.iter().map(|task| &task.id);
         let gone: Vec<(EntityKind, String)> = changes
             .deleted_task_ids
             .iter()
+            .chain(let_go)
             .map(|id| (EntityKind::Tasks, id.clone()))
             .chain(
                 changes

@@ -605,6 +605,33 @@ async fn permanent_delete_of_a_project_keeps_and_pushes_its_live_tasks() {
     assert!(app.data.tasks.iter().any(|t| t.id == "a"));
 }
 
+/// Trashed on its own before its project was: it stays in the Trash. No undo
+/// puts it, or a live task, back into the project.
+#[tokio::test]
+async fn a_task_trashed_before_its_project_outlives_it() {
+    let (h, mut app, _tmp, _rx) = seeded().await;
+    let ctx = app.mutation_context();
+    app.apply_outcome(h.handle_trash_task(&ctx, "a1".to_string()).await);
+    let mode = DeleteProjectMode::Cascade;
+    let ctx = app.mutation_context();
+    app.apply_outcome(h.handle_trash_project(&ctx, "p1".to_string(), mode).await);
+    let target = TrashEntity::Project("p1".to_string());
+    let ctx = app.mutation_context();
+    app.apply_outcome(h.handle_permanent_delete(&ctx, target).await);
+
+    let w = stored(&h).await;
+    assert!(find_project(&w, "p1").is_none() && find_task(&w, "a").is_none());
+    let kept = find_task(&w, "a1").unwrap();
+    assert!(kept.is_trashed && kept.project_id.is_none() && kept.parent_id.is_none());
+    assert!(app.data.trashed_tasks.iter().any(|t| t.id == "a1"));
+
+    let undo = crate::undo::Direction::Undo;
+    crate::runtime::mutations::dispatch::run_history(&mut app, &h, undo).await;
+    let w = stored(&h).await;
+    assert!(find_task(&w, "a1").unwrap().project_id.is_none());
+    assert_eq!(app.undo.feedback.as_deref(), Some("Nothing to undo"));
+}
+
 /// The server takes the task out of the project; the next pull brings that.
 #[tokio::test]
 async fn emptying_the_trash_keeps_a_live_task_of_a_trashed_project() {

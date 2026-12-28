@@ -4,8 +4,7 @@
 use std::collections::HashMap;
 
 use super::{
-    ChangeSet, DeleteProjectMode, LocationTarget, TrashEntity, delete_project, delete_task,
-    resolve_location,
+    ChangeSet, DeleteProjectMode, LocationTarget, TrashEntity, delete_task, resolve_location,
 };
 use crate::core::gtd::{self, GtdStatus};
 use crate::core::workspace::WorkspaceData;
@@ -285,9 +284,9 @@ pub(crate) fn restore_batch(
     restore_entities(areas, projects, tasks, &members, now)
 }
 
-/// Delete `target` for good; a project takes the tasks with it that are in the
-/// Trash too, and lets go of the others, as the server does. `None`: it isn't
-/// in the Trash.
+/// Delete `target` for good; a project takes the tasks with it that were moved
+/// to the Trash with it, and lets go of the others, as the server does: those
+/// trashed on their own stay in the Trash. `None`: it isn't in the Trash.
 pub(crate) fn delete_trashed(
     workspace: &mut WorkspaceData,
     target: &TrashEntity,
@@ -300,31 +299,41 @@ pub(crate) fn delete_trashed(
             Some(delete_task(tasks, id))
         }
         TrashEntity::Project(id) => {
-            projects.iter().find(|p| &p.id == id && p.is_trashed)?;
-            let mut changes = let_go_of_live_tasks(tasks, id, now);
-            let mode = DeleteProjectMode::Cascade;
-            let mut deleted = delete_project(projects, tasks, id, mode, now);
-            changes
-                .deleted_task_ids
-                .append(&mut deleted.deleted_task_ids);
-            changes.deleted_project_ids = deleted.deleted_project_ids;
+            let project = projects.iter().find(|p| &p.id == id && p.is_trashed)?;
+            let batch = project.trashed_batch_id.clone();
+            // Id → whether it is a series template.
+            let going: HashMap<String, bool> = tasks
+                .iter()
+                .filter(|t| t.is_trashed && t.project_id.as_ref() == Some(id))
+                .filter(|t| batch.is_some() && t.trashed_batch_id == batch)
+                .map(|t| (t.id.clone(), t.is_template))
+                .collect();
+            let mut changes = let_go_of_other_tasks(tasks, id, &going, now);
+            tasks.retain(|task| {
+                let stays = !going.contains_key(&task.id);
+                if !stays {
+                    changes.deleted_task_ids.push(task.id.clone());
+                }
+                stays
+            });
+            projects.retain(|p| &p.id != id);
+            changes.deleted_project_ids.push(id.clone());
             Some(changes)
         }
     }
 }
 
-/// Take the tasks that aren't in the Trash out of the project, and from under
-/// the trashed parents that go with it.
-fn let_go_of_live_tasks(tasks: &mut [Task], project_id: &str, now: &str) -> ChangeSet {
+/// Take the tasks that aren't `going` out of the project, and from under the
+/// parents that go with it.
+fn let_go_of_other_tasks(
+    tasks: &mut [Task],
+    project_id: &str,
+    going: &HashMap<String, bool>,
+    now: &str,
+) -> ChangeSet {
     let mut changes = ChangeSet::default();
     let is_in = |task: &Task| task.project_id.as_deref() == Some(project_id);
-    // Id → whether it is a series template.
-    let going: HashMap<String, bool> = tasks
-        .iter()
-        .filter(|t| t.is_trashed && is_in(t))
-        .map(|t| (t.id.clone(), t.is_template))
-        .collect();
-    for task in tasks.iter_mut().filter(|t| !t.is_trashed) {
+    for task in tasks.iter_mut().filter(|t| !going.contains_key(&t.id)) {
         let parent = task.parent_id.as_ref().and_then(|id| going.get(id));
         if parent.is_none() && !is_in(task) {
             continue;
@@ -368,11 +377,13 @@ mod tests {
         };
         let mut gone = project("p", None);
         gone.is_trashed = true;
+        gone.trashed_batch_id = Some("b".into());
         let mut workspace = WorkspaceData {
             projects: vec![gone],
             tasks: vec![
                 in_project("live"),
                 trashed(in_project("trashed"), "b"),
+                trashed(in_project("earlier"), "a"),
                 Task {
                     parent_id: Some("trashed".into()),
                     ..in_project("child")
@@ -386,11 +397,12 @@ mod tests {
         assert_eq!(changes.deleted_project_ids, ["p"]);
         for kept in [&workspace.tasks, &changes.updated_tasks] {
             let ids: Vec<&str> = kept.iter().map(|t| t.id.as_str()).collect();
-            assert_eq!(ids, ["live", "child"]);
+            assert_eq!(ids, ["live", "earlier", "child"]);
             for task in kept {
                 assert!(task.project_id.is_none() && task.project_name.is_none());
                 assert!(task.parent_id.is_none());
                 assert!(task.is_in_someday_maybe, "its list stays");
+                assert_eq!(task.is_trashed, task.id == "earlier");
             }
         }
     }
