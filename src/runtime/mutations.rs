@@ -302,6 +302,8 @@ pub(crate) struct HistoryRequest {
     pub(crate) dir: crate::undo::Direction,
     pub(crate) view: String,
     pub(crate) entry: crate::undo::UndoEntry,
+    /// The tags an undo in this window took away, which its tasks may need.
+    pub(crate) undone_tags: Vec<crate::models::Tag>,
 }
 
 /// A quick-add batch with its ranks, placed App-side: the ranks depend on

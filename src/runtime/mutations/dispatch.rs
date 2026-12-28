@@ -372,7 +372,13 @@ pub(crate) async fn run_history(app: &mut App, handler: &dyn MutationHandler, di
         Direction::Redo => app.undo.history.peek_redo(&view),
     };
     let Some(entry) = peeked.cloned() else { return };
-    let request = HistoryRequest { dir, view, entry };
+    app.undo.history.forget_undone_tags(&app.data.tags);
+    let request = HistoryRequest {
+        dir,
+        view,
+        entry,
+        undone_tags: app.undo.history.undone_tags().to_vec(),
+    };
     let outcome = handler
         .handle_history(&app.mutation_context(), request)
         .await;

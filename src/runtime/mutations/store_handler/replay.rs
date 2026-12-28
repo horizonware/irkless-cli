@@ -8,7 +8,9 @@ use crate::core::entity::EntityKind;
 use crate::core::task_options::{follow_up_content_eq, is_follow_up};
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 use crate::store::{Store, StoredEntity};
-use crate::undo::{Direction, EntitySnapshot, UndoOp, created_tag, is_tag_in_use};
+use crate::undo::{
+    Direction, EntitySnapshot, ReplayNotes, ReplayedTags, UndoOp, created_tag, is_tag_in_use,
+};
 
 impl StoreHandler {
     /// Upsert one snapshot into the store, soft-deleted rows included; what
@@ -91,48 +93,71 @@ impl StoreHandler {
     /// Replay writes snapshots directly and is therefore never re-recorded.
     /// Every op is attempted even after a failed write; the outcome says so.
     /// Takes the locked store: the sync-race guard checked it under this lock.
-    pub(super) fn replay(store: &Store, entry: &crate::undo::UndoEntry, dir: Direction) -> Replay {
-        let mut ok = true;
-        let (live, live_tags) = match store.load_workspace() {
+    /// `undone`: the tags an undo here took away ([`ReplayedTags`]).
+    pub(super) fn replay(
+        store: &Store,
+        entry: &crate::undo::UndoEntry,
+        dir: Direction,
+        undone: &[Tag],
+    ) -> Replay {
+        let mut replay = Replay {
+            notes: ReplayNotes::default(),
+            ok: true,
+        };
+        let (live, tags) = match store.load_workspace() {
             Ok(w) => (w.tasks, w.tags),
+            // Nothing could be written either.
             Err(e) => {
                 log::error!("Failed to load the workspace before replay: {e:#}");
-                ok = false;
-                (Vec::new(), Vec::new())
+                replay.ok = false;
+                return replay;
             }
         };
-        let mut kept = Vec::new();
+        let Replay { notes, ok } = &mut replay;
+        let mut tags = ReplayedTags::new(tags, undone);
+        if dir == Direction::Redo {
+            for tag in entry.ops.iter().filter_map(created_tag) {
+                if let Some(tag) = tags.make_again(&tag.id) {
+                    *ok &= Self::put_as(store, "tag", &tag);
+                }
+            }
+        }
+        let mut put = |snap: &EntitySnapshot| {
+            let (snap, made) = tags.settle(snap);
+            if let EntitySnapshot::Tag(tag) = &snap {
+                tags.put(tag);
+            }
+            made.iter().all(|tag| Self::put_as(store, "tag", tag)) && Self::put(store, &snap)
+        };
         let mut ops: Vec<&UndoOp> = entry.ops.iter().collect();
         if dir == Direction::Undo {
             ops.reverse();
         }
         for op in ops {
-            // Undone last; redone unless the undo kept it, as it is by now.
-            if let Some(tag) = created_tag(op)
-                && (dir == Direction::Undo || live_tags.iter().any(|t| t.id == tag.id))
-            {
+            // Undone last, redone first.
+            if created_tag(op).is_some() {
                 continue;
             }
             match (op, dir) {
                 (UndoOp::Create { after }, Direction::Undo) => {
-                    if let Some(title) = edited_follow_up(&live, after) {
-                        kept.push(title);
+                    if is_edited_follow_up(&live, after) {
+                        notes.kept += 1;
                     } else {
-                        ok &= Self::remove(store, after);
+                        *ok &= Self::remove(store, after);
                     }
                 }
                 (UndoOp::Create { after }, Direction::Redo) => {
                     // A follow-up still live was kept by the undo: leave it.
                     if !(is_follow_up_snapshot(after) && live.iter().any(|t| t.id == after.id())) {
-                        ok &= Self::put(store, after);
+                        *ok &= put(after);
                     }
                 }
-                (UndoOp::Update { before, .. }, Direction::Undo) => ok &= Self::put(store, before),
-                (UndoOp::Update { after, .. }, Direction::Redo) => ok &= Self::put(store, after),
+                (UndoOp::Update { before, .. }, Direction::Undo) => *ok &= put(before),
+                (UndoOp::Update { after, .. }, Direction::Redo) => *ok &= put(after),
                 (UndoOp::Delete { before }, Direction::Undo) => {
-                    ok &= Self::put(store, before);
+                    *ok &= put(before);
                     if before.kind() == EntityKind::Tags {
-                        ok &= Self::log_store_result(
+                        *ok &= Self::log_store_result(
                             "restore tag links pulled since the delete",
                             store.relink_tag(before.id()),
                         )
@@ -140,9 +165,9 @@ impl StoreHandler {
                     }
                 }
                 (UndoOp::Delete { before }, Direction::Redo) => {
-                    ok &= Self::remove(store, before);
+                    *ok &= Self::remove(store, before);
                     if before.kind() == EntityKind::Tags {
-                        ok &= Self::log_store_result(
+                        *ok &= Self::log_store_result(
                             "strip tag copies during replay",
                             store
                                 .strip_deleted_tags()
@@ -153,12 +178,12 @@ impl StoreHandler {
                 }
                 (UndoOp::Reorder { before, .. }, Direction::Undo) => {
                     for s in before {
-                        ok &= Self::put(store, s);
+                        *ok &= put(s);
                     }
                 }
                 (UndoOp::Reorder { after, .. }, Direction::Redo) => {
                     for s in after {
-                        ok &= Self::put(store, s);
+                        *ok &= put(s);
                     }
                 }
                 (UndoOp::TagLinks { tag, task_ids }, Direction::Undo) => {
@@ -166,7 +191,7 @@ impl StoreHandler {
                     // exactly those that carried the tag (see the op's docs).
                     for id in task_ids {
                         let tag = (**tag).clone();
-                        ok &= Self::log_store_result(
+                        *ok &= Self::log_store_result(
                             "restore tag link during replay",
                             store.update_entity::<Task>(id, |t| {
                                 if t.tags.iter().all(|g| g.id != tag.id) {
@@ -181,14 +206,14 @@ impl StoreHandler {
                 (UndoOp::TagLinks { .. }, Direction::Redo) => {}
             }
         }
-        let mut kept_tag = false;
         if dir == Direction::Undo {
             for tag in entry.ops.iter().filter_map(created_tag) {
                 match Self::remove_unused_tag(store, &tag.id) {
-                    Ok(removed) => kept_tag |= !removed,
+                    Ok(Some(gone)) => notes.undone_tags.extend(gone),
+                    Ok(None) => notes.kept_tag = true,
                     Err(e) => {
                         log::error!("Failed to undo the creation of a tag: {e:#}");
-                        ok = false;
+                        *ok = false;
                     }
                 }
             }
@@ -201,7 +226,7 @@ impl StoreHandler {
             UndoOp::Delete { before } => before.kind() == EntityKind::Tags,
             UndoOp::Reorder { .. } | UndoOp::TagLinks { .. } => false,
         }) {
-            ok &= Self::log_store_result(
+            *ok &= Self::log_store_result(
                 "refresh tag copies",
                 store
                     .load_workspace()
@@ -209,27 +234,28 @@ impl StoreHandler {
             )
             .is_some();
         }
-        Replay { kept, kept_tag, ok }
+        notes.lost_tag = tags.has_lost_one;
+        replay
     }
 
     /// Delete a tag unless something uses it ([`is_tag_in_use`], a saved
-    /// list's rule). Returns whether it is gone.
-    fn remove_unused_tag(store: &Store, id: &str) -> anyhow::Result<bool> {
-        let is_used = is_tag_in_use(&store.load_workspace()?, id)
-            || serde_json::to_string(&store.load_collections()?)?.contains(id);
-        if !is_used {
-            store.mark_deleted::<Tag>(id)?;
+    /// list's rule: `None`). Returns the tag, if it was still there.
+    fn remove_unused_tag(store: &Store, id: &str) -> anyhow::Result<Option<Vec<Tag>>> {
+        let mut workspace = store.load_workspace()?;
+        if is_tag_in_use(&workspace, id)
+            || serde_json::to_string(&store.load_collections()?)?.contains(id)
+        {
+            return Ok(None);
         }
-        Ok(!is_used)
+        store.mark_deleted::<Tag>(id)?;
+        workspace.tags.retain(|t| t.id == id);
+        Ok(Some(workspace.tags))
     }
 }
 
-/// What a replay did: the titles of follow-ups an undo kept because they
-/// were edited since their creation (D4), and whether every write landed.
+/// What a replay did, and whether every write landed.
 pub(super) struct Replay {
-    pub(super) kept: Vec<String>,
-    /// A created tag stays, since something else uses it by now.
-    pub(super) kept_tag: bool,
+    pub(super) notes: ReplayNotes,
     pub(super) ok: bool,
 }
 
@@ -237,15 +263,15 @@ fn is_follow_up_snapshot(snap: &EntitySnapshot) -> bool {
     matches!(snap, EntitySnapshot::Task(t) if is_follow_up(t))
 }
 
-/// The stored title of a follow-up created by `snap` whose content no
-/// longer matches the snapshot (edited since), or `None` to remove it.
-fn edited_follow_up(live: &[Task], snap: &EntitySnapshot) -> Option<String> {
+/// Whether the follow-up created by `snap` is stored with other content than
+/// the snapshot has (edited since): it stays then (D4).
+fn is_edited_follow_up(live: &[Task], snap: &EntitySnapshot) -> bool {
     let EntitySnapshot::Task(created) = snap else {
-        return None;
+        return false;
     };
-    if !is_follow_up(created) {
-        return None;
-    }
-    let stored = live.iter().find(|t| t.id == created.id)?;
-    (!follow_up_content_eq(stored, created)).then(|| stored.title.clone())
+    is_follow_up(created)
+        && live
+            .iter()
+            .find(|t| t.id == created.id)
+            .is_some_and(|stored| !follow_up_content_eq(stored, created))
 }

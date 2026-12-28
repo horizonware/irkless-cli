@@ -16,7 +16,7 @@ use crate::core::status_groups::GroupMove;
 use crate::core::workspace::WorkspaceData;
 use crate::models::{Project, Tag, Task};
 use crate::store::Store;
-use crate::undo::{Direction, UndoEntry};
+use crate::undo::{Direction, EntitySnapshot, UndoEntry, UndoOp};
 
 fn task(id: &str, title: &str) -> Task {
     Task {
@@ -231,6 +231,7 @@ async fn undo_agrees() {
             ops: record.ops.clone(),
             seq: 1,
         },
+        undone_tags: Vec::new(),
     };
 
     let (store, _tmp) = store_for(&after);
@@ -239,6 +240,47 @@ async fn undo_agrees() {
 
     assert_eq!(mock, real);
     assert!(mock.contains("Undone { label: \"Toggle flag\""), "{mock}");
+}
+
+/// Redo of a task with a tag that is not there: made again if an undo here
+/// took it away, left off otherwise.
+#[tokio::test]
+async fn redo_agrees_on_a_missing_tag() {
+    let ctx = context();
+    let tag = Tag {
+        id: "missing".into(),
+        name: "Missing".into(),
+        ..Tag::default()
+    };
+    let mut created = task("t8", "Eight");
+    created.tags = vec![tag.clone()];
+    let after = EntitySnapshot::Task(Box::new(created));
+    for (undone_tags, count) in [(vec![tag], 1), (Vec::new(), 0)] {
+        let request = || HistoryRequest {
+            dir: Direction::Redo,
+            view: "inbox".to_string(),
+            entry: UndoEntry {
+                label: "Create task".to_string(),
+                ops: vec![UndoOp::Create {
+                    after: after.clone(),
+                }],
+                seq: 1,
+            },
+            undone_tags: undone_tags.clone(),
+        };
+        let (store, _tmp) = store_for(&ctx);
+        let real = store.handle_history(&ctx, request()).await;
+        let mock = MockHandler.handle_history(&ctx, request()).await;
+
+        assert_eq!(seen(&mock), seen(&real));
+        let data = real.landed.expect("landed").workspace;
+        let redone = data.tasks.iter().find(|t| t.id == "t8").unwrap();
+        assert_eq!(redone.tags.len(), count);
+        assert_eq!(
+            data.tags.iter().filter(|t| t.id == "missing").count(),
+            count
+        );
+    }
 }
 
 /// Spec "Handler is testable without UI state".

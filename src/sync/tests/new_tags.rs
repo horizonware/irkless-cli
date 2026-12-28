@@ -8,12 +8,12 @@ use crate::runtime::{StoreHandler, process_next_mutation};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use reqwest::StatusCode;
 
-const THEIRS: &str = "22222222-2222-4222-8222-222222222222";
-const A: &str = "33333333-3333-4333-8333-333333333333";
-const B: &str = "44444444-4444-4444-8444-444444444444";
-const OTHER_TASK: &str = "55555555-5555-4555-8555-555555555555";
+pub(super) const THEIRS: &str = "22222222-2222-4222-8222-222222222222";
+pub(super) const A: &str = "33333333-3333-4333-8333-333333333333";
+pub(super) const B: &str = "44444444-4444-4444-8444-444444444444";
+pub(super) const OTHER_TASK: &str = "55555555-5555-4555-8555-555555555555";
 
-fn ui(service: &SyncService) -> (StoreHandler, App) {
+pub(super) fn ui(service: &SyncService) -> (StoreHandler, App) {
     let (tx, _rx) = mpsc::channel(64);
     let handler = StoreHandler {
         store: service.store.clone(),
@@ -26,7 +26,7 @@ fn ui(service: &SyncService) -> (StoreHandler, App) {
 }
 
 /// `n`, the line, Enter.
-async fn capture(app: &mut App, handler: &StoreHandler, line: &str) {
+pub(super) async fn capture(app: &mut App, handler: &StoreHandler, line: &str) {
     app.handle_key(KeyEvent::from(KeyCode::Char('n')));
     for c in line.chars() {
         app.handle_key(KeyEvent::from(KeyCode::Char(c)));
@@ -35,22 +35,22 @@ async fn capture(app: &mut App, handler: &StoreHandler, line: &str) {
     process_next_mutation(app, handler).await;
 }
 
-async fn act(app: &mut App, handler: &StoreHandler, mutation: PendingMutation) {
+pub(super) async fn act(app: &mut App, handler: &StoreHandler, mutation: PendingMutation) {
     app.undo.cooldown_until = None;
     app.enqueue_mutation(mutation);
     process_next_mutation(app, handler).await;
 }
 
-fn stored(service: &SyncService) -> WorkspaceData {
+pub(super) fn stored(service: &SyncService) -> WorkspaceData {
     service.store.try_lock().unwrap().load_workspace().unwrap()
 }
 
-async fn push(service: &SyncService) {
+pub(super) async fn push(service: &SyncService) {
     let (tx, _rx) = mpsc::channel(8);
     service.push_changes(&tx).await.unwrap();
 }
 
-fn server_tag(id: &str, name: &str) -> Tag {
+pub(super) fn server_tag(id: &str, name: &str) -> Tag {
     Tag {
         id: id.to_string(),
         name: name.to_string(),
@@ -67,7 +67,7 @@ fn left_behind(id: &str, name: &str) -> Tag {
     }
 }
 
-fn sent(remote: &MockRemote) -> Vec<(EntityKind, String)> {
+pub(super) fn sent(remote: &MockRemote) -> Vec<(EntityKind, String)> {
     let upserts = remote.upserts.lock().unwrap();
     upserts.iter().map(|(k, id, _)| (*k, id.clone())).collect()
 }
@@ -332,7 +332,7 @@ async fn a_new_tag_deleted_elsewhere_does_not_come_back_either() {
     assert!(data.tags.is_empty() && data.tasks[0].tags.is_empty());
 }
 
-fn typed(text: &str) -> Vec<KeyEvent> {
+pub(super) fn typed(text: &str) -> Vec<KeyEvent> {
     text.chars()
         .map(|c| KeyEvent::from(KeyCode::Char(c)))
         .collect()

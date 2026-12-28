@@ -19,6 +19,7 @@ mod push_gate;
 mod quitting;
 mod recovery;
 mod refused;
+mod replayed_tags;
 mod session;
 mod store_current;
 mod store_shape;

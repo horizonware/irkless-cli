@@ -194,6 +194,7 @@ fn a_history_step_moves_the_entry_to_the_redo_stack() {
         history: Some(HistoryStep {
             dir: Direction::Undo,
             view: view.clone(),
+            undone_tags: Vec::new(),
         }),
         ..MutationOutcome::default()
     });

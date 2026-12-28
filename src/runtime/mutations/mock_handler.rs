@@ -17,7 +17,6 @@ use crate::core::commands::{self, DeleteAreaMode, TagEditPatch, TrashEntity};
 use crate::core::entity::EntityKind;
 use crate::core::quick_add;
 use crate::models::{Area, Project, Task};
-use crate::undo::Direction;
 
 /// Mock mutation handler — applies changes to local state only.
 pub(crate) struct MockHandler;
@@ -327,27 +326,25 @@ impl MutationHandler for MockHandler {
         ctx: &MutationContext,
         request: HistoryRequest,
     ) -> MutationOutcome {
-        let HistoryRequest { dir, view, entry } = request;
+        let HistoryRequest {
+            dir,
+            view,
+            entry,
+            undone_tags,
+        } = request;
         let mut workspace = ctx.workspace.clone();
-        crate::undo::apply_to_workspace(&mut workspace, &entry, dir);
-        let feedback = match dir {
-            Direction::Undo => Feedback::Undone {
-                label: entry.label,
-                kept: 0,
-                kept_tag: entry
-                    .ops
-                    .iter()
-                    .filter_map(crate::undo::created_tag)
-                    .any(|tag| workspace.tags.iter().any(|t| t.id == tag.id)),
-            },
-            Direction::Redo => Feedback::Redone(entry.label),
-        };
+        let notes = crate::undo::apply_to_workspace(&mut workspace, &entry, dir, &undone_tags);
+        let feedback = Feedback::replayed(dir, entry.label, &notes);
         MutationOutcome {
             landed: Some(Landed {
                 workspace,
                 rebuild_sidebar: true,
             }),
-            history: Some(HistoryStep { dir, view }),
+            history: Some(HistoryStep {
+                dir,
+                view,
+                undone_tags: notes.undone_tags,
+            }),
             feedback: Some(feedback),
             ..MutationOutcome::default()
         }

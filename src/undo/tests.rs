@@ -266,9 +266,9 @@ fn create_roundtrip_in_memory() {
     let mut ws = WorkspaceData::default();
     ws.tasks.push(task("t1", "made", None));
     let e = entry("Create", vec![create_op("t1")]);
-    apply_to_workspace(&mut ws, &e, Direction::Undo);
+    apply_to_workspace(&mut ws, &e, Direction::Undo, &[]);
     assert!(ws.tasks.is_empty(), "undo removes created task");
-    apply_to_workspace(&mut ws, &e, Direction::Redo);
+    apply_to_workspace(&mut ws, &e, Direction::Redo, &[]);
     assert_eq!(ws.tasks.len(), 1, "redo restores it");
     assert_eq!(ws.tasks[0].id, "t1");
 }
@@ -284,9 +284,9 @@ fn update_roundtrip_in_memory() {
             after: EntitySnapshot::Task(Box::new(task("t1", "new", None))),
         }],
     );
-    apply_to_workspace(&mut ws, &e, Direction::Undo);
+    apply_to_workspace(&mut ws, &e, Direction::Undo, &[]);
     assert_eq!(ws.tasks[0].title, "old");
-    apply_to_workspace(&mut ws, &e, Direction::Redo);
+    apply_to_workspace(&mut ws, &e, Direction::Redo, &[]);
     assert_eq!(ws.tasks[0].title, "new");
 }
 
@@ -301,9 +301,9 @@ fn reorder_roundtrip_preserves_order() {
             after: vec![EntitySnapshot::Task(Box::new(task("a", "a", Some("0|z"))))],
         }],
     );
-    apply_to_workspace(&mut ws, &e, Direction::Undo);
+    apply_to_workspace(&mut ws, &e, Direction::Undo, &[]);
     assert_eq!(ws.tasks[0].order.as_deref(), Some("0|a"));
-    apply_to_workspace(&mut ws, &e, Direction::Redo);
+    apply_to_workspace(&mut ws, &e, Direction::Redo, &[]);
     assert_eq!(ws.tasks[0].order.as_deref(), Some("0|z"));
 }
 
@@ -316,9 +316,9 @@ fn delete_resurrection_in_memory() {
             before: EntitySnapshot::Task(Box::new(task("t1", "back", None))),
         }],
     );
-    apply_to_workspace(&mut ws, &e, Direction::Undo);
+    apply_to_workspace(&mut ws, &e, Direction::Undo, &[]);
     assert_eq!(ws.tasks.len(), 1, "undo resurrects");
-    apply_to_workspace(&mut ws, &e, Direction::Redo);
+    apply_to_workspace(&mut ws, &e, Direction::Redo, &[]);
     assert!(ws.tasks.is_empty(), "redo deletes again");
 }
 
@@ -343,7 +343,7 @@ fn cascade_undo_reverses_op_order() {
             },
         ],
     );
-    apply_to_workspace(&mut ws, &e, Direction::Undo);
+    apply_to_workspace(&mut ws, &e, Direction::Undo, &[]);
     assert_eq!(ws.projects.len(), 1);
     assert_eq!(ws.tasks.len(), 1);
 }
