@@ -287,6 +287,7 @@ this computer before you. irkless can't tell which, so it asks:
   data can be in there. Changes to synced items aren't added. A task whose project, area or
   parent is gone goes to your Inbox, unless it's still in another list. All the data as it
   was is first copied to `other-accounts/prod-copies/`; irkless never reads that copy again.
+  Changes the server refused earlier (`set_aside.jsonl`) stay only in that copy.
 - **No** moves the data to `other-accounts/prod/`, and `irkless login` asks again.
 
 If irkless couldn't tell whose data it was, the folder is called `unknown` and stays

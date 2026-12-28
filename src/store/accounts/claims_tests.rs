@@ -159,7 +159,8 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 #[test]
 fn all_of_it_is_copied_first_and_never_offered_again() {
     let p = anns_cache();
-    fs::write(p.data().live.join("set_aside.jsonl"), "{}\n").unwrap();
+    fs::write(p.data().live.join("set_aside.jsonl"), "{}\n{}\n").unwrap();
+    fs::write(p.data().live.join("set_aside.seen"), "3").unwrap();
     let before = files(&p.data().live);
     let claim = claims(&p, false).remove(0);
     let copy = p.data().adopt(&claim, &ANN).unwrap().copy;
@@ -167,6 +168,10 @@ fn all_of_it_is_copied_first_and_never_offered_again() {
     let copies = p.dir.path().join("other-accounts/prod-copies");
     assert_eq!(copy, copies.join(ANN.email));
     assert_eq!(files(&copy), before);
+    // Refused changes may be another's. Nor is the user told about them.
+    assert!(!p.data().live.join("set_aside.jsonl").exists());
+    assert!(!p.data().live.join("set_aside.seen").exists());
+    assert_eq!(p.store().take_set_aside_notice(), None);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -182,6 +187,36 @@ fn all_of_it_is_copied_first_and_never_offered_again() {
     assert_eq!(p.settle(&ANN).returned, Some(1));
     assert_eq!(p.ids(), ["made-here"]);
     assert_eq!(files(&copy), before);
+}
+
+/// Stopped at any point after the copy, the refused changes are in it.
+#[test]
+fn a_second_try_keeps_the_first_copy() {
+    let p = anns_cache();
+    let refused = p.data().live.join("set_aside.jsonl");
+    fs::write(&refused, "{}\n").unwrap();
+    // The rows can't be read, so it stops after the copy.
+    let projects = p.data().live.join("projects.json");
+    fs::write(&projects, "not json").unwrap();
+    let files_before = files(&p.data().live);
+    let claim = claims(&p, false).remove(0);
+    p.data().adopt(&claim, &ANN).unwrap_err();
+    let first = p
+        .dir
+        .path()
+        .join("other-accounts/prod-copies")
+        .join(ANN.email);
+    assert_eq!(fs::read(first.join("set_aside.jsonl")).unwrap(), b"{}\n");
+    assert_eq!(files(&first), files_before);
+
+    fs::remove_file(&projects).unwrap();
+    let copy = p
+        .data()
+        .adopt(&claims(&p, false).remove(0), &ANN)
+        .unwrap()
+        .copy;
+    assert_ne!(copy, first);
+    assert_eq!(fs::read(first.join("set_aside.jsonl")).unwrap(), b"{}\n");
 }
 
 #[test]

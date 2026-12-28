@@ -12,7 +12,7 @@
 
 use super::{
     Account, AccountData, PersistentSyncState, Rows, Store, free_name, judge, known, read_state,
-    stamp, unsynced,
+    set_aside, stamp, unsynced,
 };
 use crate::fs_security::{ensure_private_dir, replace_private_file};
 use crate::store::whose::Verdict;
@@ -92,6 +92,9 @@ impl AccountData {
         let copy = self.copy_untouched(&claim.path, account).context(
             "The data on this computer couldn't be copied first, so it was left as it is",
         )?;
+        // Those can be someone else's too. The copy has them, whatever happens
+        // from here on.
+        set_aside::remove_from(&claim.path)?;
         Store::new_at(claim.path.clone())?.keep_only_never_sent()?;
         // Without a cursor the next pull is a full one.
         stamp(&claim.path, PersistentSyncState::default(), account)?;
@@ -121,6 +124,7 @@ impl AccountData {
         }
         copy_private(dir, Path::new(&partial))?;
         fs::rename(&partial, &path)?;
+        sync_dir(&copies)?;
         Ok(path)
     }
 }
@@ -138,6 +142,15 @@ fn copy_private(from: &Path, to: &Path) -> Result<()> {
             replace_private_file(&to, bytes)?;
         }
     }
+    sync_dir(to)
+}
+
+/// So that the names in `dir` survive a power cut too.
+fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 

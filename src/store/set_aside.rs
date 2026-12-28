@@ -267,6 +267,21 @@ impl Store {
     }
 }
 
+/// Data that changes hands starts without the changes refused before, and
+/// without the notice about them. They have to be kept elsewhere first.
+pub(super) fn remove_from(data_dir: &Path) -> Result<()> {
+    for name in [FILE_NAME, SEEN_FILE_NAME] {
+        let path = data_dir.join(name);
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("Failed to remove {}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// The file's text, or an error when it is full or can't be read. The size is
 /// checked first: a full file is never read.
 fn read_unless_full(path: &Path) -> Result<String> {

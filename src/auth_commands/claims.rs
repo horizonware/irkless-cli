@@ -177,8 +177,8 @@ fn added(claim: &Claim, done: &Adopted, email: &str) -> String {
         )
     };
     format!(
-        "{what} A copy of all the data as it was is in {}. If the data turns out to be someone \
-         else's, that copy has all of it.",
+        "{what} A copy of all the data as it was is in {}, with any changes the server refused \
+         earlier. If the data turns out to be someone else's, that copy has all of it.",
         shown(&done.copy)
     )
 }

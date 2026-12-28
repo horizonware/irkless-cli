@@ -92,6 +92,7 @@ fn several_sets_of_data_are_offered_one_by_one() {
     assert!(asked.borrow()[0].contains(&*profile.data_dir.to_string_lossy()));
     assert!(!asked.borrow()[0].contains("Private"));
     assert!(told[0].contains("prod-copies"), "{told:?}");
+    assert!(told[0].contains("refused earlier"), "{told:?}");
     let (one, two) = (shelf.join("one"), shelf.join("two"));
     for path in [&one, &two] {
         let there =
