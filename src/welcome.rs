@@ -372,8 +372,8 @@ fn account_copy() -> Vec<Line<'static>> {
         plain("  irkless mock                       Launch with bundled fake data"),
         blank(),
         header("Non-interactive queries"),
-        plain("  irkless query <entity> [--filter …] [--format json|table|plain]"),
-        dim("  See `irkless query --help` for the full filter/sort/output surface."),
+        plain("  irkless tasks [--filter …] [--format json|table|plain]"),
+        dim("  See `irkless --help` for the others: projects, today, inbox, forecast, …"),
     ]
 }
 
@@ -389,8 +389,8 @@ fn keybindings_copy() -> Vec<Line<'static>> {
         blank(),
         header("Task actions"),
         plain("  Space               Toggle completion"),
-        plain("  a                   Add a task"),
-        plain("  Enter               Edit the selected task"),
+        plain("  n                   Add a task"),
+        plain("  e                   Edit the selected task"),
         plain("  Backspace           Delete  (prompts for Projects and Areas)"),
         plain("  J / K               Move the selected item up / down"),
         plain("  f                   Toggle flag"),

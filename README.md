@@ -160,9 +160,9 @@ panel of the keys that work where you are.
    the task list and the info pane, and `Enter` opens what's selected. Jump to a
    list with `i` Inbox, `t` Today, `u` Upcoming, `s` Someday, `w` Waiting For or
    `d` Delegated. `[` and `]` go back and forward, like a browser.
-2. **Make an area.** Press `C` then `A`, name it ("Home"), and press `Enter`.
+2. **Make an area.** Press `C` then `A`, name it ("Home"), and save with `Ctrl+S`.
 3. **Add a project to it.** Press `C` then `P`, name it ("Redecorate the hall"),
-   choose your new area with `j`/`k`, and save with `Ctrl+S`.
+   press `Tab` and choose your new area with `j`/`k`, and save with `Ctrl+S`.
 4. **Add tasks.** With the project selected in the sidebar, press `n` and type a
    task on one line. New tasks go into the project you're looking at, and the line
    can hold everything at once:
@@ -340,8 +340,8 @@ irkless inbox --format json | jq '.[].title'
 irkless tasks --filter "invoice"
 ```
 
-`irkless --help` and `irkless query --help` list the rest. To sign in from a script,
-pass the password on stdin so it stays out of your shell history:
+`irkless --help` lists the others, and `irkless tasks --help` the options. To sign in from
+a script, pass the password on stdin so it stays out of your shell history:
 
 ```bash
 printf '%s' "$IRKLESS_PASSWORD" | irkless --credential-stdin login

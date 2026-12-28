@@ -96,7 +96,7 @@ KEY BINDINGS
 
   Inside the TUI, press  ?  for the full keybinding reference. Highlights:
     j/k                navigate           Tab          switch column
-    Space              toggle complete    a            add task
+    Space              toggle complete    n            add task
     J/K                reorder            Backspace    delete (confirms for Project/Area)
     Ctrl+Z             undo               Ctrl+Y       redo
     T                  theme picker       ; xx         leap-jump to a 2-char target
