@@ -304,8 +304,7 @@ pub(crate) fn delete_trashed(
             // Id → whether it is a series template.
             let going: HashMap<String, bool> = tasks
                 .iter()
-                .filter(|t| t.is_trashed && t.project_id.as_ref() == Some(id))
-                .filter(|t| batch.is_some() && t.trashed_batch_id == batch)
+                .filter(|t| t.is_trashed && batch.is_some() && t.trashed_batch_id == batch)
                 .map(|t| (t.id.clone(), t.is_template))
                 .collect();
             let mut changes = let_go_of_other_tasks(tasks, id, &going, now);
@@ -383,6 +382,8 @@ mod tests {
             tasks: vec![
                 in_project("live"),
                 trashed(in_project("trashed"), "b"),
+                trashed(task("no project id"), "b"),
+                trashed(task("another's"), "a"),
                 trashed(in_project("earlier"), "a"),
                 Task {
                     parent_id: Some("trashed".into()),
@@ -393,8 +394,10 @@ mod tests {
         };
         let target = TrashEntity::Project("p".into());
         let changes = delete_trashed(&mut workspace, &target, NOW).unwrap();
-        assert_eq!(changes.deleted_task_ids, ["trashed"]);
+        assert_eq!(changes.deleted_task_ids, ["trashed", "no project id"]);
         assert_eq!(changes.deleted_project_ids, ["p"]);
+        let other = workspace.tasks.iter().position(|t| t.id == "another's");
+        assert!(workspace.tasks.remove(other.unwrap()).is_trashed);
         for kept in [&workspace.tasks, &changes.updated_tasks] {
             let ids: Vec<&str> = kept.iter().map(|t| t.id.as_str()).collect();
             assert_eq!(ids, ["live", "earlier", "child"]);
