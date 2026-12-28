@@ -23,6 +23,7 @@ mod project_edit;
 mod status_groups;
 mod tag_edit;
 mod trash;
+mod typed_tags;
 pub(crate) use bulk::{BulkAction, apply_bulk, bulk_needs_completion_choice};
 pub(crate) use completion::{
     ParentCompletion, apply_completion_mirror, complete_parent, needs_completion_choice,
@@ -51,6 +52,7 @@ pub(crate) use tag_edit::{
 pub(crate) use trash::{
     delete_trashed, restore_batch, restore_entities, trash_project, trash_task,
 };
+pub(crate) use typed_tags::{save_tags_of, save_typed_tags, tag_named, typed_tag_ids};
 
 /// Client rank write guard (spec "CLI Rank Write Guard") applied where a
 /// patch stores a rank: canonical form, re-resolved into (duplicate, next

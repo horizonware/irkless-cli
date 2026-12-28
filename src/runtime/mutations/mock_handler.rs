@@ -32,14 +32,24 @@ impl MutationHandler for MockHandler {
             is_reorder,
             mut workspace,
             mut changes,
-            rebuild_sidebar,
+            mut rebuild_sidebar,
             record_undo,
         } = commit;
         if changes.is_empty() {
             return MutationOutcome::default();
         }
         let before = &ctx.workspace;
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = chrono::Utc::now();
+        let typed = commands::typed_tag_ids(&changes);
+        commands::save_typed_tags(&mut changes, &typed, &before.tags, &mut workspace.tags, now);
+        rebuild_sidebar |= !typed.is_empty();
+        for task in &mut workspace.tasks {
+            let mut changed = changes.added_tasks.iter().chain(&changes.updated_tasks);
+            if let Some(changed) = changed.find(|t| t.id == task.id) {
+                task.tags.clone_from(&changed.tags);
+            }
+        }
+        let now = now.to_rfc3339();
         let follow_ups = settle(&before.tasks, &mut workspace, &mut changes, &now);
         let ops = crate::undo::ops_from_changeset(before, &changes, is_reorder);
         MutationOutcome {
@@ -324,6 +334,11 @@ impl MutationHandler for MockHandler {
             Direction::Undo => Feedback::Undone {
                 label: entry.label,
                 kept: 0,
+                kept_tag: entry
+                    .ops
+                    .iter()
+                    .filter_map(crate::undo::created_tag)
+                    .any(|tag| workspace.tags.iter().any(|t| t.id == tag.id)),
             },
             Direction::Redo => Feedback::Redone(entry.label),
         };

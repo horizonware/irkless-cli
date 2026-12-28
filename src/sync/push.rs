@@ -539,6 +539,9 @@ impl SyncService {
             {
                 warn!("Server refused {name} {id}: {e}");
                 let why = refusal_message(&e);
+                if kind == EntityKind::Tags && self.takes_servers_tag(row).await {
+                    return;
+                }
                 match self.set_aside_refused(row, why.clone()).await {
                     Ok(RefusedOutcome::SetAside) => {
                         tally.rejected += 1;
@@ -613,6 +616,26 @@ impl SyncService {
         } else {
             tally.failed += 1;
         }
+    }
+
+    /// Whether a new tag was refused because another device made one of that
+    /// name since the last pull: the tasks here then take that one, before
+    /// this pass gets to them. Not while quitting, when time is short.
+    async fn takes_servers_tag<T: StoredEntity>(&self, row: &WithSync<T>) -> bool {
+        if row.sync.sync_state != SyncState::New || self.quitting.load(Ordering::Relaxed) {
+            return false;
+        }
+        let taken = match self.bounded(self.remote.fetch_full_snapshot()).await {
+            Ok(snapshot) => {
+                let store = self.store().await;
+                store.took_servers_tag(row.entity.id(), snapshot.tags)
+            }
+            Err(e) => Err(e),
+        };
+        taken.unwrap_or_else(|e| {
+            warn!("Failed to look for the server's tag of that name: {e:#}");
+            false
+        })
     }
 
     /// Set a refused row aside and queue the words for the user: a tag's

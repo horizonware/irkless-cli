@@ -1,6 +1,7 @@
 //! The copies of tags that tasks carry, kept in line with the tags themselves.
 
-use super::{Store, StoredEntity, SyncState, WithSync, holds_edit};
+use super::{Store, StoredEntity, SyncState, WithSync, holds_edit, live};
+use crate::core::commands::{save_tags_of, tag_named};
 use crate::core::entity::EntityKind;
 use crate::models::{Tag, Task};
 use anyhow::Result;
@@ -45,11 +46,83 @@ impl Store {
         self.strip_tags(|id| id == tag_id, true).map(|_| ())
     }
 
+    /// Up to 0.2.1 a tag typed along with a task was only ever on that task,
+    /// so the server refused both. Store it after all, or use the tag there is
+    /// of that name. No other tag missing here is brought back: it may have
+    /// been deleted on another device ([`Tag::was_never_stored`]).
+    pub(crate) fn store_forgotten_tags(&self) -> Result<()> {
+        let _held = self.hold()?;
+        let mut tasks: Vec<WithSync<Task>> = self.load()?;
+        let has_one =
+            |t: &WithSync<Task>| holds_edit(t) && t.entity.tags.iter().any(Tag::was_never_stored);
+        if !tasks.iter().any(has_one) {
+            return Ok(());
+        }
+        let mut tags: Vec<Tag> = live(self.load()?);
+        let now = chrono::Utc::now();
+        // The tags first: should this stop half-way, the next start finds them.
+        for task in tasks.iter_mut().filter(|t| has_one(t)) {
+            for tag in save_tags_of(&mut task.entity, &mut tags, Tag::was_never_stored, now) {
+                self.add_entity(tag)?;
+            }
+        }
+        self.save(&tasks)
+    }
+
+    /// Where the server has another tag by the name of one still to be sent
+    /// (all of them, or just `only`), which it would refuse, use that one.
+    pub(crate) fn use_tags_of_the_same_name(&self, only: Option<&str>) -> Result<()> {
+        let _held = self.hold()?;
+        let mut tags: Vec<WithSync<Tag>> = self.load()?;
+        let is_new = |t: &WithSync<Tag>| t.sync.sync_state == SyncState::New;
+        let (new, rest): (Vec<_>, Vec<_>) = tags.iter().cloned().partition(is_new);
+        let theirs: Vec<Tag> = live(rest);
+        let twins: HashMap<String, Tag> = new
+            .iter()
+            .map(|t| &t.entity)
+            .filter(|t| only.is_none_or(|id| id == t.id))
+            .filter_map(|t| Some((t.id.clone(), tag_named(&theirs, &t.name)?.clone())))
+            .collect();
+        if twins.is_empty() {
+            return Ok(());
+        }
+        let mut tasks: Vec<WithSync<Task>> = self.load()?;
+        for task in &mut tasks {
+            let carried = std::mem::take(&mut task.entity.tags);
+            for tag in carried {
+                let tag = twins.get(&tag.id).cloned().unwrap_or(tag);
+                if task.entity.tags.iter().all(|t| t.id != tag.id) {
+                    task.entity.tags.push(tag);
+                }
+            }
+        }
+        self.save(&tasks)?;
+        tags.retain(|t| !twins.contains_key(&t.entity.id));
+        for tag in &mut tags {
+            if let Some(twin) = tag.entity.parent_id.as_ref().and_then(|id| twins.get(id)) {
+                tag.entity.parent_id = Some(twin.id.clone());
+            }
+        }
+        self.save(&tags)
+    }
+
+    /// Whether the server's `tags` have one by the name of the new tag `id`,
+    /// which it refused. The tasks then carry that one, and `id` is gone.
+    pub(crate) fn took_servers_tag(&self, id: &str, tags: Vec<Tag>) -> Result<bool> {
+        let _held = self.hold()?;
+        self.merge_snapshot(tags)?;
+        self.use_tags_of_the_same_name(Some(id))?;
+        let tags: Vec<WithSync<Tag>> = self.load()?;
+        Ok(tags.iter().all(|t| t.entity.id != id))
+    }
+
     /// After the server's full tag list was merged: take the tags that no
     /// longer exist off the tasks still to be pushed, which would be refused
     /// with them, and those with a delete still to be sent off every task.
     pub(crate) fn strip_gone_tags(&self) -> Result<()> {
         let _held = self.hold()?;
+        self.store_forgotten_tags()?;
+        self.use_tags_of_the_same_name(None)?;
         self.strip_deleted_tags()?;
         let tags: Vec<WithSync<Tag>> = self.load()?;
         let known: HashSet<String> = tags.into_iter().map(|t| t.entity.id).collect();

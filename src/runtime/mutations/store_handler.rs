@@ -151,6 +151,7 @@ impl StoreHandler {
             (Direction::Undo, true) => Feedback::Undone {
                 label: entry.label,
                 kept: replay.kept.len(),
+                kept_tag: replay.kept_tag,
             },
             (Direction::Redo, true) => Feedback::Redone(entry.label),
             (Direction::Undo, false) => Feedback::UndoFailed,

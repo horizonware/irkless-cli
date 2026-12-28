@@ -477,6 +477,25 @@ fn ws_remove(ws: &mut WorkspaceData, snap: &EntitySnapshot) {
     }
 }
 
+/// Whether a tag is on a task or has tags under it. Undoing its creation
+/// keeps it then: the tasks and tags the entry made are gone by that time, so
+/// something else has come to use it.
+pub(crate) fn is_tag_in_use(ws: &WorkspaceData, id: &str) -> bool {
+    let is_carried = |task: &Task| task.tags.iter().any(|tag| tag.id == id);
+    let is_under = |tag: &Tag| tag.parent_id.as_deref() == Some(id);
+    ws.tasks.iter().any(is_carried) || ws.tags.iter().any(is_under)
+}
+
+/// The tag that `op` made.
+pub(crate) const fn created_tag(op: &UndoOp) -> Option<&Tag> {
+    match op {
+        UndoOp::Create {
+            after: EntitySnapshot::Tag(tag),
+        } => Some(tag),
+        _ => None,
+    }
+}
+
 /// Apply one entry's ops to an in-memory workspace. Undo reverses op order so
 /// cascades restore parents before children; redo keeps original order.
 pub(crate) fn apply_to_workspace(ws: &mut WorkspaceData, entry: &UndoEntry, dir: Direction) {
@@ -485,6 +504,11 @@ pub(crate) fn apply_to_workspace(ws: &mut WorkspaceData, entry: &UndoEntry, dir:
         ops.reverse();
     }
     for op in ops {
+        if let Some(tag) = created_tag(op)
+            && (dir == Direction::Undo || ws.tags.iter().any(|t| t.id == tag.id))
+        {
+            continue;
+        }
         match (op, dir) {
             (UndoOp::Create { after }, Direction::Undo) => ws_remove(ws, after),
             (UndoOp::Create { after }, Direction::Redo) => ws_put(ws, after),
@@ -513,6 +537,13 @@ pub(crate) fn apply_to_workspace(ws: &mut WorkspaceData, entry: &UndoEntry, dir:
                 for task in &mut ws.tasks {
                     task.tags.retain(|g| g.id != tag.id);
                 }
+            }
+        }
+    }
+    if dir == Direction::Undo {
+        for tag in entry.ops.iter().filter_map(created_tag) {
+            if !is_tag_in_use(ws, &tag.id) {
+                ws.tags.retain(|t| t.id != tag.id);
             }
         }
     }

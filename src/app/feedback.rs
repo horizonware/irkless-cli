@@ -91,6 +91,7 @@ pub(crate) enum Feedback {
     Undone {
         label: String,
         kept: usize,
+        kept_tag: bool,
     },
     Redone(String),
     /// A replay hit a failed write; the reloaded list shows what landed.
@@ -154,7 +155,12 @@ impl Feedback {
             Self::SeriesHasNoRule => "That series has no rule".to_string(),
             Self::NothingToUndo => "Nothing to undo".to_string(),
             Self::NothingToRedo => "Nothing to redo".to_string(),
-            Self::Undone { label, kept } => match kept {
+            Self::Undone {
+                label,
+                kept: 0,
+                kept_tag: true,
+            } => format!("Undo: {label} (kept the new tag: it is in use)"),
+            Self::Undone { label, kept, .. } => match kept {
                 0 => format!("Undo: {label}"),
                 1 => format!("Undo: {label} (kept edited follow-up)"),
                 n => format!("Undo: {label} (kept {n} edited follow-ups)"),

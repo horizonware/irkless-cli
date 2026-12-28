@@ -8,7 +8,7 @@ use crate::core::entity::EntityKind;
 use crate::core::task_options::{follow_up_content_eq, is_follow_up};
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 use crate::store::{Store, StoredEntity};
-use crate::undo::{Direction, EntitySnapshot, UndoOp};
+use crate::undo::{Direction, EntitySnapshot, UndoOp, created_tag, is_tag_in_use};
 
 impl StoreHandler {
     /// Upsert one snapshot into the store, soft-deleted rows included; what
@@ -93,12 +93,12 @@ impl StoreHandler {
     /// Takes the locked store: the sync-race guard checked it under this lock.
     pub(super) fn replay(store: &Store, entry: &crate::undo::UndoEntry, dir: Direction) -> Replay {
         let mut ok = true;
-        let live = match store.load_workspace() {
-            Ok(w) => w.tasks,
+        let (live, live_tags) = match store.load_workspace() {
+            Ok(w) => (w.tasks, w.tags),
             Err(e) => {
                 log::error!("Failed to load the workspace before replay: {e:#}");
                 ok = false;
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         };
         let mut kept = Vec::new();
@@ -107,6 +107,12 @@ impl StoreHandler {
             ops.reverse();
         }
         for op in ops {
+            // Undone last; redone unless the undo kept it, as it is by now.
+            if let Some(tag) = created_tag(op)
+                && (dir == Direction::Undo || live_tags.iter().any(|t| t.id == tag.id))
+            {
+                continue;
+            }
             match (op, dir) {
                 (UndoOp::Create { after }, Direction::Undo) => {
                     if let Some(title) = edited_follow_up(&live, after) {
@@ -175,6 +181,18 @@ impl StoreHandler {
                 (UndoOp::TagLinks { .. }, Direction::Redo) => {}
             }
         }
+        let mut kept_tag = false;
+        if dir == Direction::Undo {
+            for tag in entry.ops.iter().filter_map(created_tag) {
+                match Self::remove_unused_tag(store, &tag.id) {
+                    Ok(removed) => kept_tag |= !removed,
+                    Err(e) => {
+                        log::error!("Failed to undo the creation of a tag: {e:#}");
+                        ok = false;
+                    }
+                }
+            }
+        }
         // Tag edits keep the task-embedded copies quietly in line with the
         // restored tags (no task is dirtied by this).
         if entry.ops.iter().any(|op| match op {
@@ -191,7 +209,18 @@ impl StoreHandler {
             )
             .is_some();
         }
-        Replay { kept, ok }
+        Replay { kept, kept_tag, ok }
+    }
+
+    /// Delete a tag unless something uses it ([`is_tag_in_use`], a saved
+    /// list's rule). Returns whether it is gone.
+    fn remove_unused_tag(store: &Store, id: &str) -> anyhow::Result<bool> {
+        let is_used = is_tag_in_use(&store.load_workspace()?, id)
+            || serde_json::to_string(&store.load_collections()?)?.contains(id);
+        if !is_used {
+            store.mark_deleted::<Tag>(id)?;
+        }
+        Ok(!is_used)
     }
 }
 
@@ -199,6 +228,8 @@ impl StoreHandler {
 /// were edited since their creation (D4), and whether every write landed.
 pub(super) struct Replay {
     pub(super) kept: Vec<String>,
+    /// A created tag stays, since something else uses it by now.
+    pub(super) kept_tag: bool,
     pub(super) ok: bool,
 }
 
