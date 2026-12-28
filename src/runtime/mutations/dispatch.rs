@@ -6,9 +6,10 @@ use super::refusals;
 use super::{HistoryRequest, MutationHandler, QuickAddRequest, task_from_form};
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::MutationOutcome;
+use crate::app::nav::keep_place::Place;
 use crate::app::{App, PendingMutation, ReorderDrop};
 use crate::core::commands::{AreaReorderPatch, ProjectReorderPatch, TaskReorderPatch};
-use crate::core::entity::HasId;
+use crate::core::entity::{EntityKind, HasId};
 use crate::core::sanitize::sanitize_line;
 use crate::undo::Direction;
 use std::time::Instant;
@@ -47,6 +48,8 @@ pub(crate) async fn process_next_mutation_in(
         app.requeue_mutation_front(mutation);
         return false;
     }
+
+    let gone_on = place_gone_on_to(app, &mutation);
 
     let Some(mutation) = run_direct_call(app, handler, ui, mutation).await else {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
@@ -308,11 +311,29 @@ pub(crate) async fn process_next_mutation_in(
             clamp_task_selection(app);
         }
     }
+    if let Some(place) = gone_on {
+        app.return_to_after_own_change(&place);
+    }
     if let (Some(form), Some((kind, id))) = (form, target) {
         form_saves::done(app, form, (kind, &id));
     }
     app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
     true // Mutation handled, continue loop
+}
+
+/// Where the cursor is, if it has left the tasks that `mutation`, which had to
+/// wait, changes: it stays there. On one of them it keeps its row instead, so
+/// the next task moves up to it.
+fn place_gone_on_to(app: &App, mutation: &PendingMutation) -> Option<Place> {
+    let focused = app.focused_task_id()?;
+    let is_about_it = match mutation {
+        PendingMutation::Bulk(_, ids) => ids.contains(&focused),
+        _ => match mutation.target()? {
+            (EntityKind::Tasks, id) => id == focused,
+            _ => return None,
+        },
+    };
+    (!is_about_it).then(|| app.place())
 }
 
 /// Undo/redo, App half: honour the sync-race guard's cooldown, resolve the
@@ -352,11 +373,14 @@ pub(crate) async fn run_history(app: &mut App, handler: &dyn MutationHandler, di
     };
     let Some(entry) = peeked.cloned() else { return };
     let request = HistoryRequest { dir, view, entry };
-    app.apply_outcome(
-        handler
-            .handle_history(&app.mutation_context(), request)
-            .await,
-    );
+    let outcome = handler
+        .handle_history(&app.mutation_context(), request)
+        .await;
+    let place = outcome.landed.is_some().then(|| app.place());
+    app.apply_outcome(outcome);
+    if let Some(place) = place {
+        app.return_to_after_own_change(&place);
+    }
 }
 
 /// Hand a reorder drop to its handler as the matching rank patch, with the row

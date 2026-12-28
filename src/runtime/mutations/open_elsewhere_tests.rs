@@ -595,3 +595,63 @@ async fn a_chord_or_prompt_for_a_task_stays_with_it_when_the_list_moves() {
     assert!(window.stored("beta").await.unwrap().is_waiting_for);
     assert!(!window.stored("gamma").await.unwrap().is_waiting_for);
 }
+
+#[tokio::test]
+async fn undo_and_redo_leave_the_cursor_on_its_task_and_hold_no_key_back() {
+    let mut window = Window::open().await;
+    window.write("ms");
+    window.run().await;
+    window.press(KeyCode::Char('j'));
+    for key in ['z', 'y'] {
+        let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
+        window.app.handle_key(key);
+        window.run().await;
+        assert_eq!(window.app.focused_task_id().as_deref(), Some("gamma"));
+    }
+    // A redo that takes the selected task away: the user's own doing.
+    let mut window = Window::open().await;
+    window.write("ms");
+    window.run().await;
+    for key in ['z', 'y'] {
+        window.app.task_list.state.select(Some(0));
+        let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
+        window.app.handle_key(key);
+        window.run().await;
+    }
+    window.press(KeyCode::Char('f'));
+    window.run().await;
+    assert!(!window.stored("alpha").await.unwrap().is_flagged);
+    assert!(window.app.data.tasks.iter().any(|t| t.is_flagged));
+}
+
+#[tokio::test]
+async fn an_undo_does_not_end_the_wait_for_what_went_by_itself() {
+    let mut window = Window::open().await;
+    window.app.task_list.state.select(Some(1));
+    window.write("f");
+    window.run().await;
+    window.moved_away("beta").await;
+    let undo = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+    window.app.handle_key(undo);
+    window.run().await;
+    window.press(KeyCode::Char('f'));
+    assert!(!window.app.has_pending_mutations());
+}
+
+#[tokio::test]
+async fn a_change_that_had_to_wait_leaves_the_cursor_where_it_has_gone() {
+    for keys in ["msj", "xms"] {
+        let mut window = Window::open().await;
+        window.write(keys);
+        assert_eq!(window.app.focused_task_id().as_deref(), Some("beta"));
+        window.run().await;
+        assert_eq!(window.app.focused_task_id().as_deref(), Some("beta"));
+        window.press(KeyCode::Char('f'));
+        window.run().await;
+    }
+    // Still on it: the next task moves up.
+    let mut window = Window::open().await;
+    window.write("ms");
+    window.run().await;
+    assert_eq!(window.app.focused_task_id().as_deref(), Some("beta"));
+}

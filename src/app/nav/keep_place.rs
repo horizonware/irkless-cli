@@ -193,6 +193,14 @@ impl App {
         }
     }
 
+    /// [`Self::return_to`] after a change of the user's own, such as an undo:
+    /// it holds no key back, and ends no waiting either.
+    pub(crate) fn return_to_after_own_change(&mut self, place: &Place) {
+        let guard = std::mem::take(&mut self.place_guard);
+        self.return_to(place);
+        self.place_guard = guard;
+    }
+
     /// The row of the sidebar item that was selected and `true`, else its
     /// nearest neighbour that is still there.
     fn nearest_sidebar_row(&self, place: &Place) -> Option<(usize, bool)> {
