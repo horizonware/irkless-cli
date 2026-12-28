@@ -284,18 +284,35 @@ fn raw_match_for_haystack(
 ) -> Option<RawMatch> {
     let lowered = haystack.to_lowercase();
     let byte_off = lowered.find(needle)?;
-    let in_haystack_w = UnicodeWidthStr::width(&haystack[..byte_off]) as u16;
-    let screen_x = screen_x_origin + in_haystack_w;
-    if inner_right.is_some_and(|right| screen_x + 2 >= right) {
+    let column = |lowered_at: usize| {
+        let width = UnicodeWidthStr::width(&haystack[..original_offset(haystack, lowered_at)]);
+        screen_x_origin.saturating_add(u16::try_from(width).unwrap_or(u16::MAX))
+    };
+    let screen_x = column(byte_off);
+    if inner_right.is_some_and(|right| screen_x.saturating_add(2) >= right) {
         return None;
     }
     Some(RawMatch {
         target,
         screen_y,
         screen_x_match: screen_x,
-        label_cell_x: screen_x + UnicodeWidthStr::width(needle) as u16,
+        label_cell_x: column(byte_off + needle.len()),
         natural_label: natural_next_char(&lowered, byte_off, needle.len()),
     })
+}
+
+/// Where in `text` that is what lies at `lowered_at` in its lower-case form,
+/// which can be longer or shorter: the start of the character, or for an
+/// offset inside what one character became, its end.
+fn original_offset(text: &str, lowered_at: usize) -> usize {
+    let mut lowered = 0;
+    for (at, c) in text.char_indices() {
+        if lowered >= lowered_at {
+            return at;
+        }
+        lowered += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+    }
+    text.len()
 }
 
 /// Return the 1st char in `haystack` after the match span (`[byte_off,
@@ -552,6 +569,34 @@ mod tests {
             Some(14),
         );
 
+        assert!(raw.is_none());
+    }
+
+    #[test]
+    fn a_match_after_letters_that_grow_in_lower_case_is_where_it_shows() {
+        // The first letter grows by a byte in lower case, the Kelvin sign
+        // shrinks by two; the wide ones don't change.
+        for (title, column) in [
+            ("\u{130}\u{130}\u{130} abc", 4),
+            ("\u{212a}\u{212a} abc", 3),
+            ("\u{8cb7}\u{130} abc", 4),
+        ] {
+            let raw =
+                raw_match_for_haystack(LeapTarget::Task("3".into()), title, "ab", 10, 4, None)
+                    .expect("expected match");
+            assert_eq!(raw.screen_x_match, 10 + column, "{title}");
+            assert_eq!(raw.label_cell_x, 12 + column, "{title}");
+            assert_eq!(raw.natural_label, Some('c'), "{title}");
+        }
+        // The match starts and ends inside one letter of the title.
+        let raw =
+            raw_match_for_haystack(LeapTarget::Task("3".into()), "x\u{130}y", "xi", 10, 4, None)
+                .expect("expected match");
+        assert_eq!((raw.screen_x_match, raw.label_cell_x), (10, 12));
+        // Far past the edge of any screen.
+        let title = format!("{} ab", "x".repeat(70_000));
+        let raw =
+            raw_match_for_haystack(LeapTarget::Task("3".into()), &title, "ab", 10, 4, Some(80));
         assert!(raw.is_none());
     }
 
