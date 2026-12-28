@@ -304,6 +304,8 @@ pub(crate) struct HistoryRequest {
     pub(crate) entry: crate::undo::UndoEntry,
     /// Whether it may (still) wait for another process that is pushing.
     pub(crate) may_wait_elsewhere: bool,
+    /// The tags an undo in this window took away, which its tasks may need.
+    pub(crate) undone_tags: Vec<crate::models::Tag>,
 }
 
 /// A quick-add batch with its ranks, placed App-side: the ranks depend on

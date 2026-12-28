@@ -19,6 +19,7 @@ use crate::app::{
     TaskFormField, TaskFormState,
 };
 use crate::core::capture::{self, ActiveSigil, CaptureTarget, ParsedCapture, TagRef, TargetKind};
+use crate::core::commands::{TagRefusal, validate_tag};
 use crate::core::gtd::GtdStatus;
 use crate::models::Tag;
 
@@ -281,6 +282,10 @@ impl App {
     /// Turn the parsed line into a task. A line with no title (empty, or pure
     /// control syntax) closes without creating anything.
     fn commit_capture(&mut self) {
+        if let Some(refusal) = self.refused_capture_tag() {
+            self.undo.feedback = Some(format!("Tag: {}", refusal.message()));
+            return;
+        }
         let Some(state) = self.modals.capture.take() else {
             self.input_mode = InputMode::Normal;
             return;
@@ -292,6 +297,15 @@ impl App {
         self.build_location_items();
         let form = self.capture_form(&state);
         self.enqueue_mutation(PendingMutation::CreateTask(form));
+    }
+
+    /// Why a new tag on the line can't be made.
+    fn refused_capture_tag(&self) -> Option<TagRefusal> {
+        let state = self.modals.capture.as_ref()?;
+        state.parsed.tags.iter().find_map(|tag| match tag {
+            TagRef::New(name) => validate_tag(&[], None, name, None).err(),
+            TagRef::Existing(_) => None,
+        })
     }
 
     fn capture_form(&self, state: &CaptureState) -> TaskFormState {
@@ -352,8 +366,7 @@ impl App {
     }
 
     /// Resolve the line's tags, minting a real `Tag` for each name that had no
-    /// match. This is the only place new tags come into being, which is what
-    /// makes Esc leave nothing behind.
+    /// match. It is saved with the task, so Esc leaves nothing behind.
     fn capture_tags(&self, state: &CaptureState) -> Vec<Tag> {
         state
             .parsed
@@ -361,7 +374,7 @@ impl App {
             .iter()
             .filter_map(|reference| match reference {
                 TagRef::Existing(index) => self.data.tags.get(*index).cloned(),
-                TagRef::New(name) => Some(Tag::new_local(name.clone())),
+                TagRef::New(name) => Some(Tag::typed(name.clone())),
             })
             .collect()
     }

@@ -126,6 +126,7 @@ impl StoreHandler {
             view,
             entry,
             may_wait_elsewhere,
+            undone_tags,
         } = request;
         let store = self.store.lock().await;
         let _held = match store.hold() {
@@ -136,6 +137,7 @@ impl StoreHandler {
         let elsewhere = gate.is_up_elsewhere();
         if crate::undo::referenced_ids(&entry)
             .iter()
+            .chain(&crate::undo::remade_ids(&entry, &undone_tags))
             .any(|(kind, id)| Self::push_may_include(&store, elsewhere, *kind, id))
         {
             if elsewhere && !may_wait_elsewhere {
@@ -165,15 +167,11 @@ impl StoreHandler {
         }
 
         gate.thank();
-        let replay = Self::replay(&store, &entry, dir);
+        let replay = Self::replay(&store, &entry, dir, &undone_tags);
         // A partial replay changed the store too: show what landed.
         let workspace = Self::log_store_result("reload after undo", store.load_workspace());
         let feedback = match (dir, replay.ok) {
-            (Direction::Undo, true) => Feedback::Undone {
-                label: entry.label,
-                kept: replay.kept.len(),
-            },
-            (Direction::Redo, true) => Feedback::Redone(entry.label),
+            (_, true) => Feedback::replayed(dir, entry.label, &replay.notes),
             (Direction::Undo, false) => Feedback::UndoFailed,
             (Direction::Redo, false) => Feedback::RedoFailed,
         };
@@ -183,7 +181,11 @@ impl StoreHandler {
                 workspace,
                 rebuild_sidebar: true,
             }),
-            history: replay.ok.then_some(HistoryStep { dir, view }),
+            history: replay.ok.then_some(HistoryStep {
+                dir,
+                view,
+                undone_tags: replay.notes.undone_tags,
+            }),
             feedback: Some(feedback),
             ..MutationOutcome::default()
         }

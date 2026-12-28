@@ -11,7 +11,7 @@ use super::{App, PendingMutation};
 use crate::core::attachments::AttachParent;
 use crate::core::entity::EntityKind;
 use crate::core::workspace::WorkspaceData;
-use crate::models::{Attachment, Collection, Plan, Task};
+use crate::models::{Attachment, Collection, Plan, Tag, Task};
 use crate::undo::{Direction, UndoOp};
 use std::time::{Duration, Instant};
 
@@ -51,6 +51,8 @@ pub(crate) struct HistoryStep {
     pub(crate) dir: Direction,
     /// The view whose stack the entry came from.
     pub(crate) view: String,
+    /// The tags the undo took away with the entry that made them.
+    pub(crate) undone_tags: Vec<Tag>,
 }
 
 /// An undo/redo to retry once the in-flight push has cleared.
@@ -191,7 +193,14 @@ impl App {
                 self.rebuild_sidebar();
             }
         }
-        if let Some(HistoryStep { dir, view }) = history {
+        self.undo.history.forget_undone_tags(&self.data.tags);
+        if let Some(HistoryStep {
+            dir,
+            view,
+            undone_tags,
+        }) = history
+        {
+            self.undo.history.note_undone_tags(undone_tags);
             match dir {
                 Direction::Undo => self.undo.history.commit_undo(&view),
                 Direction::Redo => self.undo.history.commit_redo(&view),

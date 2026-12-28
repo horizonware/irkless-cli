@@ -6,7 +6,7 @@ use chrono::{NaiveDate, Utc};
 use edtui::{EditorEventHandler, EditorState};
 
 use crate::app::{SidebarItem, forms::follow_up, repeat};
-use crate::core::commands::{TaskEditLocation, TaskEditPatch};
+use crate::core::commands::{TagRefusal, TaskEditLocation, TaskEditPatch, tag_named, validate_tag};
 use crate::core::gtd::GtdStatus;
 use crate::models::{Tag, Task};
 
@@ -93,6 +93,17 @@ pub(crate) struct TaskFormState {
 }
 
 impl TaskFormState {
+    /// Put a new tag with the typed name on the task, unless it has one of
+    /// that name. It is saved with the form.
+    pub(crate) fn add_typed_tag(&mut self) -> Result<(), TagRefusal> {
+        let name = self.tag_input.trim();
+        validate_tag(&[], None, name, None)?;
+        if tag_named(&self.selected_tags, name).is_none() {
+            self.selected_tags.push(Tag::typed(name.to_string()));
+        }
+        Ok(())
+    }
+
     /// The form to edit `task`, given every tag and how many locations there
     /// are to pick from.
     pub(crate) fn to_edit(task: &Task, tags: Vec<Tag>, locations: usize) -> Self {

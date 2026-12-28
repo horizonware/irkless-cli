@@ -373,11 +373,13 @@ pub(crate) async fn run_history(app: &mut App, handler: &dyn MutationHandler, di
     };
     let Some(entry) = peeked.cloned() else { return };
     let quitting = app.loop_flags.should_quit;
+    app.undo.history.forget_undone_tags(&app.data.tags);
     let request = HistoryRequest {
         dir,
         view,
         entry,
         may_wait_elsewhere: app.undo.elsewhere.is_allowed(Instant::now(), quitting),
+        undone_tags: app.undo.history.undone_tags().to_vec(),
     };
     let outcome = handler
         .handle_history(&app.mutation_context(), request)

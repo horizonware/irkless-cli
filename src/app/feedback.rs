@@ -4,6 +4,7 @@
 
 use crate::core::recurrence::NOT_UNDOABLE;
 use crate::core::status_groups::GroupMove;
+use crate::undo::{Direction, ReplayNotes};
 
 /// Status-line text for a local write that failed. Nothing was applied, so
 /// it says so; the detail goes to the log file, not over the TUI.
@@ -94,6 +95,7 @@ pub(crate) enum Feedback {
     Undone {
         label: String,
         kept: usize,
+        kept_tag: bool,
     },
     Redone(String),
     /// An undo (or redo) that waited too long for another process.
@@ -101,12 +103,30 @@ pub(crate) enum Feedback {
         undo: bool,
         label: String,
     },
+    /// An undo or redo that brought a task back, but not a tag it had.
+    ReplayedWithoutTag(String),
     /// A replay hit a failed write; the reloaded list shows what landed.
     UndoFailed,
     RedoFailed,
 }
 
 impl Feedback {
+    /// An undo or redo of `label` that landed.
+    pub(crate) fn replayed(dir: Direction, label: String, notes: &ReplayNotes) -> Self {
+        let done = match dir {
+            Direction::Undo => Self::Undone {
+                label,
+                kept: notes.kept,
+                kept_tag: notes.kept_tag,
+            },
+            Direction::Redo => Self::Redone(label),
+        };
+        if notes.lost_tag {
+            return Self::ReplayedWithoutTag(done.text());
+        }
+        done
+    }
+
     /// The status-line words.
     pub(crate) fn text(&self) -> String {
         match self {
@@ -162,11 +182,17 @@ impl Feedback {
             Self::SeriesHasNoRule => "That series has no rule".to_string(),
             Self::NothingToUndo => "Nothing to undo".to_string(),
             Self::NothingToRedo => "Nothing to redo".to_string(),
-            Self::Undone { label, kept } => match kept {
+            Self::Undone {
+                label,
+                kept: 0,
+                kept_tag: true,
+            } => format!("Undo: {label} (kept the new tag: it is in use)"),
+            Self::Undone { label, kept, .. } => match kept {
                 0 => format!("Undo: {label}"),
                 1 => format!("Undo: {label} (kept edited follow-up)"),
                 n => format!("Undo: {label} (kept {n} edited follow-ups)"),
             },
+            Self::ReplayedWithoutTag(done) => format!("{done} (without a tag that is gone)"),
             Self::Redone(label) => format!("Redo: {label}"),
             Self::HistoryGivenUp { undo, label } => {
                 let what = if *undo { "undone" } else { "redone" };

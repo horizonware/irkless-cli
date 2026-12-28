@@ -17,7 +17,6 @@ use crate::app::{
     App, CalendarTarget, InputMode, MoveTarget, PendingMutation, TaskFormField, TaskFormState,
 };
 use crate::core::nl_date::{self, DateInput};
-use crate::models::Tag;
 
 impl TaskFormState {
     /// Whether `field` is on this form: the subtask completion option only
@@ -409,9 +408,11 @@ impl App {
                         if !form.selected_tags.iter().any(|t| t.id == tag.id) {
                             form.selected_tags.push(tag);
                         }
-                    } else if !form.tag_input.is_empty() {
-                        let new_tag = Tag::new_local(form.tag_input.clone());
-                        form.selected_tags.push(new_tag);
+                    } else if !form.tag_input.is_empty()
+                        && let Err(refusal) = form.add_typed_tag()
+                    {
+                        self.undo.feedback = Some(format!("Tag: {}", refusal.message()));
+                        return true;
                     }
                     form.tag_input.clear();
                     form.tag_input_cursor = 0;
