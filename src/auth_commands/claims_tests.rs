@@ -32,3 +32,25 @@ fn data_left_on_the_shelf_says_how_to_be_asked_again() {
     assert!(waiting.contains("comes back"), "{waiting}");
     assert_eq!(not_in_use_yet(&claim(true), 1, &settled), None);
 }
+
+#[test]
+fn data_is_not_moved_for_an_account_that_was_replaced_meanwhile() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let data = AccountData::in_root(dir.path());
+    let state = dir.path().join("data/dev/sync_state.json");
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let bob = Account {
+        id: "bob",
+        email: "bob@example.com",
+        also: "bob@example.com",
+    };
+    let settle = |replaced: bool| {
+        let never = |_: &str| unreachable!("nothing to ask");
+        settle_claims(&data, &bob, None, Asking::Never, || replaced, never)
+    };
+    let refused = settle(true).unwrap_err();
+    assert!(refused.to_string().contains("signed this profile in"));
+    assert!(!state.exists());
+    settle(false).unwrap();
+    assert!(state.exists());
+}

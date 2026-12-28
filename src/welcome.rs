@@ -50,7 +50,7 @@ pub(crate) async fn show_first_run(
     token_dir: Option<&Path>,
     simulate: bool,
 ) -> Result<bool> {
-    let mut cfg = config::load_config(data_dir);
+    let cfg = config::load_config(data_dir);
     if cfg.first_run_completed && !simulate {
         return Ok(false);
     }
@@ -62,8 +62,10 @@ pub(crate) async fn show_first_run(
     run_overlay_loop(terminal, input, &checks)?;
 
     if !simulate {
-        cfg.first_run_completed = true;
-        config::save_config(data_dir, &cfg);
+        // Not worth stopping for: it is shown once more then.
+        if let Err(e) = config::update_config(data_dir, |cfg| cfg.first_run_completed = true) {
+            log::warn!("Failed to save that the first run is over: {e:#}");
+        }
     }
     Ok(true)
 }

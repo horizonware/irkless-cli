@@ -20,6 +20,7 @@ use std::time::SystemTime;
 
 use super::whose::same_email;
 use crate::core::sync_metadata::PersistentSyncState;
+use crate::file_lock::FileLock;
 
 pub(super) const STATE_FILE: &str = "sync_state.json";
 
@@ -78,6 +79,7 @@ struct Owner {
 #[derive(Debug)]
 struct Opened {
     data_dir: PathBuf,
+    files: FileLock,
     owner: OnceLock<Owner>,
     /// See [`OwnerGuard::expect`].
     expected: OnceLock<String>,
@@ -92,6 +94,7 @@ impl OwnerGuard {
         let state = read_state(data_dir).ok().flatten().unwrap_or_default();
         Self(Arc::new(Opened {
             data_dir: data_dir.to_path_buf(),
+            files: FileLock::of_data(data_dir),
             owner: state
                 .owner
                 .map(|id| Owner {
@@ -147,6 +150,8 @@ impl OwnerGuard {
         if self.0.lost.load(Ordering::Relaxed) {
             return Err(OtherOwner.into());
         }
+        // Not in the middle of a move.
+        let _held = self.0.files.hold()?;
         let found = read_state(&self.0.data_dir)?;
         let ours = match (self.owner(), found) {
             // Moved away.
@@ -163,7 +168,12 @@ impl OwnerGuard {
         Err(OtherOwner.into())
     }
 
+    /// Never waits for another process: while one uses the files, this is what
+    /// the last look said.
     pub(crate) fn is_lost(&self) -> bool {
+        let Ok(Some(_held)) = self.0.files.hold_now() else {
+            return self.0.lost.load(Ordering::Relaxed);
+        };
         self.check()
             .is_err_and(|e| e.downcast_ref::<OtherOwner>().is_some())
     }

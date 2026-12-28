@@ -31,6 +31,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::fs_security::ensure_private_dir;
+
 /// How long one holder may keep a lock before a write is given up. Then it is
 /// stuck, and nobody waits that long for it again.
 pub(crate) const WAIT: Duration = Duration::from_secs(3);
@@ -132,6 +134,11 @@ impl FileLock {
     fn at(dir: &Path, name: &str) -> Self {
         static ALL: OnceLock<Mutex<HashMap<PathBuf, FileLock>>> = OnceLock::new();
         // Two ways to spell the folder are one lock.
+        if !dir.exists() {
+            // Else it would be spelled otherwise once it exists. If it can't
+            // be made, whoever needs it says so.
+            let _ = ensure_private_dir(dir);
+        }
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         let path = dir.join(name);
         let mut all = ALL
@@ -196,13 +203,19 @@ impl FileLock {
     /// rule. The error is [`Busy`].
     pub(crate) fn hold(&self) -> Result<Held> {
         loop {
-            if let Some(held) = self.try_hold() {
+            if let Some(held) = self.hold_now()? {
                 return Ok(held);
             }
-            if self.is_stuck() {
-                return Err(Busy.into());
-            }
             std::thread::sleep(STEP);
+        }
+    }
+
+    /// Take the lock without waiting. `None`: it is taken; try again a little
+    /// later. The error is [`Busy`]: that has gone on for too long.
+    pub(crate) fn hold_now(&self) -> Result<Option<Held>> {
+        match self.try_hold() {
+            None if self.is_stuck() => Err(Busy.into()),
+            held => Ok(held),
         }
     }
 

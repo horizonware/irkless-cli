@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::environment::Environment;
+use crate::file_lock::FileLock;
 use crate::fs_security::{
     ensure_private_dir, open_private_dir, replace_private_file, set_private_file_permissions,
 };
@@ -101,6 +102,7 @@ pub(crate) fn resolve_profile(slug: &str, cli_env: Option<Environment>) -> Resul
         }
     }
 
+    sweep_temps(&profile_root);
     let config = load_profile_config(&profile_root)?;
     let environment = cli_env.or(config.environment).unwrap_or(Environment::Prod);
     migrate_flat_profile_data(
@@ -108,7 +110,7 @@ pub(crate) fn resolve_profile(slug: &str, cli_env: Option<Environment>) -> Resul
         config.environment.unwrap_or(Environment::Prod),
     )?;
     let data_dir = profile_data_dir(&profile_root, environment);
-    open_private_dir(&data_dir)
+    open_data_dir(&data_dir)
         .with_context(|| format!("Failed to create profile data dir: {}", data_dir.display()))?;
 
     Ok(ResolvedProfile {
@@ -152,7 +154,31 @@ pub(crate) fn create_profile_interactive(
     resolve_profile(&config.slug, cli_env)
 }
 
+/// Remove what crashed writes of the profile's files left.
+fn sweep_temps(profile_root: &Path) {
+    let all = [Environment::Prod, Environment::Qa, Environment::Dev];
+    let sessions = all.map(|env| format!("auth.{}.json", env.label()));
+    let mut names: Vec<&str> = sessions.iter().map(String::as_str).collect();
+    names.push(PROFILE_FILE);
+    crate::fs_security::sweep_old_temps(profile_root, &names);
+}
+
+/// It may be missing because another process is just moving it.
+fn open_data_dir(data_dir: &Path) -> Result<()> {
+    let _held = if data_dir.exists() {
+        None
+    } else {
+        Some(FileLock::of_data(data_dir).hold()?)
+    };
+    open_private_dir(data_dir)
+}
+
 fn create_default_profile_at(profile_root: &Path) -> Result<()> {
+    let _held = FileLock::of_profile(profile_root).hold()?;
+    // Another process may have been first.
+    if profile_root.join(PROFILE_FILE).exists() {
+        return Ok(());
+    }
     ensure_private_dir(&profile_root.join("data")).with_context(|| {
         format!(
             "Failed to create default profile dir: {}",
@@ -178,7 +204,18 @@ pub(crate) fn load_profile_config(profile_root: &Path) -> Result<ProfileConfig> 
     Ok(config)
 }
 
-pub(crate) fn save_profile_config(profile_root: &Path, config: &ProfileConfig) -> Result<()> {
+/// Change `profile.json` as it is now.
+pub(crate) fn update_profile_config(
+    profile_root: &Path,
+    change: impl FnOnce(&mut ProfileConfig),
+) -> Result<()> {
+    let _held = FileLock::of_profile(profile_root).hold()?;
+    let mut config = load_profile_config(profile_root)?;
+    change(&mut config);
+    save_profile_config(profile_root, &config)
+}
+
+fn save_profile_config(profile_root: &Path, config: &ProfileConfig) -> Result<()> {
     ensure_private_dir(profile_root)
         .with_context(|| format!("Failed to create profile dir: {}", profile_root.display()))?;
     let json = serde_json::to_string_pretty(config)?;
@@ -191,17 +228,30 @@ pub(crate) fn save_profile_config(profile_root: &Path, config: &ProfileConfig) -
 
 fn unique_profile_root(base_slug: &str) -> Result<PathBuf> {
     let root = profiles_dir()?;
-    let mut candidate = root.join(base_slug);
-    if !candidate.exists() {
-        return Ok(candidate);
-    }
-    for n in 2.. {
-        candidate = root.join(format!("{base_slug}-{n}"));
-        if !candidate.exists() {
-            return Ok(candidate);
+    ensure_private_dir(&root)?;
+    free_dir(&root, base_slug)
+}
+
+/// Create the directory `name`, or `name-2` and so on: only this caller gets
+/// it, whoever else asks at the same time.
+fn free_dir(root: &Path, name: &str) -> Result<PathBuf> {
+    let mut candidate = root.join(name);
+    let mut n = 2;
+    loop {
+        match fs::create_dir(&candidate) {
+            Ok(()) => {
+                ensure_private_dir(&candidate)?;
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                candidate = root.join(format!("{name}-{n}"));
+                n += 1;
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to create {}", candidate.display()));
+            }
         }
     }
-    unreachable!()
 }
 
 fn validate_profile_slug(slug: &str) -> Result<()> {
@@ -269,6 +319,12 @@ pub(crate) fn profile_data_dir(profile_root: &Path, env: Environment) -> PathBuf
     profile_root.join("data").join(env.label())
 }
 
+fn files_in(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = fs::read_dir(dir)?.filter_map(std::result::Result::ok);
+    let paths = entries.map(|entry| entry.path());
+    Ok(paths.filter(|path| path.is_file()).collect())
+}
+
 /// Move a pre-segmentation `data/*.json` cache into `data/<env>/`.
 ///
 /// `env` is the profile's *configured* environment (prod when unset), never the
@@ -281,15 +337,14 @@ fn migrate_flat_profile_data(profile_root: &Path, env: Environment) -> Result<()
     if !flat.exists() {
         return Ok(());
     }
-    let stragglers: Vec<PathBuf> = fs::read_dir(&flat)?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-        .collect();
-    if stragglers.is_empty() {
+    if files_in(&flat)?.is_empty() {
         return Ok(());
     }
 
+    let _profile = FileLock::of_profile(profile_root).hold()?;
+    let _data = FileLock::of_data(&profile_data_dir(profile_root, env)).hold()?;
+    // Another process may have moved them by now.
+    let stragglers = files_in(&flat)?;
     let target = profile_data_dir(profile_root, env);
     ensure_private_dir(&target)?;
     for path in stragglers {
@@ -319,6 +374,33 @@ mod tests {
         assert_eq!(slugify("Account 2"), "account-2");
         assert_eq!(slugify("  Local-only!  "), "local-only");
         assert_eq!(slugify("..."), "profile");
+    }
+
+    #[test]
+    fn a_free_directory_goes_to_one_caller_only() {
+        let root = tempfile::TempDir::new().unwrap();
+        let got: std::collections::HashSet<PathBuf> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| free_dir(root.path(), "work").unwrap()))
+                .collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(got.len(), 8);
+    }
+
+    #[test]
+    fn changes_to_the_config_at_once_are_all_kept() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut config = ProfileConfig::default_profile();
+        config.name = String::from("n");
+        save_profile_config(dir.path(), &config).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| update_profile_config(dir.path(), |c| c.name.push('x')).unwrap());
+            }
+        });
+        let name = load_profile_config(dir.path()).unwrap().name;
+        assert_eq!(name, "nxxxxxxxx");
     }
 
     #[test]

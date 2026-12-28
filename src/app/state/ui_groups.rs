@@ -163,6 +163,33 @@ pub(crate) struct LoopFlags {
     pub needs_clear: bool,
 }
 
+/// What this window keeps in `workspace.json` and `config.json`.
+pub(crate) struct SavedUi {
+    /// As last loaded or saved here: tells what this window has changed.
+    pub workspace: crate::config::WorkspaceState,
+    pub workspace_due: bool,
+    pub theme_due: bool,
+}
+
+impl SavedUi {
+    pub(crate) const fn loaded(workspace: crate::config::WorkspaceState) -> Self {
+        Self {
+            workspace,
+            workspace_due: false,
+            theme_due: false,
+        }
+    }
+
+    pub(crate) const fn is_due(&self) -> bool {
+        self.workspace_due || self.theme_due
+    }
+
+    pub(crate) const fn done(&mut self) {
+        self.workspace_due = false;
+        self.theme_due = false;
+    }
+}
+
 /// Sync-service state the UI reads: the status line, plus the rank gate.
 pub(crate) struct SyncUi {
     pub status: SyncStatus,

@@ -182,7 +182,7 @@ impl Batch<'_> {
         Ok(())
     }
 
-    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    #[cfg_attr(not(test), allow(clippy::unused_self, unused_variables))]
     fn swap_in(&self, p: &Prepared, temp: PrivateTemp) -> Result<()> {
         #[cfg(test)]
         if self.fail_rename_of == Some(p.kind) {

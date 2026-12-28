@@ -170,6 +170,7 @@ pub(crate) struct App {
     pub input_mode: InputMode,
 
     pub data_dir: Option<PathBuf>,
+    pub saved_ui: SavedUi,
     pub profile: ProfileUiState,
     pub sync: SyncUi,
     pub pending_mutations: PendingMutations,

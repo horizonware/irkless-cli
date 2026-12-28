@@ -16,7 +16,7 @@ mod claims;
 mod own_data;
 mod sign_out;
 pub(crate) use claims::Asking;
-pub(crate) use own_data::{check_shown_data, expected_email, note_signs, settle_account};
+pub(crate) use own_data::{note_signs, open_shown_store, settle_account};
 pub(crate) use sign_out::handle_logout;
 
 pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bool) -> Result<()> {
@@ -77,11 +77,7 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
 
     match client.login(&email, &password, env).await {
         Ok(()) => {
-            if profile.config.username.as_deref() != Some(email.as_str()) {
-                let mut config = profile.config.clone();
-                config.username = Some(email.clone());
-                profile::save_profile_config(&profile.root_dir, &config)?;
-            }
+            save_username(profile, &client, &email)?;
             println!("\n✓ Login successful! Token saved.");
             let asking = if credential_stdin {
                 Asking::Never
@@ -104,6 +100,15 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
             Err(e)
         }
     }
+}
+
+/// The username is that of the last sign-in, like the stored session.
+fn save_username(profile: &ResolvedProfile, client: &Client, email: &str) -> Result<()> {
+    profile::update_profile_config(&profile.root_dir, |config| {
+        if !client.is_replaced() {
+            config.username = Some(email.to_string());
+        }
+    })
 }
 
 pub(crate) async fn handle_status(profile: &ResolvedProfile) -> Result<()> {

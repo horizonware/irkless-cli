@@ -10,7 +10,7 @@ use crate::api::wire::SyncData;
 use crate::api::{Client, MockData};
 use crate::app::{AccountMode, App, ProfileUiState, SyncStatus};
 use crate::auth_commands::{
-    Asking, authenticate_client, check_shown_data, expected_email, note_signs, settle_account,
+    Asking, authenticate_client, note_signs, open_shown_store, settle_account,
 };
 use crate::core::account::AccountStanding;
 use crate::core::workspace::WorkspaceData;
@@ -30,11 +30,7 @@ pub(crate) async fn run_tui(
     simulate_first_run: bool,
 ) -> Result<()> {
     if offline_override || profile.is_offline() {
-        check_shown_data(profile)?;
-        let store = open_store(profile)?;
-        if let Some(email) = expected_email(profile) {
-            store.lock().await.expect_owner(email);
-        }
+        let store = shared(profile, open_shown_store(profile)?)?;
         return run_tui_offline(profile, &store, offline_override, simulate_first_run).await;
     }
     note_signs(profile)?;
@@ -45,20 +41,19 @@ pub(crate) async fn run_tui(
     } else {
         Asking::Once
     };
-    let mut settled = settle_account(profile, &client, asking).await?;
+    let settled = settle_account(profile, &client, asking).await?;
     if let Some(notice) = &settled.notice {
         // Stays readable in the shell after the app has closed.
         eprintln!("{notice}");
     }
-    let store = open_store(profile)?;
+    let store = shared(profile, Store::new_at(profile.data_dir.clone())?)?;
     {
         let store = store.lock().await;
         store.require_owner(&settled.account_id)?;
         // Before the full fetch, which merges into these files.
         load_cache(&store)?;
     }
-    let snapshot = settled.snapshot.take();
-    let account = match fetch_and_cache_workspace(profile, &store, &client, snapshot).await? {
+    let account = match fetch_and_cache_workspace(profile, &store, &client).await? {
         // The 402 gate refused the startup fetch: boot from the cache.
         Some(refused) => refused,
         None => initial_account_standing(&client).await,
@@ -89,8 +84,7 @@ pub(crate) async fn run_tui(
     ran
 }
 
-fn open_store(profile: &ResolvedProfile) -> Result<Arc<Mutex<Store>>> {
-    let mut store = Store::new_at(profile.data_dir.clone())?;
+fn shared(profile: &ResolvedProfile, mut store: Store) -> Result<Arc<Mutex<Store>>> {
     // Trash retention: server header (from a previous probe) → config → 30.
     let cfg = config::load_config(&profile.data_dir);
     store.resolve_trash_retention_days(cfg.trash_retention_days)?;
@@ -218,15 +212,10 @@ async fn fetch_and_cache_workspace(
     profile: &ResolvedProfile,
     store: &Arc<Mutex<Store>>,
     client: &Client,
-    fetched: Option<SyncData>,
 ) -> Result<Option<AccountStanding>> {
     let env = &profile.environment;
     info!("Fetching data from API...");
-    let answer = match fetched {
-        Some(sync_data) => Ok(sync_data),
-        None => sync::RemoteSyncApi::fetch_full_snapshot(client).await,
-    };
-    let sync_data = match answer {
+    let sync_data = match sync::RemoteSyncApi::fetch_full_snapshot(client).await {
         Ok(sync_data) => sync_data,
         Err(e) => {
             if let Some(standing) = crate::api::account_refusal(&e, true) {

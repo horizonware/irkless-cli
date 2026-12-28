@@ -94,7 +94,7 @@ impl AccountData {
     }
 
     /// One lock for the data here and on the shelf.
-    fn hold(&self) -> Result<Held> {
+    pub(crate) fn hold(&self) -> Result<Held> {
         FileLock::of_data(&self.live).hold()
     }
 

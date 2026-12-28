@@ -12,6 +12,7 @@ use crate::api::wire::SyncData;
 use crate::api::{Client, account_refusal};
 use crate::core::sanitize::sanitize_line;
 use crate::profile::ResolvedProfile;
+use crate::store::Store;
 use crate::store::accounts::{Account, AccountData, PutAway, Question, Settled, Shown};
 use crate::sync::RemoteSyncApi;
 
@@ -20,8 +21,6 @@ pub(crate) struct Settlement {
     pub account_id: String,
     /// What the user has to know about it.
     pub notice: Option<String>,
-    /// The account's full snapshot, if telling whose the data is took one.
-    pub snapshot: Option<SyncData>,
 }
 
 /// Write down what tells whose the data is, before a sign-in replaces it.
@@ -34,12 +33,6 @@ pub(crate) fn note_signs(profile: &ResolvedProfile) -> Result<()> {
 fn session_email(profile: &ResolvedProfile) -> Option<String> {
     let session = load_auth_session_at(&profile.root_dir, &profile.environment);
     Some(session.ok()??.email)
-}
-
-/// Whose the data is for all that is known offline, for a window that opens
-/// it before an owner is recorded.
-pub(crate) fn expected_email(profile: &ResolvedProfile) -> Option<String> {
-    session_email(profile).or_else(|| profile.config.username.clone())
 }
 
 /// Ask the server which account `client` is signed in to, and make the
@@ -81,11 +74,17 @@ pub(crate) async fn settle_account(
         },
     };
     let ids = snapshot.as_ref().map(row_ids);
-    let (settled, told) = settle_claims(&data, &account, ids.as_ref(), asking.at_terminal(), ask)?;
+    let (settled, told) = settle_claims(
+        &data,
+        &account,
+        ids.as_ref(),
+        asking.at_terminal(),
+        || client.is_replaced(),
+        ask,
+    )?;
     Ok(Settlement {
         notice: notice(&settled, told, email),
         account_id: user.id,
-        snapshot,
     })
 }
 
@@ -102,22 +101,36 @@ fn row_ids(snapshot: &SyncData) -> HashSet<String> {
         .collect()
 }
 
+/// Open the store without asking the server whose data it is.
+pub(crate) fn open_shown_store(profile: &ResolvedProfile) -> Result<Store> {
+    // Until it is open, a sign-in elsewhere must not put other data there.
+    let _held = AccountData::of(profile).hold()?;
+    let email = session_email(profile);
+    check_shown_data(profile, email.as_deref())?;
+    let store = Store::new_at(profile.data_dir.clone())?;
+    // Whose it is for all that is known offline, if no owner is recorded.
+    if let Some(email) = email.or_else(|| profile.config.username.clone()) {
+        store.expect_owner(email);
+    }
+    Ok(store)
+}
+
 /// Fails if the profile is signed in to one account while its data is still
 /// another's, or may be. That is so after a sign-in that couldn't reach the
 /// server again, until the first sync that can.
-pub(crate) fn check_shown_data(profile: &ResolvedProfile) -> Result<()> {
+fn check_shown_data(profile: &ResolvedProfile, signed_in: Option<&str>) -> Result<()> {
     if profile.is_offline() {
         return Ok(());
     }
-    let Some(email) = session_email(profile) else {
+    let Some(email) = signed_in else {
         return Ok(());
     };
-    let whose = match AccountData::of(profile).may_show(&email)? {
+    let whose = match AccountData::of(profile).may_show(email)? {
         Shown::Yes => return Ok(()),
         Shown::BelongsTo(owner) => format!("belongs to {}", sanitize_line(&owner)),
         Shown::Unclear => "may be another account's".to_string(),
     };
-    let email = sanitize_line(&email);
+    let email = sanitize_line(email);
     let way_out = if profile.data_dir.is_symlink() {
         format!(
             "{} is a link, so irkless can't set the data aside. Make a separate profile for \

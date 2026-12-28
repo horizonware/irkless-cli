@@ -76,6 +76,7 @@ async fn run_until_quit<W: io::Write>(
         }
 
         app.sync.look_at_owner_again();
+        app.save_ui();
         // --- Check for sync events (non-blocking) ---
         // Before the draw: what an event says is on screen before a key can
         // quit the app.
@@ -124,7 +125,7 @@ async fn run_until_quit<W: io::Write>(
         }
 
         if app.loop_flags.should_quit {
-            if !app.has_pending_mutations() {
+            if !app.has_pending_mutations() && !app.saved_ui.is_due() {
                 leave_exit_note(app);
                 return Ok(());
             }

@@ -1,7 +1,7 @@
 //! The question about data that was last used by the signed-in account, but
 //! has nothing in common with it any more (`store::accounts::claims`).
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use log::warn;
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
@@ -32,12 +32,15 @@ impl Asking {
 }
 
 /// [`AccountData::settle`], after asking about what the user has to decide.
-/// Also what to tell them about it.
+/// Also what to tell them about it. `replaced`: whether another process has
+/// signed in to another account since; then this one's data must not come
+/// back.
 pub(super) fn settle_claims(
     data: &AccountData,
     account: &Account<'_>,
     server: Option<&HashSet<String>>,
     asking: Asking,
+    replaced: impl Fn() -> bool,
     mut confirm: impl FnMut(&str) -> bool,
 ) -> Result<(Settled, Vec<String>)> {
     let claims = match server {
@@ -49,6 +52,9 @@ pub(super) fn settle_claims(
     for claim in claims {
         if adopted.is_none() && asking != Asking::Never && confirm(&question(&claim, account.email))
         {
+            // The answer may have taken a while.
+            let _held = data.hold()?;
+            ensure!(!replaced(), SIGNED_IN_ELSEWHERE);
             let left = AccountData::adopt(&claim, account)?;
             adopted = Some((claim, left));
         } else if !claim.live {
@@ -56,12 +62,19 @@ pub(super) fn settle_claims(
             told.push(stays(&claim));
         }
     }
-    let settled = data.settle(account, server)?;
+    let settled = {
+        let _held = data.hold()?;
+        ensure!(!replaced(), SIGNED_IN_ELSEWHERE);
+        data.settle(account, server)?
+    };
     if let Some((claim, left)) = adopted {
         told.extend(not_in_use_yet(&claim, left, &settled));
     }
     Ok((settled, told))
 }
+
+const SIGNED_IN_ELSEWHERE: &str = "Another irkless window or command has signed this profile in to \
+     another account meanwhile, so nothing was changed for this one";
 
 fn question(claim: &Claim, email: &str) -> String {
     let (last, email) = (sanitize_line(&claim.email), sanitize_line(email));

@@ -8,12 +8,13 @@ use std::path::PathBuf;
 use super::{
     App, AttachUi, ChordState, ClickChord, ColumnLayout, DisplayPrefs, FilterUi, FocusUi,
     ForecastUi, ImagePreviewUi, InboxWatchUi, InfoPaneUi, InputMode, LoopFlags, MarkUi, Modals,
-    MoveModalUi, PaneRects, PendingMutations, ProfileUiState, ReorderUi, RepeatUi, SearchUi,
-    SidebarUi, SidebarView, SyncStatus, SyncUi, TaskListUi, ThemePickerUi, UndoUi, WhichKeyUi,
-    WorkspaceCache, nav::view_history,
+    MoveModalUi, PaneRects, PendingMutations, ProfileUiState, ReorderUi, RepeatUi, SavedUi,
+    SearchUi, SidebarUi, SidebarView, SyncStatus, SyncUi, TaskListUi, ThemePickerUi, UndoUi,
+    WhichKeyUi, WorkspaceCache, nav::view_history,
 };
 use crate::config;
 use crate::core::workspace::WorkspaceData;
+use crate::file_lock::FileLock;
 use crate::models::Area;
 #[cfg(test)]
 use crate::models::{Project, Tag, Task};
@@ -74,6 +75,7 @@ impl App {
             )
         };
 
+        let saved_ui = SavedUi::loaded(persisted_ui.clone());
         let theme = crate::theme::get_theme(&app_config.theme_id);
         let theme_index = crate::theme::ALL_THEMES
             .iter()
@@ -121,6 +123,7 @@ impl App {
         let mut app = Self {
             loop_flags: LoopFlags::default(),
             data_dir,
+            saved_ui,
             profile,
             sync: SyncUi {
                 status: sync_status,
@@ -233,26 +236,67 @@ impl App {
     }
 
     /// Persist workspace state (collapsed areas, filters, view) to disk.
-    pub(crate) fn save_workspace(&self) {
-        if let Some(ref dir) = self.data_dir
-            && self.sync.store_is_ours()
-        {
-            let state = config::WorkspaceState {
-                collapsed_areas: self.sidebar.collapsed_areas.iter().cloned().collect(),
-                task_filter: self.filters.status.clone(),
-                sidebar_view: self.sidebar.view.clone(),
-                selected_column: self.selected_column as u8,
-                logbook_filter: self.filters.logbook.clone(),
-                sidebar_pct: self.column_layout.sidebar_pct,
-                info_pct: self.column_layout.info_pct,
-                view_before_trash: self.sidebar.before_trash.clone(),
-                gtd_status_grouped: self.filters.status_grouped,
-                focus_area_id: self.focus.area_id.clone(),
-                attach_last_dir: self.attach.last_dir.clone(),
-                forecast_show_repeats: self.forecast.show_repeats,
-                last_slot_plan_id: self.sidebar.last_slot_plan.clone(),
-            };
-            config::save_workspace(dir, &state);
+    pub(crate) fn save_workspace(&mut self) {
+        self.saved_ui.workspace_due = true;
+        self.save_ui();
+    }
+
+    fn workspace_state(&self) -> config::WorkspaceState {
+        let mut collapsed_areas: Vec<String> =
+            self.sidebar.collapsed_areas.iter().cloned().collect();
+        collapsed_areas.sort();
+        config::WorkspaceState {
+            collapsed_areas,
+            task_filter: self.filters.status.clone(),
+            sidebar_view: self.sidebar.view.clone(),
+            selected_column: self.selected_column as u8,
+            logbook_filter: self.filters.logbook.clone(),
+            sidebar_pct: self.column_layout.sidebar_pct,
+            info_pct: self.column_layout.info_pct,
+            view_before_trash: self.sidebar.before_trash.clone(),
+            gtd_status_grouped: self.filters.status_grouped,
+            focus_area_id: self.focus.area_id.clone(),
+            attach_last_dir: self.attach.last_dir.clone(),
+            forecast_show_repeats: self.forecast.show_repeats,
+            last_slot_plan_id: self.sidebar.last_slot_plan.clone(),
+        }
+    }
+
+    /// Write what is due of the view state and the preferences. Never waits
+    /// for another process that uses the files: the event loop calls this
+    /// again until it is done.
+    pub(crate) fn save_ui(&mut self) {
+        if !self.saved_ui.is_due() {
+            return;
+        }
+        let Some(dir) = self.data_dir.clone() else {
+            self.saved_ui.done();
+            return;
+        };
+        let held = match FileLock::of_data(&dir).hold_now() {
+            Ok(Some(held)) => Ok(held),
+            Ok(None) => return,
+            Err(e) => Err(e),
+        };
+        let saved = held.and_then(|_held| {
+            if !self.sync.store_is_ours() {
+                return Ok(());
+            }
+            if self.saved_ui.workspace_due {
+                let state = self.workspace_state();
+                config::save_workspace(&dir, &self.saved_ui.workspace, &state)?;
+                self.saved_ui.workspace = state;
+            }
+            if self.saved_ui.theme_due {
+                let theme = self.current_theme.id.to_string();
+                config::update_config(&dir, |cfg| cfg.theme_id = theme)?;
+            }
+            Ok(())
+        });
+        self.saved_ui.done();
+        if let Err(e) = saved {
+            log::warn!("Failed to save the view settings: {e:#}");
+            self.tell(format!("View settings weren't saved: {e:#}"));
         }
     }
 
@@ -264,13 +308,8 @@ impl App {
     }
 
     /// Persist the active theme without rewriting unrelated config fields.
-    pub(crate) fn save_config(&self) {
-        if let Some(ref dir) = self.data_dir
-            && self.sync.store_is_ours()
-        {
-            let mut cfg = config::load_config(dir);
-            cfg.theme_id = self.current_theme.id.to_string();
-            config::save_config(dir, &cfg);
-        }
+    pub(crate) fn save_config(&mut self) {
+        self.saved_ui.theme_due = true;
+        self.save_ui();
     }
 }

@@ -815,7 +815,12 @@ fn atomic_write_str(path: &Path, content: &str) -> Result<()> {
 /// Remove what crashed writes of the store's files left.
 fn sweep_temps(dir: &Path) {
     let kinds = EntityKind::ALL.map(|kind| format!("{}.json", kind.as_store_name()));
-    let others = [owner::STATE_FILE, set_aside::SEEN_FILE_NAME, "config.json"];
+    let others = [
+        owner::STATE_FILE,
+        set_aside::SEEN_FILE_NAME,
+        "config.json",
+        "workspace.json",
+    ];
     let names: Vec<&str> = kinds.iter().map(String::as_str).chain(others).collect();
     crate::fs_security::sweep_old_temps(dir, &names);
 }

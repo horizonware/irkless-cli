@@ -20,7 +20,7 @@ pub(super) struct Profile {
 }
 
 impl AccountData {
-    pub(in crate::store) fn in_root(root: &Path) -> Self {
+    pub(crate) fn in_root(root: &Path) -> Self {
         Self {
             live: root.join("data/dev"),
             shelf: root.join("other-accounts/dev"),
