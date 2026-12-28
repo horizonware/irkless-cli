@@ -562,6 +562,10 @@ fn normalize_shift(key: KeyEvent) -> KeyEvent {
 }
 
 #[cfg(test)]
+#[path = "held_files_tests.rs"]
+mod held_files_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
