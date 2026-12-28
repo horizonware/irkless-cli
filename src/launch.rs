@@ -197,17 +197,21 @@ async fn run_tui_offline(
     Ok(())
 }
 
+/// Whether a tag is only on a task (`Store::store_forgotten_tags`). Looked for
+/// in what was read anyway: hardly anyone has one, and reading all tasks once
+/// more takes long.
+fn has_forgotten_tag(ws: &WorkspaceData) -> bool {
+    let stored: std::collections::HashSet<&str> = ws.tags.iter().map(|t| t.id.as_str()).collect();
+    let mut tags = ws.tasks.iter().flat_map(|task| &task.tags);
+    tags.any(|t| t.was_never_stored() && !stored.contains(t.id.as_str()))
+}
+
 /// The cached workspace and collections, or an error that stops start-up.
 /// A corrupt file must not boot an empty TUI: every view would be blank and
 /// each write (which re-loads the file) would fail silently.
 fn load_cache(s: &Store) -> Result<(WorkspaceData, Vec<Collection>)> {
     let mut workspace = s.load_workspace();
-    // Looked for in what was read anyway: hardly anyone has them.
-    let is_forgotten = |tasks: &[crate::models::Task]| {
-        let mut tags = tasks.iter().flat_map(|task| &task.tags);
-        tags.any(crate::models::Tag::was_never_stored)
-    };
-    if workspace.as_ref().is_ok_and(|ws| is_forgotten(&ws.tasks)) {
+    if workspace.as_ref().is_ok_and(has_forgotten_tag) {
         if let Err(e) = s.store_forgotten_tags() {
             warn!("Failed to store the tags that are only on tasks: {e:#}");
         }
@@ -611,11 +615,18 @@ mod tests {
             tags: vec![left_behind],
             ..models::Task::default()
         };
-        store.add_entity(task).unwrap();
+        store.add_entity(task.clone()).unwrap();
 
         let (workspace, _) = load_cache(&store).unwrap();
         assert_eq!(workspace.tags[0].name, "calls");
         assert_eq!(workspace.tasks[0].tags[0].id, workspace.tags[0].id);
+
+        // Not looked for again: that reads all tasks a second time.
+        assert!(!has_forgotten_tag(&workspace));
+        let mut copy_differs = workspace;
+        copy_differs.tags[0].id = "typed".to_string();
+        copy_differs.tasks = vec![task];
+        assert!(!has_forgotten_tag(&copy_differs), "it is stored");
     }
 
     #[test]
