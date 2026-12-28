@@ -476,6 +476,32 @@ async fn empty_trash_online_drops_trashed_rows_locally_without_queueing_deletes(
     assert!(find_task(&stored(&h).await, "loose").is_none());
 }
 
+/// Another window moved more there, and this one doesn't show it yet.
+#[tokio::test]
+async fn emptying_the_trash_forgets_the_changes_to_all_that_went() {
+    let (mut h, mut app, _tmp, _rx) = seeded().await;
+    let ctx = app.mutation_context();
+    app.apply_outcome(h.handle_toggle_flag(&ctx, "b".into()).await);
+    {
+        let store = h.store.lock().await;
+        let trash = |task: &mut Task| task.is_trashed = true;
+        store.update_entity::<Task>("b", trash).unwrap().unwrap();
+    }
+    let token_dir = TempDir::new().unwrap();
+    let url = serve_once("200 OK", r#"{"success":true,"tasks":1,"projects":0}"#)
+        .await
+        .0;
+    h.client = Some(authed_client(url, &token_dir).into());
+    app.apply_outcome(h.handle_empty_trash(&app.mutation_context()).await);
+
+    assert!(find_task(&stored(&h).await, "b").is_none());
+    let undo = crate::undo::Direction::Undo;
+    crate::runtime::mutations::dispatch::run_history(&mut app, &h, undo).await;
+    assert_eq!(app.undo.feedback.as_deref(), Some("Nothing to undo"));
+    assert!(find_task(&stored(&h).await, "b").is_none(), "not back");
+    assert!(find_task(&stored(&h).await, "a").is_some());
+}
+
 #[tokio::test]
 async fn empty_trash_server_failure_keeps_everything_and_reports_it() {
     let (mut h, mut app, _tmp, _rx) = seeded().await;

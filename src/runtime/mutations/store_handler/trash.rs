@@ -61,20 +61,7 @@ impl StoreHandler {
                 ..MutationOutcome::default()
             };
         };
-        let gone: Vec<(EntityKind, String)> = ctx
-            .workspace
-            .tasks
-            .iter()
-            .filter(|t| t.is_trashed)
-            .map(|t| (EntityKind::Tasks, t.id.clone()))
-            .chain(
-                ctx.workspace
-                    .projects
-                    .iter()
-                    .filter(|p| p.is_trashed)
-                    .map(|p| (EntityKind::Projects, p.id.clone())),
-            )
-            .collect();
+        let mut gone = trashed_rows(&ctx.workspace);
         if let Err(e) = client.empty_trash().await {
             log::error!("Empty trash failed: {e:#}");
             return MutationOutcome {
@@ -88,6 +75,10 @@ impl StoreHandler {
         let (removed, workspace) = {
             let store = self.store.lock().await;
             let _held = store.hold();
+            // Another window may have moved more there.
+            if let Some(stored) = Self::log_store_result("read the trash", store.load_workspace()) {
+                gone.extend(trashed_rows(&stored));
+            }
             let removed = Self::log_store_result("empty trash locally", store.remove_all_trashed())
                 .unwrap_or(gone.len());
             {
@@ -108,6 +99,15 @@ impl StoreHandler {
             ..MutationOutcome::default()
         }
     }
+}
+
+fn trashed_rows(workspace: &WorkspaceData) -> Vec<(EntityKind, String)> {
+    let tasks = workspace.tasks.iter().filter(|t| t.is_trashed);
+    let projects = workspace.projects.iter().filter(|p| p.is_trashed);
+    tasks
+        .map(|t| (EntityKind::Tasks, t.id.clone()))
+        .chain(projects.map(|p| (EntityKind::Projects, p.id.clone())))
+        .collect()
 }
 
 /// Delete `target` and give what is left and what went. `None`: it isn't in

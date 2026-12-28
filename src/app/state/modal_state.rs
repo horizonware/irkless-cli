@@ -80,8 +80,8 @@ pub(crate) enum DeleteTarget {
     TrashedTask(String),
     /// A trashed project, from inside the Trash view: permanent delete.
     TrashedProject(String),
-    /// Empty Trash: every trashed row, permanently. Carries the count.
-    EmptyTrash(usize),
+    /// Empty Trash: every trashed row, permanently. Carries the ids asked about.
+    EmptyTrash(Vec<String>),
     /// An attachment (server hard delete, not undoable) of a task / project.
     Attachment {
         parent: crate::core::attachments::AttachParent,

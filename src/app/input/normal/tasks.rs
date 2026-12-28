@@ -314,13 +314,13 @@ impl App {
 
     /// `X` in Trash: Empty Trash behind a count-bearing confirm.
     pub(super) fn confirm_empty_trash(&mut self) {
-        let count = self.trash_item_count();
-        if count == 0 {
+        let ids = self.trashed_ids();
+        if ids.is_empty() {
             self.undo.feedback = Some("Trash is already empty".to_string());
             return;
         }
         self.modals.confirm_delete = Some(ConfirmDeleteState {
-            target: DeleteTarget::EmptyTrash(count),
+            target: DeleteTarget::EmptyTrash(ids),
             selected: 0,
         });
         self.input_mode = InputMode::ConfirmDelete;

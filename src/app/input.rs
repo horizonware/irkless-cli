@@ -301,7 +301,20 @@ impl App {
                             super::TrashEntity::Project(id.clone()),
                         ));
                     }
-                    super::DeleteTarget::EmptyTrash(_) => {
+                    super::DeleteTarget::EmptyTrash(asked) => {
+                        let there = self.trashed_ids();
+                        if there.iter().any(|id| !asked.contains(id)) {
+                            // More than the user said yes to: ask again.
+                            self.modals.confirm_delete = Some(super::ConfirmDeleteState {
+                                target: super::DeleteTarget::EmptyTrash(there),
+                                selected: 1,
+                            });
+                            self.undo.feedback = Some(
+                                "More was moved to the Trash meanwhile. Delete all of it?"
+                                    .to_string(),
+                            );
+                            return;
+                        }
                         self.enqueue_mutation(PendingMutation::EmptyTrash);
                     }
                     super::DeleteTarget::Attachment { parent, id, .. } => {

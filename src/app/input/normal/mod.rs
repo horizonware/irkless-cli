@@ -599,7 +599,7 @@ mod tests {
         app.handle_normal_key(key(KeyCode::Char('X')));
         assert!(matches!(
             app.modals.confirm_delete.as_ref().map(|s| &s.target),
-            Some(crate::app::DeleteTarget::EmptyTrash(2))
+            Some(crate::app::DeleteTarget::EmptyTrash(ids)) if ids.len() == 2
         ));
 
         let mut empty = app_in_trash(vec![]);
