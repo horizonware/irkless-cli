@@ -1,6 +1,8 @@
 //! Trash and restore commands. Split out of `commands.rs` (over its size
 //! budget).
 
+use std::collections::HashMap;
+
 use super::{
     ChangeSet, DeleteProjectMode, LocationTarget, TrashEntity, delete_project, delete_task,
     resolve_location,
@@ -283,8 +285,9 @@ pub(crate) fn restore_batch(
     restore_entities(areas, projects, tasks, &members, now)
 }
 
-/// Delete `target` for good; a project takes its tasks with it. `None`: it
-/// isn't in the Trash.
+/// Delete `target` for good; a project takes the tasks with it that are in the
+/// Trash too, and lets go of the others, as the server does. `None`: it isn't
+/// in the Trash.
 pub(crate) fn delete_trashed(
     workspace: &mut WorkspaceData,
     target: &TrashEntity,
@@ -298,10 +301,49 @@ pub(crate) fn delete_trashed(
         }
         TrashEntity::Project(id) => {
             projects.iter().find(|p| &p.id == id && p.is_trashed)?;
+            let mut changes = let_go_of_live_tasks(tasks, id, now);
             let mode = DeleteProjectMode::Cascade;
-            Some(delete_project(projects, tasks, id, mode, now))
+            let mut deleted = delete_project(projects, tasks, id, mode, now);
+            changes
+                .deleted_task_ids
+                .append(&mut deleted.deleted_task_ids);
+            changes.deleted_project_ids = deleted.deleted_project_ids;
+            Some(changes)
         }
     }
+}
+
+/// Take the tasks that aren't in the Trash out of the project, and from under
+/// the trashed parents that go with it.
+fn let_go_of_live_tasks(tasks: &mut [Task], project_id: &str, now: &str) -> ChangeSet {
+    let mut changes = ChangeSet::default();
+    let is_in = |task: &Task| task.project_id.as_deref() == Some(project_id);
+    // Id → whether it is a series template.
+    let going: HashMap<String, bool> = tasks
+        .iter()
+        .filter(|t| t.is_trashed && is_in(t))
+        .map(|t| (t.id.clone(), t.is_template))
+        .collect();
+    for task in tasks.iter_mut().filter(|t| !t.is_trashed) {
+        let parent = task.parent_id.as_ref().and_then(|id| going.get(id));
+        if parent.is_none() && !is_in(task) {
+            continue;
+        }
+        if let Some(of_template) = parent {
+            task.parent_id = None;
+            // A checklist row that outlives its template is an ordinary task.
+            if *of_template && task.recurrence.is_none() {
+                task.is_template = false;
+            }
+        }
+        if is_in(task) {
+            task.project_id = None;
+            task.project_name = None;
+        }
+        task.updated_at = Some(now.to_string());
+        changes.updated_task(task);
+    }
+    changes
 }
 
 #[cfg(test)]
@@ -314,6 +356,43 @@ mod tests {
         t.trashed_at = Some(NOW.to_string());
         t.trashed_batch_id = Some(batch.to_string());
         t
+    }
+
+    #[test]
+    fn a_project_deleted_for_good_lets_go_of_the_tasks_that_are_not_in_the_trash() {
+        let in_project = |id: &str| Task {
+            project_id: Some("p".into()),
+            project_name: Some("p".into()),
+            is_in_someday_maybe: true,
+            ..task(id)
+        };
+        let mut gone = project("p", None);
+        gone.is_trashed = true;
+        let mut workspace = WorkspaceData {
+            projects: vec![gone],
+            tasks: vec![
+                in_project("live"),
+                trashed(in_project("trashed"), "b"),
+                Task {
+                    parent_id: Some("trashed".into()),
+                    ..in_project("child")
+                },
+            ],
+            ..WorkspaceData::default()
+        };
+        let target = TrashEntity::Project("p".into());
+        let changes = delete_trashed(&mut workspace, &target, NOW).unwrap();
+        assert_eq!(changes.deleted_task_ids, ["trashed"]);
+        assert_eq!(changes.deleted_project_ids, ["p"]);
+        for kept in [&workspace.tasks, &changes.updated_tasks] {
+            let ids: Vec<&str> = kept.iter().map(|t| t.id.as_str()).collect();
+            assert_eq!(ids, ["live", "child"]);
+            for task in kept {
+                assert!(task.project_id.is_none() && task.project_name.is_none());
+                assert!(task.parent_id.is_none());
+                assert!(task.is_in_someday_maybe, "its list stays");
+            }
+        }
     }
 
     #[test]
