@@ -242,13 +242,15 @@ impl SyncUi {
         !self.is_stopped()
     }
 
-    /// The same for a window nobody is using, every two seconds.
-    pub(crate) fn look_at_owner_again(&mut self) {
+    /// The same for a window nobody is using, every two seconds. Returns
+    /// whether it was time to look, and the data is this window's.
+    pub(crate) fn look_at_owner_again(&mut self) -> bool {
         const INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
         if self.last_owner_look.is_none_or(|t| t.elapsed() >= INTERVAL) {
             self.last_owner_look = Some(Instant::now());
-            self.look_at_owner();
+            return self.look_at_owner();
         }
+        false
     }
 
     pub(crate) fn store_is_ours(&self) -> bool {

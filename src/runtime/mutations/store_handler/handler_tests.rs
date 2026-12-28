@@ -97,7 +97,12 @@ async fn a_change_whose_second_file_fails_writes_nothing_and_records_nothing() {
     };
 
     let workspace = app.data.full_workspace();
-    let outcome = h.land("Test", false, workspace, &changes, false).await;
+    let outcome = h
+        .land(
+            &app.mutation_context(),
+            Commit::new("Test", workspace, changes),
+        )
+        .await;
     let saved = !outcome.is_failure();
     app.apply_outcome(outcome);
 

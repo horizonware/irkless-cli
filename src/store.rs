@@ -33,6 +33,7 @@ pub(crate) mod accounts;
 mod batch;
 #[cfg(test)]
 mod batch_tests;
+mod elsewhere;
 mod owner;
 #[cfg(test)]
 mod processes_tests;
@@ -82,6 +83,7 @@ pub(crate) enum RefusedOutcome {
 pub(crate) struct Store {
     data_dir: PathBuf,
     files: FileLock,
+    versions: elsewhere::Versions,
     /// Trash retention window applied by the age-concealment sweep on every
     /// workspace load. Resolved server header → config → 30 by the caller.
     trash_retention_days: u32,
@@ -109,6 +111,7 @@ impl Store {
             notices: Mutex::new(set_aside::Notices::left_over(&data_dir)),
             guard: OwnerGuard::open(&data_dir),
             files: files.clone(),
+            versions: elsewhere::Versions::default(),
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
             push_gate: PushGate::default(),
@@ -120,6 +123,11 @@ impl Store {
     /// an `await`.
     pub(crate) fn hold(&self) -> Result<Held> {
         self.files.hold()
+    }
+
+    /// Whether [`Self::hold`] won't have to wait (it may still fail).
+    pub(crate) fn is_ready(&self) -> bool {
+        self.files.is_ready()
     }
 
     /// Tells whether the data here still belongs to the same account.
@@ -182,6 +190,7 @@ impl Store {
     fn load<T: StoredEntity>(&self) -> Result<Vec<WithSync<T>>> {
         let _held = self.hold()?;
         self.guard.check()?;
+        self.note_version(T::KIND, false);
         let path = self.entity_path(T::KIND);
         if !path.exists() {
             return Ok(Vec::new());
@@ -197,7 +206,9 @@ impl Store {
     fn save<T: StoredEntity>(&self, entities: &[WithSync<T>]) -> Result<()> {
         let _held = self.hold()?;
         self.guard.check()?;
-        atomic_write(&self.entity_path(T::KIND), entities)
+        let written = atomic_write(&self.entity_path(T::KIND), entities);
+        self.note_version(T::KIND, true);
+        written
     }
 
     /// Load the workspace, trashed rows included. Runs the age-concealment

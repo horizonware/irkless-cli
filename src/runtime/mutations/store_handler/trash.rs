@@ -84,6 +84,7 @@ impl StoreHandler {
         // could PUT one of them back.
         let (removed, workspace) = {
             let store = self.store.lock().await;
+            let _held = store.hold();
             let removed = Self::log_store_result("empty trash locally", store.remove_all_trashed())
                 .unwrap_or(gone.len());
             {

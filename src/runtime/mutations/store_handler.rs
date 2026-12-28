@@ -4,7 +4,6 @@ use anyhow::Context;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 
-use super::commit::settle;
 use super::{Commit, HistoryRequest, MutationHandler, QuickAddRequest, create_task_commit};
 use std::time::Duration;
 
@@ -17,22 +16,24 @@ use crate::app::feedback::Feedback;
 #[cfg(test)]
 use crate::app::feedback::SAVE_FAILED;
 use crate::app::mutation_outcome::{
-    Deferred, HistoryStep, Landed, MutationContext, MutationOutcome, UiEffect, UndoRecord,
+    Deferred, HistoryStep, Landed, MutationContext, MutationOutcome, UiEffect,
 };
 use crate::app::{self, RecurrenceWrite};
 use crate::core::attachments::AttachParent;
 #[cfg(test)]
-use crate::core::commands::TaskReorderPatch;
+use crate::core::commands::{ChangeSet, TaskReorderPatch};
 #[cfg(test)]
 use crate::core::entity::EntityKind;
 use crate::core::{
-    commands::{self, ChangeSet, DeleteAreaMode, TagEditPatch, TrashEntity},
+    commands::{self, DeleteAreaMode, TagEditPatch, TrashEntity},
     workspace::WorkspaceKinds,
 };
-use crate::models::{Area, Attachment, Plan, Project, Tag, Task};
+#[cfg(test)]
+use crate::models::{Area, Plan, Project, Tag};
+use crate::models::{Attachment, Task};
 use crate::store::Store;
 use crate::sync;
-use crate::undo::{self, Direction};
+use crate::undo::Direction;
 
 #[cfg(test)]
 mod area_cue_tests;
@@ -57,6 +58,9 @@ mod follow_up_tests;
 pub(super) mod handler_tests;
 #[cfg(test)]
 mod hierarchy_tests;
+mod landing;
+#[cfg(test)]
+mod landing_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
@@ -105,221 +109,6 @@ impl StoreHandler {
         let _ = self.sync_cmd_tx.try_send(sync::SyncCommand::EntityChanged);
     }
 
-    /// Persist a `ChangeSet` to the local store and record one undo entry for
-    /// the whole logical action (so a cascade delete or bulk cleanup is a
-    /// single undo step).
-    ///
-    /// The pre-image is read from the **store**, not from `app`: some UI flows
-    /// (notably drag-reorder in `commit_task_drag`) optimistically mutate
-    /// `app` before queuing the mutation, so an app-derived "before" would
-    /// already hold the new values. The store is still the pre-write source
-    /// of truth here (writes happen in `write_changes`, below).
-    async fn persist_changes(
-        &self,
-        label: &str,
-        is_reorder: bool,
-        changes: &ChangeSet,
-    ) -> anyhow::Result<UndoRecord> {
-        let before = self.load_before(undo::preimage_kinds(changes)).await?;
-        self.write_recorded(label, is_reorder, &before, changes)
-            .await
-    }
-
-    /// The store's pre-image, limited to the entity kinds the caller reads.
-    async fn load_before(
-        &self,
-        kinds: WorkspaceKinds,
-    ) -> anyhow::Result<crate::core::workspace::WorkspaceData> {
-        let store = self.store.lock().await;
-        store
-            .load_workspace_kinds(kinds)
-            .context("Failed to load workspace before persisting mutation")
-    }
-
-    /// Write `changes` and return their undo record. A failed write
-    /// returns no record, so nothing that didn't land can be undone.
-    async fn write_recorded(
-        &self,
-        label: &str,
-        is_reorder: bool,
-        before: &crate::core::workspace::WorkspaceData,
-        changes: &ChangeSet,
-    ) -> anyhow::Result<UndoRecord> {
-        let ops = undo::ops_from_changeset(before, changes, is_reorder);
-        self.write_changes(changes).await?;
-        Ok(UndoRecord {
-            label: label.to_string(),
-            ops,
-        })
-    }
-
-    /// Persist and signal sync — after the subtask completion mirror
-    /// (`cli-subtasks` *Subtask Completion Mirror*): any parent touched by a
-    /// subtask event in `changes` follows its live subtasks, judged against
-    /// the store's pre-image and written in the same `ChangeSet` (one undo
-    /// entry, one push, parent last). The outcome carries what to show.
-    async fn land(
-        &self,
-        label: &str,
-        is_reorder: bool,
-        mut workspace: crate::core::workspace::WorkspaceData,
-        changes: &ChangeSet,
-        rebuild_sidebar: bool,
-    ) -> MutationOutcome {
-        if changes.is_empty() {
-            return MutationOutcome::default();
-        }
-        // The completion mirror and on-complete read every task.
-        let kinds = WorkspaceKinds {
-            tasks: true,
-            ..undo::preimage_kinds(changes)
-        };
-        let before = match self.load_before(kinds).await {
-            Ok(before) => before,
-            Err(e) => return MutationOutcome::save_failed(&e),
-        };
-        let mut changes = changes.clone();
-        let now = chrono::Utc::now().to_rfc3339();
-        let follow_ups = settle(&before.tasks, &mut workspace, &mut changes, &now);
-        let record = match self
-            .write_recorded(label, is_reorder, &before, &changes)
-            .await
-        {
-            Ok(record) => record,
-            Err(e) => return MutationOutcome::save_failed(&e),
-        };
-        self.signal_change();
-        MutationOutcome {
-            landed: Some(Landed {
-                workspace,
-                rebuild_sidebar,
-            }),
-            undo: Some(record),
-            feedback: follow_ups.map(Feedback::Notice),
-            ..MutationOutcome::default()
-        }
-    }
-
-    /// `land` without the undo entry or the completion mirror — for
-    /// permanent deletes, which must not be resurrectable once the server
-    /// has removed the row.
-    async fn land_unrecorded(
-        &self,
-        workspace: crate::core::workspace::WorkspaceData,
-        changes: &ChangeSet,
-        rebuild_sidebar: bool,
-    ) -> MutationOutcome {
-        if changes.is_empty() {
-            return MutationOutcome::default();
-        }
-        if let Err(e) = self.write_changes(changes).await {
-            return MutationOutcome::save_failed(&e);
-        }
-        self.signal_change();
-        MutationOutcome {
-            landed: Some(Landed {
-                workspace,
-                rebuild_sidebar,
-            }),
-            ..MutationOutcome::default()
-        }
-    }
-
-    /// Low-level write of a `ChangeSet` to the store (no undo recording):
-    /// all of it or, on any failure, none of it (`store::Batch`).
-    /// Undo/redo replay must NOT call this — replay writes snapshots
-    /// directly so it is never re-recorded.
-    async fn write_changes(&self, changes: &ChangeSet) -> anyhow::Result<()> {
-        if changes.is_empty() {
-            return Ok(());
-        }
-        let store = self.store.lock().await;
-        Self::write_batch(&store, changes)
-    }
-
-    /// [`write_changes`](Self::write_changes) on an already-locked store, for
-    /// a read-compute-write that must not let a sync merge in between.
-    fn write_batch(store: &crate::store::Store, changes: &ChangeSet) -> anyhow::Result<()> {
-        let mut batch = store.batch();
-
-        for task in &changes.added_tasks {
-            Self::store_result("add task locally", batch.add(task.clone()))?;
-        }
-        for task in &changes.updated_tasks {
-            let next = task.clone();
-            Self::store_result(
-                "update task locally",
-                batch.update::<Task>(&task.id, |stored| *stored = next),
-            )?;
-        }
-        for id in &changes.deleted_task_ids {
-            Self::store_result("mark task deleted locally", batch.mark_deleted::<Task>(id))?;
-        }
-
-        for project in &changes.added_projects {
-            Self::store_result("add project locally", batch.add(project.clone()))?;
-        }
-        for project in &changes.updated_projects {
-            let next = project.clone();
-            Self::store_result(
-                "update project locally",
-                batch.update::<Project>(&project.id, |stored| *stored = next),
-            )?;
-        }
-        for id in &changes.deleted_project_ids {
-            Self::store_result(
-                "mark project deleted locally",
-                batch.mark_deleted::<Project>(id),
-            )?;
-        }
-
-        for area in &changes.added_areas {
-            Self::store_result("add area locally", batch.add(area.clone()))?;
-        }
-        for area in &changes.updated_areas {
-            let next = area.clone();
-            Self::store_result(
-                "update area locally",
-                batch.update::<Area>(&area.id, |stored| {
-                    // The cue is web-owned: keep the stored one, never a
-                    // possibly stale copy from `App`.
-                    let cue_color = stored.cue_color.take();
-                    *stored = next;
-                    stored.cue_color = cue_color;
-                }),
-            )?;
-        }
-        for id in &changes.deleted_area_ids {
-            Self::store_result("mark area deleted locally", batch.mark_deleted::<Area>(id))?;
-        }
-
-        for tag in &changes.added_tags {
-            Self::store_result("add tag locally", batch.add(tag.clone()))?;
-        }
-        for tag in &changes.updated_tags {
-            let next = tag.clone();
-            Self::store_result(
-                "update tag locally",
-                batch.update::<Tag>(&tag.id, |stored| *stored = next),
-            )?;
-        }
-        for id in &changes.deleted_tag_ids {
-            Self::store_result("mark tag deleted locally", batch.mark_deleted::<Tag>(id))?;
-        }
-
-        for plan in &changes.added_plans {
-            Self::store_result("add plan locally", batch.add(plan.clone()))?;
-        }
-        for plan in &changes.updated_plans {
-            let next = plan.clone();
-            Self::store_result(
-                "update plan locally",
-                batch.update::<Plan>(&plan.id, |stored| *stored = next),
-            )?;
-        }
-        Self::store_result("save the change locally", batch.commit())
-    }
-
     // -- Undo/redo replay ---------------------------------------------------
 
     /// Replay an undo/redo entry under the sync-race guard: while a push
@@ -330,6 +119,10 @@ impl StoreHandler {
     async fn run_history(&self, request: HistoryRequest) -> MutationOutcome {
         let HistoryRequest { dir, view, entry } = request;
         let store = self.store.lock().await;
+        let _held = match store.hold() {
+            Ok(held) => held,
+            Err(e) => return MutationOutcome::save_failed(&e),
+        };
         if crate::undo::referenced_ids(&entry)
             .iter()
             .any(|(kind, id)| Self::push_may_include(&store, *kind, id))
@@ -348,7 +141,6 @@ impl StoreHandler {
         let replay = Self::replay(&store, &entry, dir);
         // A partial replay changed the store too: show what landed.
         let workspace = Self::log_store_result("reload after undo", store.load_workspace());
-        drop(store);
         let feedback = match (dir, replay.ok) {
             (Direction::Undo, true) => Feedback::Undone {
                 label: entry.label,
@@ -373,21 +165,9 @@ impl StoreHandler {
 
 #[async_trait::async_trait(?Send)]
 impl MutationHandler for StoreHandler {
-    /// The pre-image comes from the store (see `persist_changes`), not `ctx`.
-    async fn commit(&self, _ctx: &MutationContext, commit: Commit<'_>) -> MutationOutcome {
-        let mut outcome = self
-            .land(
-                commit.label,
-                commit.is_reorder,
-                commit.workspace,
-                &commit.changes,
-                commit.rebuild_sidebar,
-            )
-            .await;
-        if !commit.record_undo {
-            outcome.undo = None;
-        }
-        outcome
+    /// The pre-image comes from the store (see `landing`), not `ctx`.
+    async fn commit(&self, ctx: &MutationContext, commit: Commit<'_>) -> MutationOutcome {
+        self.land(ctx, commit).await
     }
 
     /// The auto sweep judges and writes the STORE's rows under one lock, not
@@ -403,9 +183,10 @@ impl MutationHandler for StoreHandler {
         let written = {
             let store = self.store.lock().await;
             store
-                .load_workspace()
+                .hold()
+                .and_then(|held| Ok((held, store.load_workspace()?)))
                 .context("Failed to load the store for the auto-logbook sweep")
-                .and_then(|mut workspace| {
+                .and_then(|(_held, mut workspace)| {
                     let changes = commands::sweep_stale_logbook(
                         &mut workspace.tasks,
                         &mut workspace.projects,
@@ -444,6 +225,7 @@ impl MutationHandler for StoreHandler {
         ctx: &MutationContext,
         mut write: app::PlanWrite,
     ) -> MutationOutcome {
+        let mut ctx = ctx.clone();
         if let Some(select) = &write.select {
             let stored = {
                 let store = self.store.lock().await;
@@ -461,11 +243,13 @@ impl MutationHandler for StoreHandler {
                 Ok(stored) => {
                     write.changes =
                         crate::core::plans::select(&stored.plans, select.plan_id.as_deref());
+                    // What the change was made from.
+                    ctx.workspace.plans = stored.plans;
                 }
                 Err(e) => return MutationOutcome::save_failed(&e),
             }
         }
-        super::handler::write_plans(self, ctx, write).await
+        super::handler::write_plans(self, &ctx, write).await
     }
 
     async fn handle_create_task(&self, ctx: &MutationContext, new_task: Task) -> MutationOutcome {
@@ -493,20 +277,12 @@ impl MutationHandler for StoreHandler {
         if changes.is_empty() {
             return MutationOutcome::default();
         }
-        let record = match self.persist_changes("Delete area", false, &changes).await {
-            Ok(record) => record,
-            Err(e) => return MutationOutcome::save_failed(&e),
-        };
-        self.signal_change();
-        MutationOutcome {
-            landed: Some(Landed {
-                workspace,
-                rebuild_sidebar: true,
-            }),
-            undo: Some(record),
-            effects: vec![UiEffect::ForgetCollapsedArea(id)],
-            ..MutationOutcome::default()
+        let commit = Commit::new("Delete area", workspace, changes).rebuilding_sidebar();
+        let mut outcome = self.land_unmirrored(ctx, commit).await;
+        if !outcome.is_failure() {
+            outcome.effects.push(UiEffect::ForgetCollapsedArea(id));
         }
+        outcome
     }
 
     fn image_client(&self) -> Option<&Arc<Client>> {

@@ -75,7 +75,12 @@ async fn run_until_quit<W: io::Write>(
             last_full_redraw = std::time::Instant::now();
         }
 
-        app.sync.look_at_owner_again();
+        if app.sync.look_at_owner_again()
+            && let Some(Ok(store)) = store.as_ref().map(|store| store.try_lock())
+        {
+            // What another window or command did is shown like what a sync did.
+            app.reorder.server_reload_pending |= store.take_changed_elsewhere();
+        }
         app.save_ui();
         // --- Check for sync events (non-blocking) ---
         // Before the draw: what an event says is on screen before a key can

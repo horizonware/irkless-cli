@@ -642,6 +642,7 @@ pub(super) async fn write_plans<H: MutationHandler + ?Sized>(
     };
     // The write's own words only when it landed (a failure says so).
     if !outcome.is_failure()
+        && outcome.feedback.is_none()
         && let Some(text) = write.feedback
     {
         outcome.feedback = Some(Feedback::Notice(text));

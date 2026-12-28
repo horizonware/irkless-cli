@@ -76,7 +76,6 @@ batched!(Collection, EntityKind::Collections);
 /// A serialised file ready to swap in, with what to put back if a later
 /// rename fails.
 struct Prepared {
-    #[cfg_attr(not(test), allow(dead_code))]
     kind: EntityKind,
     path: PathBuf,
     json: String,
@@ -175,9 +174,11 @@ impl Batch<'_> {
             if let Err(e) = self.swap_in(p, temp) {
                 for done in prepared[..i].iter().rev() {
                     roll_back(done);
+                    self.store.note_version(done.kind, true);
                 }
                 return Err(e);
             }
+            self.store.note_version(p.kind, true);
         }
         Ok(())
     }
