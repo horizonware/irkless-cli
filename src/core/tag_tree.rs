@@ -3,8 +3,8 @@
 //!
 //! Built in one pass over the tags without recursion, so depth costs nothing
 //! extra. Tags whose parents form a loop have no root; one tag of the loop
-//! stands in for it so they stay visible. A tag under a parent that isn't
-//! stored locally is laid out but not shown.
+//! stands in for it so they stay visible. A tag whose parent isn't stored
+//! locally sits at the top level, as on the web.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -22,7 +22,6 @@ struct Row<'a> {
     depth: usize,
     /// Index just past this tag's last descendant.
     end: usize,
-    shown: bool,
 }
 
 pub(crate) struct TagTree<'a> {
@@ -55,16 +54,15 @@ impl<'a> TagTree<'a> {
             position: HashMap::with_capacity(sorted.len()),
         };
         for &tag in &sorted {
-            match tag.parent_id.as_deref() {
-                None => tree.place(tag, &children, true),
-                Some(parent) if !by_id.contains_key(parent) => tree.place(tag, &children, false),
-                Some(_) => {}
+            let parent = tag.parent_id.as_deref();
+            if parent.is_none_or(|parent| !by_id.contains_key(parent)) {
+                tree.place(tag, &children);
             }
         }
         // Whatever is left hangs off a loop.
         for &tag in &sorted {
             if !tree.position.contains_key(tag.id.as_str()) {
-                tree.place(loop_entry(tag, &by_id), &children, true);
+                tree.place(loop_entry(tag, &by_id), &children);
             }
         }
         tree.close_rows();
@@ -72,19 +70,14 @@ impl<'a> TagTree<'a> {
     }
 
     /// Append `top` and everything under it that has no row yet.
-    fn place(&mut self, top: &'a Tag, children: &HashMap<&str, Vec<&'a Tag>>, shown: bool) {
+    fn place(&mut self, top: &'a Tag, children: &HashMap<&str, Vec<&'a Tag>>) {
         let mut pending = vec![(top, 0)];
         while let Some((tag, depth)) = pending.pop() {
             if self.position.contains_key(tag.id.as_str()) {
                 continue;
             }
             self.position.insert(&tag.id, self.rows.len());
-            self.rows.push(Row {
-                tag,
-                depth,
-                end: 0,
-                shown,
-            });
+            self.rows.push(Row { tag, depth, end: 0 });
             if let Some(nested) = children.get(tag.id.as_str()) {
                 pending.extend(nested.iter().rev().map(|child| (*child, depth + 1)));
             }
@@ -109,9 +102,9 @@ impl<'a> TagTree<'a> {
         }
     }
 
-    /// The tags that have a sidebar row, in display order.
-    pub(crate) fn shown(&self) -> impl Iterator<Item = &'a Tag> {
-        self.rows.iter().filter(|r| r.shown).map(|r| r.tag)
+    /// Every tag once, in display order.
+    pub(crate) fn tags(&self) -> impl Iterator<Item = &'a Tag> {
+        self.rows.iter().map(|r| r.tag)
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<&'a Tag> {
@@ -185,7 +178,7 @@ mod tests {
     /// Shown rows as `indent + id`.
     fn outline(tags: &[Tag]) -> Vec<String> {
         let tree = TagTree::new(tags);
-        let rows = tree.shown().map(|t| tree.indent(&t.id) + &t.id);
+        let rows = tree.tags().map(|t| tree.indent(&t.id) + &t.id);
         rows.collect()
     }
 
@@ -230,9 +223,9 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_with_a_missing_parent_is_not_shown_but_keeps_its_subtree() {
+    fn a_tag_with_a_missing_parent_is_at_the_top_level_with_its_subtree() {
         let tags = [tag("a", Some("gone")), tag("b", Some("a")), tag("c", None)];
-        assert_eq!(outline(&tags), ["c"]);
+        assert_eq!(outline(&tags), ["a", "  b", "c"]);
         assert!(TagTree::new(&tags).subtree("a").contains("b"));
     }
 
