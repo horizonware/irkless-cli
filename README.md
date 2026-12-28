@@ -273,21 +273,35 @@ profile, irkless moves the data that's there, unsynced changes included, to
 `~/.irkless/profiles/<profile>/other-accounts/prod/`, in a folder named after its email.
 Sign in to that account again and it comes back.
 
+Sometimes the data on this computer was last used by you, but none of it is in your
+account any more: you emptied the account, or restored it from a backup. irkless then asks
+whether to use what never synced. If you say no, it goes to the same place, and
+`irkless login` asks again.
+
 If irkless couldn't tell whose data it was, the folder is called `unknown` and stays
 there. To look at it, quit irkless and swap the folders yourself:
 
 ```bash
 cd ~/.irkless/profiles/default
-mv data/prod data/prod-before               # keep what you have now
+mv data/prod other-accounts/prod/mine       # your own data waits here
 mv other-accounts/prod/unknown data/prod
-rm -f data/prod/sync_state.json             # forget that it couldn't be matched
+mv data/prod/sync_state.json data/prod/sync_state.before
 irkless --offline                           # shows it, without syncing
 ```
 
-If it's only tasks that never synced, the next plain `irkless` adds them to the account
-you're signed in to. If it was synced to some other account, irkless sets it aside again,
-so copy what you need while you're offline. To go back, move `data/prod-before` to
-`data/prod`.
+To use it, start plain `irkless` next. Tasks that never synced are added to the account
+you're signed in to; if there's more than that, irkless asks first. Your own data comes
+back by itself at the start after that, if any of it still has to sync. (If not, your
+account has all of it, and `other-accounts/prod/mine` can go.)
+
+To put everything back as it was instead:
+
+```bash
+cd ~/.irkless/profiles/default
+mv -f data/prod/sync_state.before data/prod/sync_state.json
+mv data/prod other-accounts/prod/unknown
+mv other-accounts/prod/mine data/prod
+```
 
 ## Using it from scripts
 
