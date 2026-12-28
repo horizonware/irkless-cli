@@ -154,12 +154,7 @@ impl Batch<'_> {
     pub(crate) fn commit(mut self) -> Result<()> {
         self.hold()?;
         self.store.guard.check()?;
-        let mut prepared = Vec::new();
-        self.prepare(self.tasks.as_ref(), &mut prepared)?;
-        self.prepare(self.projects.as_ref(), &mut prepared)?;
-        self.prepare(self.areas.as_ref(), &mut prepared)?;
-        self.prepare(self.tags.as_ref(), &mut prepared)?;
-        self.prepare(self.plans.as_ref(), &mut prepared)?;
+        let prepared = self.prepare_all()?;
 
         // Phase 1: every temp file, before any real file changes.
         let mut temps = Vec::with_capacity(prepared.len());
@@ -181,6 +176,26 @@ impl Batch<'_> {
             self.store.note_version(p.kind, true);
         }
         Ok(())
+    }
+
+    /// The touched files, in the order they are swapped in. Tags first: if
+    /// this process is killed half-way, a new tag without its task does no
+    /// harm, but a task with a tag that isn't stored loses it.
+    fn prepare_all(&self) -> Result<Vec<Prepared>> {
+        let mut prepared = Vec::new();
+        self.prepare(self.tags.as_ref(), &mut prepared)?;
+        self.prepare(self.tasks.as_ref(), &mut prepared)?;
+        self.prepare(self.projects.as_ref(), &mut prepared)?;
+        self.prepare(self.areas.as_ref(), &mut prepared)?;
+        self.prepare(self.plans.as_ref(), &mut prepared)?;
+        Ok(prepared)
+    }
+
+    /// The kinds of the touched files, in the order they are swapped in.
+    #[cfg(test)]
+    pub(super) fn swap_order(&self) -> Vec<EntityKind> {
+        let prepared = self.prepare_all().unwrap();
+        prepared.iter().map(|p| p.kind).collect()
     }
 
     #[cfg_attr(not(test), allow(clippy::unused_self, unused_variables))]
