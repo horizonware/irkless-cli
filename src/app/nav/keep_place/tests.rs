@@ -137,6 +137,62 @@ fn text_typed_for_a_form_that_did_not_open_is_no_command() {
 }
 
 #[test]
+fn a_held_key_that_opens_nothing_holds_no_others() {
+    let mut app = app();
+    app.inbox_watch.show = false;
+    reload(&mut app, someday("b"));
+    type_in(&mut app, "fk");
+    assert_eq!(focused(&app).as_deref(), Some("a"));
+    assert!(app.take_next_mutation().is_none());
+    type_in(&mut app, "q");
+    assert!(app.loop_flags.should_quit);
+}
+
+#[test]
+fn text_is_held_for_two_seconds_at_most_and_undo_and_quick_add_never() {
+    let held = || {
+        let mut app = app();
+        app.inbox_watch.show = false;
+        reload(&mut app, someday("b"));
+        type_in(&mut app, "ej");
+        assert_eq!(focused(&app).as_deref(), Some("c"), "held");
+        assert!(app.undo.feedback.as_deref().unwrap().contains("Pause"));
+        app
+    };
+    let mut app = held();
+    app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+    let queued = app.take_next_mutation();
+    assert!(matches!(queued, Some(PendingMutation::Undo)));
+    app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    assert!(!matches!(app.input_mode, InputMode::Normal));
+
+    let mut app = held();
+    app.place_guard.held_first(super::AT_MOST);
+    // The first moment is about over too: only typing on would prolong it.
+    app.place_guard.until = Some(std::time::Instant::now() + super::QUIET / 25);
+    type_in(&mut app, "k");
+    std::thread::sleep(super::QUIET / 20);
+    type_in(&mut app, "k");
+    assert_eq!(focused(&app).as_deref(), Some("a"));
+}
+
+#[test]
+fn ctrl_with_a_key_for_the_item_is_held_like_the_key() {
+    for held_before in ["", "e"] {
+        for key in ['f', 'e', 'x'] {
+            let mut app = app();
+            app.inbox_watch.show = false;
+            reload(&mut app, someday("b"));
+            type_in(&mut app, held_before);
+            app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL));
+            assert!(app.take_next_mutation().is_none(), "{key}");
+            assert!(matches!(app.input_mode, InputMode::Normal), "{key}");
+            assert!(app.marks.is_empty(), "{key}");
+        }
+    }
+}
+
+#[test]
 fn the_time_starts_when_what_was_open_closes() {
     let mut app = app();
     app.inbox_watch.show = false;

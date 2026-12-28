@@ -19,6 +19,8 @@ const ON_ITS_WAY: Duration = Duration::from_millis(800);
 /// After a key was held back: how long the keyboard has to be quiet. What
 /// follows `e` is text for a form that didn't open, not commands.
 const QUIET: Duration = Duration::from_millis(500);
+/// The longest that goes on, pause or none.
+const AT_MOST: Duration = Duration::from_secs(2);
 
 /// What a task-pane row shows, whatever its place in the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,8 +78,11 @@ pub(crate) struct PlaceGuard {
     lost: Option<Lost>,
     /// `None` while a form or prompt is open: the time starts after it.
     until: Option<Instant>,
-    /// A key was held back; what is typed on belongs to it.
+    /// A key that opens something to type in was held back; what is typed on
+    /// belongs to it.
     holding: bool,
+    /// When the first such key was.
+    held_since: Option<Instant>,
     /// The rows before they last moved by themselves, and when that was.
     moved: Option<(Instant, Vec<Option<RowKey>>)>,
 }
@@ -91,6 +96,7 @@ impl PlaceGuard {
         self.lost = None;
         self.until = None;
         self.holding = false;
+        self.held_since = None;
         None
     }
 
@@ -100,6 +106,12 @@ impl PlaceGuard {
         if self.lost == Some(Lost::Row) {
             *self = Self::default();
         }
+    }
+
+    /// As if the first key had been held back `ago`.
+    #[cfg(test)]
+    fn held_first(&mut self, ago: Duration) {
+        self.held_since = Instant::now().checked_sub(ago);
     }
 
     #[cfg(test)]
@@ -253,7 +265,11 @@ impl App {
         let Some(lost) = self.place_guard.lost_at(now) else {
             return false;
         };
-        let passes = if self.place_guard.holding {
+        // Undo and quick add are no text.
+        let is_command = key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('z' | 'n'));
+        let may_be_text = self.place_guard.holding && !is_command;
+        let passes = if may_be_text {
             only_moves(key)
         } else {
             self.is_not_for_the_selected_item(key, lost)
@@ -261,8 +277,12 @@ impl App {
         if passes {
             return false;
         }
-        self.place_guard.holding = true;
-        self.place_guard.until = self.place_guard.until.max(Some(now + QUIET));
+        let guard = &mut self.place_guard;
+        if guard.holding || !acts_at_once(key) {
+            guard.holding = true;
+            let at_most = *guard.held_since.get_or_insert(now) + AT_MOST;
+            guard.until = guard.until.max(Some((now + QUIET).min(at_most)));
+        }
         self.chord.clear();
         self.say_held_back();
         true
@@ -302,8 +322,10 @@ impl App {
     }
 
     fn say_held_back(&mut self) {
-        self.undo.feedback =
-            Some("The list changed under the cursor just now, so that did nothing".to_string());
+        self.undo.feedback = Some(
+            "The list changed under the cursor, so that did nothing. Pause a moment, then go on"
+                .to_string(),
+        );
     }
 
     /// The keys that act on no selected item: moving, folding, views, filters
@@ -312,7 +334,12 @@ impl App {
     fn is_not_for_the_selected_item(&self, key: KeyEvent, lost: Lost) -> bool {
         let same_view = lost == Lost::Row;
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return key.code != KeyCode::Char('n') || same_view;
+            match key.code {
+                KeyCode::Char('n') => return same_view,
+                KeyCode::Char('z' | 'y' | 'r' | 'l' | 'k') => return true,
+                // With any other key Ctrl makes no difference.
+                _ => {}
+            }
         }
         if key.modifiers.contains(KeyModifiers::ALT) {
             return false;
@@ -370,6 +397,14 @@ impl App {
             _ => false,
         }
     }
+}
+
+/// The keys that change the selected item there and then: no text follows.
+const fn acts_at_once(key: KeyEvent) -> bool {
+    matches!(
+        key.code,
+        KeyCode::Char('f' | ' ' | 'x' | '*' | 'J' | 'K' | 'p')
+    )
 }
 
 const fn only_moves(key: KeyEvent) -> bool {
