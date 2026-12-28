@@ -90,8 +90,9 @@ impl PushGate {
 
     /// [`Self::ask`] the pass of another process.
     pub(crate) fn ask_elsewhere(&self) {
-        // Writing dates it, on every file system.
-        if let Err(e) = crate::fs_security::write_private_file(&self.0.asked, "asked") {
+        // Writing dates it, on every file system. Swapped in, so that nothing
+        // is written through a symlink.
+        if let Err(e) = crate::fs_security::rewrite_private_file(&self.0.asked, "asked") {
             log::warn!("Can't ask another process to let an undo go first: {e:#}");
         }
     }
@@ -171,7 +172,7 @@ impl PushPass {
 
 /// Whether the file was dated within [`ASK_LASTS`].
 fn is_recent(path: &Path) -> bool {
-    path.metadata()
+    path.symlink_metadata()
         .and_then(|meta| meta.modified())
         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < ASK_LASTS))
 }

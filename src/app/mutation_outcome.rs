@@ -113,6 +113,8 @@ impl MutationOutcome {
         Self {
             feedback: Some(if e.downcast_ref::<crate::file_lock::Busy>().is_some() {
                 Feedback::FilesBusy
+            } else if let Some(linked) = e.downcast_ref::<crate::file_lock::Linked>() {
+                Feedback::FilesLinked(linked.clone())
             } else {
                 Feedback::SaveFailed
             }),
@@ -139,7 +141,7 @@ impl MutationOutcome {
     pub(crate) fn is_failure(&self) -> bool {
         matches!(
             self.feedback,
-            Some(Feedback::SaveFailed | Feedback::FilesBusy)
+            Some(Feedback::SaveFailed | Feedback::FilesBusy | Feedback::FilesLinked(_))
         )
     }
 }

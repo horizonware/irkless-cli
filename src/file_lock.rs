@@ -61,6 +61,21 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+/// There is a symlink where a lock file belongs. Irkless never makes one, and
+/// locking what it leads to would write to a file that isn't ours, so it is
+/// neither followed nor done without.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Linked(PathBuf);
+
+impl std::fmt::Display for Linked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let path = self.0.display();
+        write!(f, "{path} is a symlink. Nothing was saved; remove it first")
+    }
+}
+
+impl std::error::Error for Linked {}
+
 /// One lock file. Every value for the same file in this process is the same
 /// lock.
 #[derive(Debug, Clone)]
@@ -80,6 +95,8 @@ struct State {
     file: Option<File>,
     taken: Option<Taken>,
     warned: bool,
+    /// See [`Linked`]; as of the last try.
+    linked: bool,
 }
 
 /// The lock has been found taken, each time it was tried, from `first` to
@@ -179,12 +196,15 @@ impl FileLock {
                 return None;
             }
             None => {
-                state.file = match open_and_lock(&self.0.path) {
-                    Ok(Some(file)) => Some(file),
-                    Ok(None) => {
+                let opened = open_and_lock(&self.0.path);
+                state.linked = matches!(opened, Ok(Opened::Linked));
+                state.file = match opened {
+                    Ok(Opened::Locked(file)) => Some(file),
+                    Ok(Opened::Taken) => {
                         state.found_taken(&self.0.path);
                         return None;
                     }
+                    Ok(Opened::Linked) => return None,
                     Err(e) => {
                         // Going on is no worse than it was without locks;
                         // refusing would make the profile unusable.
@@ -208,7 +228,7 @@ impl FileLock {
     }
 
     /// Take the lock, waiting for whoever has it: a few milliseconds as a
-    /// rule. The error is [`Busy`].
+    /// rule. The error is [`Busy`] or [`Linked`].
     pub(crate) fn hold(&self) -> Result<Held> {
         loop {
             if let Some(held) = self.hold_now()? {
@@ -219,9 +239,10 @@ impl FileLock {
     }
 
     /// Take the lock without waiting. `None`: it is taken; try again a little
-    /// later. The error is [`Busy`]: that has gone on for too long.
+    /// later. The error is [`Busy`]: that has gone on for too long, or [`Linked`].
     pub(crate) fn hold_now(&self) -> Result<Option<Held>> {
         match self.try_hold() {
+            None if self.state().linked => Err(Linked(self.0.path.clone()).into()),
             None if self.is_stuck() => Err(Busy.into()),
             held => Ok(held),
         }
@@ -231,7 +252,7 @@ impl FileLock {
     /// [`Self::hold`] won't wait. For whoever must not wait on the spot: ask
     /// again a little later.
     pub(crate) fn is_ready(&self) -> bool {
-        self.try_hold().is_some() || self.is_stuck()
+        self.try_hold().is_some() || self.state().linked || self.is_stuck()
     }
 
     /// Whether the last tries found it taken for too long.
@@ -286,11 +307,15 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
-    /// `None`: another process has it.
+    /// `None`: another process has it, or it is [`Linked`].
     pub(crate) fn take(path: &Path) -> Option<Self> {
         match open_and_lock(path) {
-            Ok(Some(file)) => Some(Self { file: Some(file) }),
-            Ok(None) => None,
+            Ok(Opened::Locked(file)) => Some(Self { file: Some(file) }),
+            Ok(Opened::Taken) => None,
+            Ok(Opened::Linked) => {
+                log::warn!("Not used: {}", Linked(path.to_path_buf()));
+                None
+            }
             Err(e) => {
                 // The data lock beside it has warned already.
                 log::debug!("Going on without the lock {}: {e}", path.display());
@@ -316,24 +341,66 @@ fn release(file: &File) {
     }
 }
 
-/// `None`: somebody else has the lock.
-fn open_and_lock(path: &Path) -> io::Result<Option<File>> {
+enum Opened {
+    Locked(File),
+    /// Somebody else has the lock.
+    Taken,
+    /// See [`Linked`].
+    Linked,
+}
+
+fn open_and_lock(path: &Path) -> io::Result<Opened> {
+    fn is_link(path: &Path) -> bool {
+        path.symlink_metadata().is_ok_and(|meta| meta.is_symlink())
+    }
+    if is_link(path) {
+        return Ok(Opened::Linked);
+    }
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(path)?;
+    options.read(true).write(true);
+    let file = match options.open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            // Fails on anything that is there, a symlink too.
+            match options.create_new(true).open(path) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(Opened::Taken),
+                file => file?,
+            }
+        }
+        file => file?,
+    };
     match file.try_lock() {
+        Ok(()) if is_link(path) => Ok(Opened::Linked),
+        // Replaced meanwhile: a lock on what nobody else opens. Try again.
+        Ok(()) if !is_at(&file, path)? => Ok(Opened::Taken),
         Ok(()) => {
             // For those who wait: see `Taken`.
             if let Err(e) = file.set_modified(SystemTime::now()) {
                 log::debug!("{} can't be dated: {e}", path.display());
             }
-            Ok(Some(file))
+            Ok(Opened::Locked(file))
         }
-        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::WouldBlock) => Ok(Opened::Taken),
         Err(TryLockError::Error(e)) => Err(e),
     }
+}
+
+/// Whether `file` is what lies at `path`, not reached through a symlink.
+#[cfg(unix)]
+fn is_at(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(there) = path.symlink_metadata() else {
+        return Ok(false);
+    };
+    let opened = file.metadata()?;
+    Ok((opened.dev(), opened.ino()) == (there.dev(), there.ino()))
+}
+
+/// Windows doesn't let a file go that is open here, unless told to.
+#[cfg(not(unix))]
+fn is_at(_file: &File, _path: &Path) -> io::Result<bool> {
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -437,5 +504,50 @@ mod tests {
         std::fs::create_dir(tmp.path().join("data.dev.lock")).unwrap();
         assert!(lock_of(tmp.path()).hold().is_ok());
         assert!(Turn::take(&tmp.path().join("data.dev.lock")).is_some());
+    }
+
+    /// A viewer for an attachment outlives what was locked when it started.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_is_started_doesnt_get_the_lock() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("x.lock");
+        let mut turn = Turn::take(&path).unwrap();
+        let mut program = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        // As when this process ends: closed, not released.
+        drop(turn.file.take());
+        let free = Turn::take(&path).is_some();
+        program.kill().unwrap();
+        program.wait().unwrap();
+        assert!(free);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_neither_followed_nor_done_without() {
+        let tmp = TempDir::new().unwrap();
+        let lock = lock_of(tmp.path());
+        let theirs = tmp.path().join("theirs");
+        for exists in [false, true] {
+            if exists {
+                std::fs::write(&theirs, "precious").unwrap();
+                let file = File::options().write(true).open(&theirs).unwrap();
+                file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+            }
+            std::os::unix::fs::symlink(&theirs, &lock.0.path).unwrap();
+            let e = lock.hold().unwrap_err();
+            assert!(e.downcast_ref::<Linked>().is_some());
+            assert!(lock.is_ready(), "waiting won't help");
+            assert!(Turn::take(&lock.0.path).is_none());
+            assert_eq!(theirs.exists(), exists);
+            std::fs::remove_file(&lock.0.path).unwrap();
+            assert!(lock.hold().is_ok());
+            std::fs::remove_file(&lock.0.path).unwrap();
+        }
+        let modified = theirs.metadata().unwrap().modified().unwrap();
+        assert_eq!(modified, SystemTime::UNIX_EPOCH);
     }
 }

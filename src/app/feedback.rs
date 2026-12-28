@@ -28,6 +28,7 @@ pub(crate) enum Feedback {
     Gone(String),
     /// Another process keeps the profile's files to itself.
     FilesBusy,
+    FilesLinked(crate::file_lock::Linked),
     /// Polished text produced by the domain layer (task-options follow-ups,
     /// plan writes, refusal reasons): shown as is.
     Notice(String),
@@ -103,6 +104,7 @@ impl Feedback {
             Self::SaveFailed => SAVE_FAILED.to_string(),
             Self::FilesBusy => crate::file_lock::Busy.to_string(),
             Self::Notice(text) | Self::Gone(text) => text.clone(),
+            Self::FilesLinked(linked) => linked.to_string(),
             Self::GroupMoved(target) => group_moved(target),
             Self::Trashed { tasks, projects } => trashed(*tasks, *projects),
             Self::Restored { count, notes } => restored(*count, notes),
