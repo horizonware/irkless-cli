@@ -262,3 +262,30 @@ fn the_prompt_and_the_row_say_what_the_keys_do() {
     assert!(app.attach.prompt.is_none());
     assert!(draw(&mut app).contains("Attachments · D saves"));
 }
+
+/// Another account signed in on the profile. The prompt is a form, so it
+/// doesn't open, and one that is open keeps its path and saves nothing.
+#[test]
+fn the_prompt_is_stopped_with_its_window() {
+    use crate::app::STOPPED;
+    use crate::core::account::SessionLoss;
+    let dir = downloads();
+    let mut app = prompted(&dir, "scan.pdf");
+    let before = prompt(&app).input.clone();
+    app.sync.note_session(Some(SessionLoss::OtherAccount));
+
+    for code in [KeyCode::Tab, KeyCode::Right, KeyCode::Left, KeyCode::Enter] {
+        app.undo.feedback = None;
+        press(&mut app, code);
+        assert_eq!(app.undo.feedback.as_deref(), Some(STOPPED), "{code:?}");
+        assert_eq!(prompt(&app).input, before);
+    }
+    assert!(!app.has_pending_mutations());
+
+    press(&mut app, KeyCode::Esc);
+    app.undo.feedback = None;
+    press(&mut app, KeyCode::Char('D'));
+    assert!(app.attach.prompt.is_none());
+    assert!(matches!(app.input_mode, InputMode::Normal));
+    assert_eq!(app.undo.feedback.as_deref(), Some(STOPPED));
+}

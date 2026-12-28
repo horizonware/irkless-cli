@@ -84,3 +84,41 @@ async fn a_stopped_window_does_not_fetch_a_template_to_edit() {
     assert!(process_next_mutation(&mut app, &h).await);
     assert!(app.undo.feedback.unwrap().contains("Not saved"));
 }
+
+/// The new account's sign-in must not carry the old one's file away, and a
+/// file missing for one says nothing about the other's data.
+#[tokio::test]
+async fn a_stopped_window_uploads_nothing_and_drops_no_attachment() {
+    use crate::api::test_server::{client_for, serve_once};
+    use crate::core::attachments::{AttachParent, MissingFile};
+    let (mut h, mut app, tmp) = anns_window();
+    let (url, server) = serve_once("200 OK", "{}").await;
+    let (client, _tokens) = client_for(url);
+    h.client = Some(client.into());
+    let attachment: crate::models::Attachment =
+        serde_json::from_value(serde_json::json!({"id": "a1", "filename": "a.png"})).unwrap();
+    app.data.tasks[0].attachments = vec![attachment.clone()];
+    name_owner(tmp.path(), "bob");
+    let before = std::fs::read(tmp.path().join("tasks.json")).unwrap();
+    let file = tmp.path().join("secret.txt");
+    std::fs::write(&file, "ann's").unwrap();
+
+    let parent = AttachParent::Task("t1".to_string());
+    app.enqueue_mutation(PendingMutation::UploadAttachment(parent.clone(), file));
+    assert!(process_next_mutation(&mut app, &h).await);
+    assert!(app.undo.feedback.take().unwrap().contains("Not saved"));
+
+    app.enqueue_mutation(PendingMutation::ReconcileMissingAttachment(MissingFile {
+        parent,
+        attachment,
+        listed: Some(vec![]),
+    }));
+    assert!(process_next_mutation(&mut app, &h).await);
+    assert_eq!(app.data.tasks[0].attachments.len(), 1);
+    assert_eq!(app.undo.feedback, None, "nobody asked for it");
+    assert!(!server.is_finished(), "nothing was sent");
+    assert_eq!(
+        std::fs::read(tmp.path().join("tasks.json")).unwrap(),
+        before
+    );
+}

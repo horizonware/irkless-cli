@@ -226,3 +226,37 @@ fn esc_during_the_write_reports_what_became_of_the_file() {
         });
     }
 }
+
+/// Another account signed in on the profile: only what is here already can
+/// still be saved. A download would need the sign-in that was replaced.
+#[tokio::test]
+async fn a_stopped_window_saves_and_opens_only_what_it_has() {
+    use crate::core::account::SessionLoss;
+    let (handler, mut app, _kept) = online("200 OK", "from the server").await;
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("run.sh");
+    app.sync.note_session(Some(SessionLoss::OtherAccount));
+
+    run(&mut app, &handler, &target, &[]).await;
+    assert!(said(&app).starts_with("Can't download"), "{}", said(&app));
+    assert!(said(&app).contains("another account"), "{}", said(&app));
+    assert_eq!((count(&dir), app.attach.exit_notes.len()), (0, 0));
+
+    app.undo.feedback = None;
+    let parent = AttachParent::Task("t1".to_string());
+    app.enqueue_mutation(PendingMutation::OpenAttachment(parent, attachment()));
+    process_next_mutation_in(&mut app, &handler, &mut Keys(vec![])).await;
+    assert!(said(&app).starts_with("Can't download"), "{}", said(&app));
+    assert!(!app.has_pending_mutations());
+
+    let key = crate::app::attachments::preview_cache_key("a1");
+    app.image_preview.cache.insert(key, b"cached".to_vec());
+    run(&mut app, &handler, &target, &[]).await;
+    assert_eq!(std::fs::read(&target).unwrap(), b"cached");
+
+    // Quitting: the shell says it, since nobody reads the status line.
+    app.image_preview.cache = Default::default();
+    app.loop_flags.should_quit = true;
+    run(&mut app, &handler, &dir.path().join("b.sh"), &[]).await;
+    assert!(app.attach.exit_notes[0].starts_with("Can't download"));
+}
