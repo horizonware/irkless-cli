@@ -94,6 +94,9 @@ fn merge_lists(before: &Value, mine: &Value, stored: &Value) -> Option<Value> {
         return None;
     }
     let key = |item: &Value| id(item).map(str::to_string);
+    // If only the order changed there is no such change, and the list is
+    // written as it is here, without the ids added elsewhere. Nothing reorders
+    // these lists yet: what does so first must keep those ids.
     same_changes(before, mine, stored, key).map(Value::Array)
 }
 
@@ -136,6 +139,7 @@ mod tests {
             merged.unwrap().task_ids
         };
         assert_eq!(merged(&["a", "b", "c"], &["b", "d"]), ["b", "d", "c"]);
+        // The "d" added there is lost; see where the lists are merged.
         assert_eq!(merged(&["b", "a"], &["a", "b", "d"]), ["b", "a"], "moved");
     }
 
