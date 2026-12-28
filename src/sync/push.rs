@@ -584,9 +584,13 @@ impl SyncService {
     ) {
         self.note_if_account_refusal(err);
         self.note_session_error(err);
-        if let Some(outage) = Outage::of(err) {
+        let outage = Outage::of(err);
+        if let Some(outage) = outage {
             tally.outage(outage);
             self.late_rows().note(row, outage);
+        }
+        if crate::api::account_refusal(err, false).is_none() {
+            self.late_rows().count(row, outage);
         }
         if is_rejected_request(err) {
             tally.refuse(row, &refusal_message(err));

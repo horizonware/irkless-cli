@@ -347,3 +347,90 @@ async fn only_the_open_subtasks_wait_for_a_late_completion() {
     service.push_changes(&tx).await.unwrap();
     assert_eq!(*remote.attempts.lock().unwrap(), [P, C]);
 }
+
+/// A synced parent that was completed and its edited open subtask, the
+/// parent's push answered with `status`.
+async fn failing_parent(status: StatusCode) -> (Arc<MockRemote>, SyncService, TempDir) {
+    let remote = Arc::new(MockRemote::default());
+    let (service, tmp) = harness(remote.clone());
+    let child = Task {
+        parent_id: Some(P.to_string()),
+        ..task(C, "Child")
+    };
+    let rows = vec![task(P, "Parent"), child];
+    service.store.lock().await.merge_snapshot(rows).unwrap();
+    edit(&service, P, |t| t.is_completed = true).await;
+    edit(&service, C, |t| t.title = "Edited".to_string()).await;
+    let answers = HashMap::from([(P.to_string(), status)]);
+    remote.upsert_statuses.lock().unwrap().extend(answers);
+    (remote, service, tmp)
+}
+
+/// Run passes until the subtask is sent; the requests about the parent by then.
+async fn parent_requests_before_child(
+    remote: &MockRemote,
+    service: &SyncService,
+    passes: usize,
+) -> Option<usize> {
+    let (tx, _rx) = mpsc::channel(512);
+    for _ in 0..passes {
+        service.push_changes(&tx).await.unwrap();
+        let attempts = remote.attempts.lock().unwrap();
+        if let Some(at) = attempts.iter().position(|id| id == C) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// After three errors the next pass sends both, the parent first; after five
+/// timeouts the parent sits passes out and the subtask goes without it.
+#[tokio::test]
+async fn a_subtask_stops_waiting_for_a_parent_that_keeps_failing() {
+    for (status, wanted) in [(403, 4), (404, 4), (409, 4), (413, 4), (500, 4), (504, 5)] {
+        let (remote, service, _tmp) = failing_parent(StatusCode::from_u16(status).unwrap()).await;
+        let requests = parent_requests_before_child(&remote, &service, 60).await;
+        assert_eq!(requests, Some(wanted), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn an_outage_of_everything_never_ends_the_wait() {
+    for status in [429, 502, 503] {
+        let (remote, service, _tmp) = failing_parent(StatusCode::from_u16(status).unwrap()).await;
+        let requests = parent_requests_before_child(&remote, &service, 30).await;
+        assert_eq!(requests, None, "{status}");
+
+        remote.upsert_statuses.lock().unwrap().clear();
+        remote.attempts.lock().unwrap().clear();
+        let requests = parent_requests_before_child(&remote, &service, 1).await;
+        assert_eq!(requests, Some(1), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn an_edit_of_the_parent_starts_the_wait_again() {
+    let (remote, service, _tmp) = failing_parent(StatusCode::INTERNAL_SERVER_ERROR).await;
+    let sent = parent_requests_before_child(&remote, &service, 2).await;
+    assert_eq!(sent, None);
+    edit(&service, P, |t| t.title = "Parent, edited".to_string()).await;
+    let requests = parent_requests_before_child(&remote, &service, 60).await;
+    assert_eq!(requests, Some(2 + 4));
+}
+
+/// Errors on every row: the parent still goes first once they end.
+#[tokio::test]
+async fn a_parent_given_up_on_still_goes_before_its_subtask() {
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    let (remote, service, _tmp) = failing_parent(status).await;
+    let answers = HashMap::from([(C.to_string(), status)]);
+    remote.upsert_statuses.lock().unwrap().extend(answers);
+    let (tx, _rx) = mpsc::channel(512);
+    for _ in 0..10 {
+        service.push_changes(&tx).await.unwrap();
+    }
+    remote.upsert_statuses.lock().unwrap().clear();
+    remote.attempts.lock().unwrap().clear();
+    service.push_changes(&tx).await.unwrap();
+    assert_eq!(*remote.attempts.lock().unwrap(), [P, C]);
+}
