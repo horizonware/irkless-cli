@@ -314,8 +314,10 @@ fn apply_edit_placement(task: &mut Task, before: &Task, patch: &TaskEditPatch, n
         };
     }
     // D1/D2: exactly one status. Today ticked here wins over the location; a
-    // new location wins over a Today that was only left ticked.
-    if today_changed && patch.is_in_today {
+    // list picked here wins over a Today that was only left ticked. "No
+    // project" is no list: Today stays as the form shows it.
+    let to_no_place = patch.location == TaskEditLocation::Inbox;
+    if patch.is_in_today && (today_changed || (moved && to_no_place)) {
         gtd::apply_status(task, GtdStatus::Today);
     } else if moved || today_changed {
         let status = match &patch.location {
@@ -769,6 +771,31 @@ mod tests {
         });
         let there = placed(GtdStatus::Today, Some("p1"), None);
         assert_eq!(placement(&filed), placement(&there));
+    }
+
+    #[test]
+    fn today_left_ticked_stays_when_the_task_leaves_its_project() {
+        for (project, area) in [(Some("p1"), None), (None, Some("a1"))] {
+            let row = placed(GtdStatus::Today, project, area);
+            let saved = edited(&row, |patch| patch.location = TaskEditLocation::Inbox);
+            let today = placed(GtdStatus::Today, None, None);
+            assert_eq!(placement(&saved), placement(&today));
+            // Unticked as well: the Inbox. And a list still beats the box.
+            let saved = edited(&row, |patch| {
+                patch.location = TaskEditLocation::Inbox;
+                patch.is_in_today = false;
+            });
+            let inbox = placed(GtdStatus::Inbox, None, None);
+            assert_eq!(placement(&saved), placement(&inbox));
+            for (location, status) in [
+                (TaskEditLocation::SomedayMaybe, GtdStatus::Someday),
+                (TaskEditLocation::WaitingFor, GtdStatus::Waiting),
+                (TaskEditLocation::Delegated, GtdStatus::Delegated),
+            ] {
+                let saved = edited(&row, |patch| patch.location = location.clone());
+                assert_eq!(placement(&saved), placement(&placed(status, None, None)));
+            }
+        }
     }
 
     #[test]
