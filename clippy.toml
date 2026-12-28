@@ -5,3 +5,7 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 # Domain names used in prose, not code identifiers. `..` keeps clippy's defaults.
 doc-valid-idents = ["LexoRank", "OpenSpec", ".."]
+# A lock on files belongs to a thread and must never wait for a request.
+[[await-holding-invalid-types]]
+path = "irkless::file_lock::Held"
+reason = "it would keep other irkless processes, and this one, from their files"

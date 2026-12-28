@@ -19,6 +19,16 @@ pub(super) struct Profile {
     pub(super) username: RefCell<Option<String>>,
 }
 
+impl AccountData {
+    pub(crate) fn in_root(root: &Path) -> Self {
+        Self {
+            live: root.join("data/dev"),
+            shelf: root.join("other-accounts/dev"),
+            username: None,
+        }
+    }
+}
+
 impl Profile {
     pub(super) fn new() -> Self {
         let this = Self {

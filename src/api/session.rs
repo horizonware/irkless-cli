@@ -151,6 +151,14 @@ impl Client {
         self.refreshing.load(Ordering::Relaxed) > 0
     }
 
+    /// Whether another process has signed this profile in to another account.
+    pub(crate) fn is_replaced(&self) -> bool {
+        self.environment
+            .zip(self.loaded_session())
+            .and_then(|(env, session)| self.token_store.compare(&env, &session).ok())
+            .is_some_and(|stored| stored == Stored::OtherAccount)
+    }
+
     /// The email this client signed in with.
     pub(crate) fn signed_in_email(&self) -> Option<String> {
         Some(self.loaded_session()?.email)

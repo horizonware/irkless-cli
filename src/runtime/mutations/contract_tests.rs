@@ -31,7 +31,14 @@ fn task(id: &str, title: &str) -> Task {
 fn context() -> MutationContext {
     MutationContext {
         workspace: WorkspaceData {
-            tasks: vec![task("t1", "One"), task("t2", "Two")],
+            tasks: vec![
+                task("t1", "One"),
+                task("t2", "Two"),
+                Task {
+                    is_trashed: true,
+                    ..task("t9", "Nine")
+                },
+            ],
             projects: vec![Project {
                 id: "p1".to_string(),
                 name: "Project".to_string(),
@@ -205,8 +212,8 @@ agree!(edit_tag, |h, ctx| h.handle_save_tag(
     }
 ));
 agree!(delete_tag, |h, ctx| h.handle_delete_tag(&ctx, "g1".into()));
-agree!(permanent_delete_of_a_live_row, |h, ctx| h
-    .handle_permanent_delete(&ctx, TrashEntity::Task("t1".into())));
+agree!(permanent_delete, |h, ctx| h
+    .handle_permanent_delete(&ctx, TrashEntity::Task("t9".into())));
 
 /// Undo of a flag, from the same recorded entry.
 #[tokio::test]

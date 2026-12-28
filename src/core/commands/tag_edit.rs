@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 
 use super::ChangeSet;
+use super::form_edit::{FormPatch, keep_untouched};
 use crate::models::{Tag, Task};
 
 /// The server's `name` limit.
@@ -25,6 +26,22 @@ pub(crate) struct TagEditPatch {
     pub name: String,
     pub custom_color: Option<String>,
     pub parent_id: Option<String>,
+}
+
+impl FormPatch for TagEditPatch {
+    type Row = Tag;
+
+    fn of(tag: &Tag) -> Self {
+        Self {
+            name: tag.name.clone(),
+            custom_color: tag.custom_color.clone(),
+            parent_id: tag.parent_id.clone(),
+        }
+    }
+
+    fn keep_untouched(&mut self, opened: &Self, now: Self) {
+        keep_untouched!(self, opened, now: name, custom_color, parent_id);
+    }
 }
 
 /// Why a tag edit is refused locally.

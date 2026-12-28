@@ -48,6 +48,8 @@ const FIELD_ORDER: [TagFormField; 4] = [
 pub(crate) struct TagFormState {
     /// `None` when creating.
     pub tag_id: Option<String>,
+    /// What it held when it was opened.
+    pub opened: Option<TagEditPatch>,
     pub field: TagFormField,
     pub name: LineField,
     /// `#RRGGBB` text; blank = no colour.
@@ -111,15 +113,18 @@ impl TagFormState {
             .iter()
             .position(|(id, _)| id.as_deref() == parent)
             .unwrap_or(0);
-        Self {
+        let mut form = Self {
             tag_id,
+            opened: None,
             field: TagFormField::Name,
             name: LineField::new(name),
             hex: LineField::new(hex),
             parents: options,
             parent_index,
             error: None,
-        }
+        };
+        form.opened = form.to_patch(tags).ok();
+        form
     }
 
     pub(crate) fn next_field(&mut self) {

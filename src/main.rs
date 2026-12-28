@@ -42,6 +42,7 @@ mod core;
 mod emoji;
 mod environment;
 mod export;
+mod file_lock;
 mod fs_security;
 #[cfg_attr(not(unix), allow(dead_code))] // Windows has no way to read the reply
 mod graphics;
@@ -49,6 +50,7 @@ mod healthcheck;
 mod launch;
 mod logging;
 mod models;
+mod own_changes;
 mod profile;
 mod query;
 mod runtime;

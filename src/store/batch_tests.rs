@@ -113,14 +113,21 @@ fn nothing_is_written_before_commit_or_when_nothing_changed() {
     assert_eq!(file(&store, EntityKind::Areas), None, "no file created");
 }
 
+fn temps(dir: &std::path::Path) -> usize {
+    let names = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name());
+    names
+        .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+        .count()
+}
+
 #[test]
 fn a_temp_write_failure_leaves_every_file_untouched() {
     let (store, tmp) = test_store();
     seed(&store);
     let tasks = file(&store, EntityKind::Tasks);
     let projects = file(&store, EntityKind::Projects);
-    // projects.tmp as a directory refuses the projects write (tasks first).
-    fs::create_dir(tmp.path().join("projects.tmp")).unwrap();
+    // Refuses the projects write (tasks first).
+    fs::write(tmp.path().join("projects.blocked"), "").unwrap();
 
     let mut batch = store.batch();
     batch.add(make_task("t3", "Three")).unwrap();
@@ -129,10 +136,7 @@ fn a_temp_write_failure_leaves_every_file_untouched() {
 
     assert_eq!(file(&store, EntityKind::Tasks), tasks);
     assert_eq!(file(&store, EntityKind::Projects), projects);
-    assert!(
-        !tmp.path().join("tasks.tmp").exists(),
-        "temp file cleaned up"
-    );
+    assert_eq!(temps(tmp.path()), 0, "temp file cleaned up");
 }
 
 #[test]
@@ -160,9 +164,7 @@ fn a_rename_failure_puts_the_already_swapped_files_back() {
     assert_eq!(file(&store, EntityKind::Tasks), tasks);
     assert_eq!(file(&store, EntityKind::Projects), projects);
     assert_eq!(file(&store, EntityKind::Areas), None);
-    for leftover in ["tasks.tmp", "projects.tmp", "areas.tmp"] {
-        assert!(!tmp.path().join(leftover).exists(), "{leftover}");
-    }
+    assert_eq!(temps(tmp.path()), 0);
 }
 
 #[test]

@@ -28,8 +28,10 @@ mod account;
 pub(crate) mod payload;
 mod push;
 mod queue;
+mod quitting;
 mod recovery;
 mod session;
+mod turn;
 mod validation;
 
 use crate::api::session::unless_stopped;
@@ -42,20 +44,15 @@ use crate::core::sync_metadata::{PersistentSyncState, STORE_SHAPE};
 use crate::core::workspace::WorkspaceData;
 use crate::store::Store;
 use payload::UpsertPayload;
+use quitting::{CycleEnd, QUIT_TIMEOUT};
+use turn::ready;
+pub(crate) use turn::{START_WAIT, wait_for_turn};
 
 /// Interval between sync cycles in seconds.
 const SYNC_INTERVAL_SECS: u64 = 30;
 
 /// Resyncs in a row that rows which did not get through may put off.
 const MAX_RESYNCS_DEFERRED: u32 = 2;
-
-/// How long the sync may go on once the app has stopped taking input: the
-/// cycle that is running, if any, and the final push together, and the rest of
-/// a sign-in renewal at most. What isn't sent by then goes the next time.
-/// Before that, the app waits for its queued changes. Each wait for a push is
-/// bounded (`PushGate`), but there can be several: up to a request's time limit
-/// for roughly every 20 entries queued, as a pass holds off for two seconds only.
-const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Messages from the sync task to the TUI.
 #[derive(Debug)]
@@ -106,14 +103,6 @@ pub(crate) enum SyncCommand {
     EntityChanged,
     /// Shutdown the sync loop.
     Shutdown,
-}
-
-/// How a cycle that listened for commands ended.
-enum CycleEnd {
-    /// Ran to its end; `changed`: a local change came in meanwhile.
-    Done { changed: bool },
-    /// The app is quitting; everything must be over by `deadline`.
-    Quit { deadline: tokio::time::Instant },
 }
 
 #[async_trait::async_trait]
@@ -192,8 +181,13 @@ impl RemoteSyncApi for Client {
 pub(crate) struct SyncService {
     store: Arc<Mutex<Store>>,
     remote: Arc<dyn RemoteSyncApi>,
-    /// [`Self::load_state`] failed.
+    /// [`Self::load_state`] failed, or another process may have saved another
+    /// state since.
     state_unknown: bool,
+    /// [`Self::load_state`] has worked: the state is the file's.
+    state_loaded: bool,
+    /// Since when other processes have had the turn to sync.
+    turned_away: Option<tokio::time::Instant>,
     last_etag: Option<String>,
     last_sync_time: Option<String>,
     /// Trash retention window last advertised by the server, if ever.
@@ -246,6 +240,8 @@ impl SyncService {
             store,
             remote,
             state_unknown: false,
+            state_loaded: false,
+            turned_away: None,
             last_etag: None,
             last_sync_time: None,
             trash_retention_days: None,
@@ -287,7 +283,7 @@ impl SyncService {
     /// Load persistent sync state from disk. Nothing is synced before that
     /// has worked: saving the defaults would lose what the file says.
     pub(crate) async fn load_state(&mut self) -> Result<()> {
-        let store = self.store.lock().await;
+        let store = ready(&self.store).await;
         let state = store.load_sync_state()?;
         self.last_etag = state.last_etag;
         self.last_sync_time = state.last_sync_time;
@@ -304,12 +300,13 @@ impl SyncService {
             0
         };
         self.state_unknown = false;
+        self.state_loaded = true;
         Ok(())
     }
 
     /// Save persistent sync state to disk.
     async fn save_state(&self) -> Result<()> {
-        let store = self.store.lock().await;
+        let store = self.store().await;
         store.save_sync_state(&PersistentSyncState {
             last_etag: self.last_etag.clone(),
             last_sync_time: self.last_sync_time.clone(),
@@ -435,7 +432,8 @@ impl SyncService {
         };
         let snapshot = snapshot?;
         {
-            let store = self.store.lock().await;
+            let store = ready(&self.store).await;
+            let _held = store.hold()?;
             let SyncData {
                 tasks,
                 projects,
@@ -581,7 +579,8 @@ impl SyncService {
 
         if has_changes {
             debug!("[sync] Merging server changes into local store...");
-            let store = self.store.lock().await;
+            let store = self.store().await;
+            let held = store.hold()?;
             if !sync_data.areas.is_empty() {
                 store.merge_delta(sync_data.areas)?;
             }
@@ -601,6 +600,7 @@ impl SyncService {
             if !plans.is_empty() {
                 store.merge_plans_delta(plans)?;
             }
+            drop(held);
             drop(store);
 
             notify_reload(event_tx).await;
@@ -636,7 +636,7 @@ impl SyncService {
         loop {
             // A change made during the last cycle starts the next at once.
             if !changed {
-                let interval = tokio::time::Duration::from_secs(SYNC_INTERVAL_SECS);
+                let interval = self.interval();
                 tokio::select! {
                     () = tokio::time::sleep(interval) => {}
                     cmd = cmd_rx.recv() => {
@@ -655,58 +655,10 @@ impl SyncService {
         }
     }
 
-    /// Run a sync cycle while listening for commands. Quitting lets a push
-    /// that is running go on until the deadline, and drops the rest: like a
-    /// crash, that loses nothing, and no pull renews the sign-in for nothing.
-    async fn cycle_until_quit(
-        &mut self,
-        cmd_rx: &mut mpsc::Receiver<SyncCommand>,
-        event_tx: &mpsc::Sender<SyncEvent>,
-    ) -> CycleEnd {
-        let quit_timeout = self.quit_timeout;
-        let remote = self.remote.clone();
-        let quitting = self.quitting.clone();
-        let gate = self.store.lock().await.push_gate().clone();
-        let mut changed = false;
-        let cycle = self.sync_cycle(event_tx);
-        tokio::pin!(cycle);
-        loop {
-            tokio::select! {
-                () = &mut cycle => return CycleEnd::Done { changed },
-                cmd = cmd_rx.recv() => {
-                    if matches!(cmd, Some(SyncCommand::EntityChanged)) {
-                        changed = true;
-                        continue;
-                    }
-                    quitting.store(true, Ordering::Relaxed);
-                    let now = tokio::time::Instant::now();
-                    let deadline = now + quit_timeout;
-                    let ends = if gate.is_up() { deadline } else { now };
-                    if until(ends, remote.as_ref(), cycle).await.is_none() {
-                        warn!("[sync] Quit while a sync was running; it was cut off");
-                    }
-                    return CycleEnd::Quit { deadline };
-                }
-            }
-        }
-    }
-
-    /// The push on quit, cut off at the deadline.
-    async fn final_push(&self, event_tx: &mpsc::Sender<SyncEvent>, deadline: tokio::time::Instant) {
-        info!("Sync service shutting down");
-        if tokio::time::Instant::now() >= deadline {
-            return;
-        }
-        // The app is gone: nothing waits for this push.
-        self.store.lock().await.push_gate().thank();
-        match until(deadline, self.remote.as_ref(), self.push_changes(event_tx)).await {
-            Some(Ok(_)) => {}
-            Some(Err(e)) => warn!("Final push failed: {e}"),
-            None => warn!("Final push cut off: the server is too slow"),
-        }
-    }
-
     async fn sync_cycle(&mut self, event_tx: &mpsc::Sender<SyncEvent>) {
+        let Some(_turn) = self.take_turn(event_tx).await else {
+            return;
+        };
         if self.may_sync().await {
             self.push_and_pull(event_tx).await;
         }

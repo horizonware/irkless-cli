@@ -24,10 +24,12 @@ fn switched(remote: Arc<MockRemote>) -> (SyncService, PathBuf, TempDir) {
     (service, live, tmp)
 }
 
+/// The data: the files of the locks come and stay.
 fn contents(dir: &Path) -> Vec<(PathBuf, String)> {
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
+        .filter(|path| path.extension().is_none_or(|e| e != "lock"))
         .map(|path| (path.clone(), std::fs::read_to_string(path).unwrap()))
         .collect();
     files.sort();
@@ -47,6 +49,8 @@ async fn a_cycle_neither_pushes_nor_merges_over_another_accounts_data() {
     assert!(remote.attempts.lock().unwrap().is_empty());
     assert_eq!(*remote.status_probes.lock().unwrap(), 0);
     assert_eq!(contents(&live), before);
+    let turn = wait_for_turn(&live, std::time::Duration::ZERO).await;
+    assert!(turn.is_some(), "left to a window that is signed in to it");
     assert!(matches!(
         rx.try_recv(),
         Ok(SyncEvent::Session(Some(SessionLoss::OtherAccount)))

@@ -32,6 +32,10 @@ impl StoreHandler {
 
         let total = parsed.len();
         let store = self.store.lock().await;
+        let _held = match store.hold() {
+            Ok(held) => held,
+            Err(e) => return MutationOutcome::save_failed(&e),
+        };
         let mut undo_ops: Vec<UndoOp> = Vec::new();
         let mut new_tasks = Vec::new();
         // Ids in parsed order, so a subtask can point at its root's uuid.
@@ -71,15 +75,22 @@ impl StoreHandler {
         let mut workspace = ctx.workspace.clone();
         // Added in a plan view: they join the plan in the same undo entry.
         let ids: Vec<String> = new_tasks.iter().map(|t| t.id.clone()).collect();
-        if let Some(before) = ctx.current_plan.clone()
-            && let Some(after) = plans::add_tasks(&before, &ids)
+        if let Some(plan) = &ctx.current_plan
+            && plans::add_tasks(plan, &ids).is_some()
         {
-            let next = after.clone();
+            let mut before = plan.clone();
             match Self::store_result(
                 "add quick-add tasks to plan",
-                store.update_entity::<Plan>(&after.id, |p| *p = next),
+                // To the stored plan: another process may have changed it.
+                store.update_entity::<Plan>(&plan.id, |stored| {
+                    before = stored.clone();
+                    if let Some(next) = plans::add_tasks(stored, &ids) {
+                        *stored = next;
+                    }
+                }),
             ) {
-                Ok(_) => {
+                Ok(None) => log::warn!("Plan {} is gone; the tasks aren't in it", plan.id),
+                Ok(Some(after)) => {
                     undo_ops.push(UndoOp::Update {
                         before: EntitySnapshot::Plan(Box::new(before)),
                         after: EntitySnapshot::Plan(Box::new(after.clone())),
@@ -96,7 +107,6 @@ impl StoreHandler {
                 Err(e) => write_error = Some(e),
             }
         }
-        drop(store);
         let saved = new_tasks.len();
         workspace.tasks.extend(new_tasks);
         self.signal_change();

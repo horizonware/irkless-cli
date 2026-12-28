@@ -201,3 +201,11 @@ fn a_history_step_moves_the_entry_to_the_redo_stack() {
     assert!(app.undo.history.peek_undo(&view).is_none());
     assert!(app.undo.history.peek_redo(&view).is_some());
 }
+
+#[test]
+fn a_write_another_process_is_in_the_way_of_says_so() {
+    let e = anyhow::Error::from(crate::file_lock::Busy).context("Failed to add task locally");
+    let outcome = MutationOutcome::save_failed(&e);
+    assert!(outcome.is_failure());
+    assert!(outcome.feedback.unwrap().text().contains("close it"));
+}

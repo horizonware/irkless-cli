@@ -61,11 +61,15 @@ pub(crate) enum ReorderDrop {
         /// Subtasks carried by a moved parent: `(id, new rank)`, rank-only
         /// writes in the same mutation (one undo entry).
         carried: Vec<(String, String)>,
+        /// The row before the drop, if `App` shows it dropped already.
+        before: Option<Box<Task>>,
     },
     Project {
         project_id: String,
         new_order: String,
         new_area_id: Option<Option<String>>,
+        /// As for a task.
+        before: Option<Box<Project>>,
     },
     Area {
         area_id: String,
@@ -373,7 +377,9 @@ impl App {
             self.drop_container_context(&task, snapshot, idx)
         };
 
+        let mut before = None;
         if let Some(t) = self.data.tasks.iter_mut().find(|t| t.id == task.id) {
+            before = Some(Box::new(t.clone()));
             t.order = Some(new_order.clone());
             t.project_id.clone_from(&new_project_id);
             t.area_id.clone_from(&new_area_id);
@@ -389,6 +395,7 @@ impl App {
                 new_parent: None,
                 restore_status: None,
                 carried,
+                before,
             },
         ));
 
@@ -481,7 +488,9 @@ impl App {
         };
 
         // Optimistic update mirroring `core::commands::reorder_task`.
+        let mut before = None;
         if let Some(t) = self.data.tasks.iter_mut().find(|t| t.id == task.id) {
+            before = Some(Box::new(t.clone()));
             t.order = Some(new_order.clone());
             t.project_id.clone_from(&new_project_id);
             t.area_id.clone_from(&new_area_id);
@@ -503,6 +512,7 @@ impl App {
                 restore_status,
                 // A nest payload has no children (D1); a detached subtask none.
                 carried: carried_ranks(&plan, &task.id),
+                before,
             },
         ));
     }

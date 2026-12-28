@@ -84,7 +84,7 @@ fn several_sets_of_data_are_offered_one_by_one() {
             asked.borrow_mut().push(question.to_string());
             answer
         };
-        settle_claims(&data, &ANN, Some(&server), asking, confirm).unwrap()
+        settle_claims(&data, &ANN, Some(&server), asking, || false, confirm).unwrap()
     };
 
     let (_, told) = settle(Asking::Once, true);
@@ -111,4 +111,47 @@ fn several_sets_of_data_are_offered_one_by_one() {
     let (_, told) = settle(Asking::Again, true);
     assert_eq!((asked.borrow().len(), told.len()), (1, 2));
     assert!(told[0].contains("comes back"), "{told:?}");
+}
+
+#[test]
+fn data_is_not_moved_for_an_account_that_was_replaced_meanwhile() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let data = AccountData::in_root(dir.path());
+    let state = dir.path().join("data/dev/sync_state.json");
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let bob = Account {
+        id: "bob",
+        email: "bob@example.com",
+        also: "bob@example.com",
+    };
+    let settle = |replaced: bool| {
+        let never = |_: &str| unreachable!("nothing to ask");
+        settle_claims(&data, &bob, None, Asking::Never, || replaced, never)
+    };
+    let refused = settle(true).unwrap_err();
+    assert!(refused.to_string().contains("signed this profile in"));
+    assert!(!state.exists());
+    settle(false).unwrap();
+    assert!(state.exists());
+}
+
+#[test]
+fn what_could_not_be_added_is_called_what_it_was() {
+    let claim = Claim {
+        path: "data".into(),
+        last_synced: None,
+        unsynced: 2,
+        live: true,
+    };
+    let said = |loose_headers| {
+        let done = Adopted {
+            left: 0,
+            loose_headers,
+            copy: "copy".into(),
+        };
+        added(&claim, &done, ANN.email)
+    };
+    assert!(said(0).contains("all of it was changes to synced items."));
+    assert!(said(1).contains("changes to synced items, or headers"));
+    assert!(said(2).contains("all of it was headers"));
 }

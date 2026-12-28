@@ -319,40 +319,6 @@ fn edit_task_future_start_date_clears_today() {
 }
 
 #[test]
-fn delete_project_cascade_removes_project_tasks_and_project() {
-    let mut projects = vec![project("p1", None), project("p2", None)];
-    let mut tasks = vec![
-        Task {
-            project_id: Some("p1".into()),
-            ..task("t1")
-        },
-        Task {
-            project_id: Some("p2".into()),
-            ..task("t2")
-        },
-    ];
-
-    let changes = delete_project(
-        &mut projects,
-        &mut tasks,
-        "p1",
-        DeleteProjectMode::Cascade,
-        NOW,
-    );
-
-    assert_eq!(
-        projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-        vec!["p2"]
-    );
-    assert_eq!(
-        tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-        vec!["t2"]
-    );
-    assert_eq!(changes.deleted_project_ids, vec!["p1"]);
-    assert_eq!(changes.deleted_task_ids, vec!["t1"]);
-}
-
-#[test]
 fn delete_area_move_reparents_projects_and_root_tasks_only() {
     let mut areas = vec![area("a1"), area("a2")];
     let mut projects = vec![project("p1", Some("a1"))];

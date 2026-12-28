@@ -1,8 +1,13 @@
 //! Trash and restore commands. Split out of `commands.rs` (over its size
 //! budget).
 
-use super::{ChangeSet, DeleteProjectMode, LocationTarget, TrashEntity, resolve_location};
+use std::collections::HashMap;
+
+use super::{
+    ChangeSet, DeleteProjectMode, LocationTarget, TrashEntity, delete_task, resolve_location,
+};
 use crate::core::gtd::{self, GtdStatus};
+use crate::core::workspace::WorkspaceData;
 use crate::models::{Area, Project, Task};
 
 /// Ids of `root` and every live descendant (subtask subtree), root first.
@@ -279,6 +284,76 @@ pub(crate) fn restore_batch(
     restore_entities(areas, projects, tasks, &members, now)
 }
 
+/// Delete `target` for good; a project takes the tasks with it that were moved
+/// to the Trash with it, and lets go of the others, as the server does: those
+/// trashed on their own stay in the Trash. `None`: it isn't in the Trash.
+pub(crate) fn delete_trashed(
+    workspace: &mut WorkspaceData,
+    target: &TrashEntity,
+    now: &str,
+) -> Option<ChangeSet> {
+    let (tasks, projects) = (&mut workspace.tasks, &mut workspace.projects);
+    match target {
+        TrashEntity::Task(id) => {
+            tasks.iter().find(|t| &t.id == id && t.is_trashed)?;
+            Some(delete_task(tasks, id))
+        }
+        TrashEntity::Project(id) => {
+            let project = projects.iter().find(|p| &p.id == id && p.is_trashed)?;
+            let batch = project.trashed_batch_id.clone();
+            // Id → whether it is a series template.
+            let going: HashMap<String, bool> = tasks
+                .iter()
+                .filter(|t| t.is_trashed && batch.is_some() && t.trashed_batch_id == batch)
+                .map(|t| (t.id.clone(), t.is_template))
+                .collect();
+            let mut changes = let_go_of_other_tasks(tasks, id, &going, now);
+            tasks.retain(|task| {
+                let stays = !going.contains_key(&task.id);
+                if !stays {
+                    changes.deleted_task_ids.push(task.id.clone());
+                }
+                stays
+            });
+            projects.retain(|p| &p.id != id);
+            changes.deleted_project_ids.push(id.clone());
+            Some(changes)
+        }
+    }
+}
+
+/// Take the tasks that aren't `going` out of the project, and from under the
+/// parents that go with it.
+fn let_go_of_other_tasks(
+    tasks: &mut [Task],
+    project_id: &str,
+    going: &HashMap<String, bool>,
+    now: &str,
+) -> ChangeSet {
+    let mut changes = ChangeSet::default();
+    let is_in = |task: &Task| task.project_id.as_deref() == Some(project_id);
+    for task in tasks.iter_mut().filter(|t| !going.contains_key(&t.id)) {
+        let parent = task.parent_id.as_ref().and_then(|id| going.get(id));
+        if parent.is_none() && !is_in(task) {
+            continue;
+        }
+        if let Some(of_template) = parent {
+            task.parent_id = None;
+            // A checklist row that outlives its template is an ordinary task.
+            if *of_template && task.recurrence.is_none() {
+                task.is_template = false;
+            }
+        }
+        if is_in(task) {
+            task.project_id = None;
+            task.project_name = None;
+        }
+        task.updated_at = Some(now.to_string());
+        changes.updated_task(task);
+    }
+    changes
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{NOW, area, project, task};
@@ -289,6 +364,50 @@ mod tests {
         t.trashed_at = Some(NOW.to_string());
         t.trashed_batch_id = Some(batch.to_string());
         t
+    }
+
+    #[test]
+    fn a_project_deleted_for_good_lets_go_of_the_tasks_that_are_not_in_the_trash() {
+        let in_project = |id: &str| Task {
+            project_id: Some("p".into()),
+            project_name: Some("p".into()),
+            is_in_someday_maybe: true,
+            ..task(id)
+        };
+        let mut gone = project("p", None);
+        gone.is_trashed = true;
+        gone.trashed_batch_id = Some("b".into());
+        let mut workspace = WorkspaceData {
+            projects: vec![gone],
+            tasks: vec![
+                in_project("live"),
+                trashed(in_project("trashed"), "b"),
+                trashed(task("no project id"), "b"),
+                trashed(task("another's"), "a"),
+                trashed(in_project("earlier"), "a"),
+                Task {
+                    parent_id: Some("trashed".into()),
+                    ..in_project("child")
+                },
+            ],
+            ..WorkspaceData::default()
+        };
+        let target = TrashEntity::Project("p".into());
+        let changes = delete_trashed(&mut workspace, &target, NOW).unwrap();
+        assert_eq!(changes.deleted_task_ids, ["trashed", "no project id"]);
+        assert_eq!(changes.deleted_project_ids, ["p"]);
+        let other = workspace.tasks.iter().position(|t| t.id == "another's");
+        assert!(workspace.tasks.remove(other.unwrap()).is_trashed);
+        for kept in [&workspace.tasks, &changes.updated_tasks] {
+            let ids: Vec<&str> = kept.iter().map(|t| t.id.as_str()).collect();
+            assert_eq!(ids, ["live", "earlier", "child"]);
+            for task in kept {
+                assert!(task.project_id.is_none() && task.project_name.is_none());
+                assert!(task.parent_id.is_none());
+                assert!(task.is_in_someday_maybe, "its list stays");
+                assert_eq!(task.is_trashed, task.id == "earlier");
+            }
+        }
     }
 
     #[test]

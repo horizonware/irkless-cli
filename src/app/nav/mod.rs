@@ -3,6 +3,7 @@
 //! view history and the `g t` jump to a task's tag.
 
 pub(super) mod info_pane;
+pub(crate) mod keep_place;
 pub(super) mod leap;
 pub(crate) mod list_nav;
 pub(super) mod search_nav;

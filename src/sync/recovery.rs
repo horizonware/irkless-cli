@@ -21,7 +21,7 @@ impl SyncService {
         event_tx: &mpsc::Sender<SyncEvent>,
     ) {
         let dirty = {
-            let store = self.store.lock().await;
+            let store = self.store().await;
             store
                 .get_needing_sync::<Plan>()
                 .is_ok_and(|d| !d.is_empty())
@@ -51,7 +51,7 @@ impl SyncService {
             .into_iter()
             .filter(|p| p.deleted_at.is_some())
             .collect();
-        match self.store.lock().await.drop_tombstoned_plans(&dead) {
+        match self.store().await.drop_tombstoned_plans(&dead) {
             Ok(0) => {}
             Ok(n) => {
                 info!("[sync] Dropped {n} plan(s) deleted on the server before pushing");
@@ -72,7 +72,7 @@ impl SyncService {
             self.plans_enabled = false;
             return self.save_state().await;
         };
-        self.store.lock().await.merge_plans_snapshot(plans)?;
+        self.store().await.merge_plans_snapshot(plans)?;
         notify_reload(event_tx).await;
         Ok(())
     }
@@ -83,7 +83,8 @@ impl SyncService {
     pub(super) async fn repull_tags(&mut self, event_tx: &mpsc::Sender<SyncEvent>) -> Result<()> {
         let tags = self.remote.fetch_full_snapshot().await?.tags;
         {
-            let store = self.store.lock().await;
+            let store = self.store().await;
+            let _held = store.hold()?;
             store.merge_snapshot(tags.clone())?;
             store.refresh_embedded_tags(&tags)?;
             store.strip_gone_tags()?;
@@ -116,6 +117,9 @@ impl SyncService {
         }
         if !restored {
             self.store_shape = 0;
+            if let Err(e) = self.save_state().await {
+                warn!("Failed to save that the cache is stale: {e:#}");
+            }
             // The rows are gone from the store: show that much now.
             notify_reload(event_tx).await;
         }
@@ -126,7 +130,7 @@ impl SyncService {
     /// the channel is full) loses nothing: the next cycle signals again, and
     /// what is left is printed on exit.
     pub(super) async fn signal_set_aside(&self, event_tx: &mpsc::Sender<SyncEvent>) {
-        if self.store.lock().await.has_set_aside_notice()
+        if self.store().await.has_set_aside_notice()
             && let Err(e) = event_tx.try_send(SyncEvent::SetAside)
         {
             debug!("[sync] SetAside not delivered: {e}");

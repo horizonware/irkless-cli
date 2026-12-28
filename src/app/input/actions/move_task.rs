@@ -7,102 +7,14 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
 
 use crate::app::nav::list_nav::next_row;
-use crate::app::{App, DisplayItem, InputMode, PendingMutation};
+use crate::app::{App, ConvertPick, InputMode, MoveTarget, PendingMutation};
+use crate::core::commands::{BulkAction, DeleteAreaMode, DeleteProjectMode};
 
 impl App {
     pub(in crate::app::input) fn handle_move_task_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Esc => {
-                // If the modal is acting as a ConfirmDelete sub-flow, return
-                // to the confirm modal instead of Normal so the user can pick
-                // another option or cancel outright.
-                let was_for_delete = self.move_modal.for_delete_project.is_some()
-                    || self.move_modal.for_delete_area.is_some();
-                self.move_modal.for_delete_project = None;
-                self.move_modal.for_delete_area = None;
-                self.move_modal.for_convert = None;
-                self.move_modal.search.clear();
-                if was_for_delete && self.modals.confirm_delete.is_some() {
-                    self.input_mode = InputMode::ConfirmDelete;
-                } else {
-                    self.input_mode = InputMode::Normal;
-                }
-            }
-            KeyCode::Enter => {
-                // Apply the move. If the modal was opened as a sub-flow of
-                // ConfirmDelete (project or area), route the chosen target
-                // into the corresponding delete mutation instead of a
-                // single-task move.
-                if let Some(idx) = self.move_modal.filtered.get(self.move_modal.selected) {
-                    let target = self.move_modal.items[*idx].clone();
-
-                    if let Some(pick) = self.move_modal.for_convert.take() {
-                        self.enqueue_mutation(match pick {
-                            crate::app::ConvertPick::Promote(task_id) => {
-                                let area = match &target {
-                                    crate::app::MoveTarget::Area(id, _) => Some(id.clone()),
-                                    _ => None,
-                                };
-                                PendingMutation::PromoteTask(task_id, area)
-                            }
-                            crate::app::ConvertPick::Demote(project_id) => {
-                                PendingMutation::DemoteProject(project_id, target.location_target())
-                            }
-                        });
-                        self.input_mode = InputMode::Normal;
-                        self.move_modal.search.clear();
-                    } else if let Some(project_id) = self.move_modal.for_delete_project.take() {
-                        // Delete is trash now: relocate the tasks, then trash
-                        // the project alone.
-                        self.enqueue_mutation(PendingMutation::TrashProject(
-                            project_id,
-                            crate::app::DeleteProjectMode::MoveTasksThenDelete(
-                                target.location_target(),
-                            ),
-                        ));
-                        self.input_mode = InputMode::Normal;
-                        self.move_modal.search.clear();
-                    } else if let Some(area_id) = self.move_modal.for_delete_area.take() {
-                        // Area move: only Area targets (or "No Area" → NoProject) make sense.
-                        let new_area_id = match &target {
-                            crate::app::MoveTarget::Area(id, _) => Some(id.clone()),
-                            crate::app::MoveTarget::NoProject | crate::app::MoveTarget::Inbox => {
-                                None
-                            }
-                            // Projects aren't a sensible target for a bulk
-                            // area-move; fall back to the project's area.
-                            crate::app::MoveTarget::Project(pid, _, _) => self
-                                .data
-                                .projects
-                                .iter()
-                                .find(|p| &p.id == pid)
-                                .and_then(|p| p.area_id.clone()),
-                        };
-                        self.enqueue_mutation(PendingMutation::DeleteArea(
-                            area_id,
-                            crate::app::DeleteAreaMode::MoveContentsThenDelete { new_area_id },
-                        ));
-                        self.input_mode = InputMode::Normal;
-                        self.move_modal.search.clear();
-                    } else if !self.marks.is_empty() {
-                        self.enqueue_bulk(crate::core::commands::BulkAction::Move(
-                            target.location_target(),
-                        ));
-                        self.input_mode = InputMode::Normal;
-                        self.move_modal.search.clear();
-                    } else if let Some(i) = self.task_list.state.selected() {
-                        let items = self.get_grouped_tasks();
-                        if let Some(DisplayItem::Task(task)) = items.get(i) {
-                            self.enqueue_mutation(PendingMutation::MoveTask(
-                                task.id.clone(),
-                                target,
-                            ));
-                            self.input_mode = InputMode::Normal;
-                            self.move_modal.search.clear();
-                        }
-                    }
-                }
-            }
+            KeyCode::Esc => self.cancel_move_modal(),
+            KeyCode::Enter => self.commit_move_modal(),
             KeyCode::Down | KeyCode::Char('\t') => {
                 self.move_modal.selected =
                     next_row(self.move_modal.selected, self.move_modal.filtered.len());
@@ -122,6 +34,81 @@ impl App {
         }
     }
 
+    fn cancel_move_modal(&mut self) {
+        // If the modal is acting as a ConfirmDelete sub-flow, return to the
+        // confirm modal instead of Normal so the user can pick another option
+        // or cancel outright.
+        let was_for_delete = self.move_modal.for_delete_project.is_some()
+            || self.move_modal.for_delete_area.is_some();
+        self.move_modal.forget_what_for();
+        self.move_modal.search.clear();
+        self.input_mode = if was_for_delete && self.modals.confirm_delete.is_some() {
+            InputMode::ConfirmDelete
+        } else {
+            InputMode::Normal
+        };
+    }
+
+    /// Apply the highlighted destination to what the modal was opened for: a
+    /// conversion, a delete that moves the contents out first (opened from
+    /// `ConfirmDelete`), the marked tasks, or one task.
+    fn commit_move_modal(&mut self) {
+        let modal = &mut self.move_modal;
+        let picked = modal.filtered.get(modal.selected);
+        let Some(target) = picked.and_then(|idx| modal.items.get(*idx)).cloned() else {
+            return;
+        };
+        let for_task = modal.for_task.take();
+        let mutation = if let Some(pick) = modal.for_convert.take() {
+            Some(match pick {
+                ConvertPick::Promote(task_id) => {
+                    let area = match &target {
+                        MoveTarget::Area(id, _) => Some(id.clone()),
+                        _ => None,
+                    };
+                    PendingMutation::PromoteTask(task_id, area)
+                }
+                ConvertPick::Demote(project_id) => {
+                    PendingMutation::DemoteProject(project_id, target.location_target())
+                }
+            })
+        } else if let Some(project_id) = modal.for_delete_project.take() {
+            // Delete is trash now: relocate the tasks, then trash the project
+            // alone.
+            Some(PendingMutation::TrashProject(
+                project_id,
+                DeleteProjectMode::MoveTasksThenDelete(target.location_target()),
+            ))
+        } else if let Some(area_id) = modal.for_delete_area.take() {
+            // Area move: only Area targets (or "No Area" → NoProject) make sense.
+            let new_area_id = match &target {
+                MoveTarget::Area(id, _) => Some(id.clone()),
+                MoveTarget::NoProject | MoveTarget::Inbox => None,
+                // Projects aren't a sensible target for a bulk area-move; fall
+                // back to the project's area.
+                MoveTarget::Project(pid, _, _) => {
+                    let mut projects = self.data.projects.iter();
+                    let project = projects.find(|p| &p.id == pid);
+                    project.and_then(|p| p.area_id.clone())
+                }
+            };
+            Some(PendingMutation::DeleteArea(
+                area_id,
+                DeleteAreaMode::MoveContentsThenDelete { new_area_id },
+            ))
+        } else if self.marks.is_empty() {
+            for_task.map(|id| PendingMutation::MoveTask(id, target))
+        } else {
+            self.enqueue_bulk(BulkAction::Move(target.location_target()));
+            None
+        };
+        if let Some(mutation) = mutation {
+            self.enqueue_mutation(mutation);
+        }
+        self.input_mode = InputMode::Normal;
+        self.move_modal.search.clear();
+    }
+
     pub(in crate::app::input) fn handle_move_task_mouse(
         &mut self,
         mouse: ratatui::crossterm::event::MouseEvent,
@@ -137,24 +124,11 @@ impl App {
                         let clicked = (mouse.row - list_top) as usize;
                         if clicked < self.move_modal.filtered.len() {
                             self.move_modal.selected = clicked;
-                            let target =
-                                self.move_modal.items[self.move_modal.filtered[clicked]].clone();
-                            if let Some(i) = self.task_list.state.selected() {
-                                let items = self.get_grouped_tasks();
-                                if let Some(DisplayItem::Task(task)) = items.get(i) {
-                                    self.enqueue_mutation(PendingMutation::MoveTask(
-                                        task.id.clone(),
-                                        target,
-                                    ));
-                                    self.input_mode = InputMode::Normal;
-                                    self.move_modal.search.clear();
-                                }
-                            }
+                            self.commit_move_modal();
                         }
                     }
                 } else {
-                    self.input_mode = InputMode::Normal;
-                    self.move_modal.search.clear();
+                    self.cancel_move_modal();
                 }
             }
             MouseEventKind::ScrollUp => {
@@ -171,7 +145,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
 
     use crate::app::{
         App, ConfirmDeleteState, DeleteTarget, InputMode, MoveTarget, PendingMutation,
@@ -200,6 +176,7 @@ mod tests {
         ];
         app.move_modal.filtered = (0..app.move_modal.items.len()).collect();
         app.move_modal.selected = 0;
+        app.move_modal.for_task = Some("t1".to_string());
         app.task_list.state.select(Some(0));
         app
     }
@@ -245,6 +222,44 @@ mod tests {
             }
             _ => panic!("wrong mutation"),
         }
+    }
+
+    fn click(app: &mut App, row: u16) {
+        app.move_modal.popup_rect = ratatui::layout::Rect::new(10, 10, 40, 12);
+        app.handle_move_task_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 12,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    #[test]
+    fn a_click_does_what_enter_does() {
+        let mut app = move_app();
+        app.move_modal.for_delete_project = Some("p9".to_string());
+        click(&mut app, 15);
+        let queued = app.take_next_mutation();
+        assert!(matches!(queued, Some(PendingMutation::TrashProject(id, _)) if id == "p9"));
+
+        let mut app = move_app();
+        app.input_mode = InputMode::Normal;
+        app.selected_column = 1;
+        app.handle_key(key(KeyCode::Char('x')));
+        app.input_mode = InputMode::MoveTask;
+        click(&mut app, 15);
+        let queued = app.take_next_mutation();
+        assert!(matches!(queued, Some(PendingMutation::Bulk(..))));
+    }
+
+    #[test]
+    fn a_click_outside_forgets_what_it_was_opened_for() {
+        let mut app = move_app();
+        app.move_modal.for_delete_project = Some("p9".to_string());
+        click(&mut app, 2);
+        assert!(matches!(app.input_mode, InputMode::Normal));
+        assert!(app.move_modal.for_delete_project.is_none());
+        assert!(app.take_next_mutation().is_none());
     }
 
     #[test]

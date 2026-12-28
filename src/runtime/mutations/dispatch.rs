@@ -1,12 +1,15 @@
 //! Pending mutation dispatcher.
 
 use super::foreground::{Foreground, Transfer, wait_or_cancel};
+use super::form_saves;
 use super::refusals;
 use super::{HistoryRequest, MutationHandler, QuickAddRequest, task_from_form};
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::MutationOutcome;
+use crate::app::nav::keep_place::Place;
 use crate::app::{App, PendingMutation, ReorderDrop};
 use crate::core::commands::{AreaReorderPatch, ProjectReorderPatch, TaskReorderPatch};
+use crate::core::entity::{EntityKind, HasId};
 use crate::core::sanitize::sanitize_line;
 use crate::undo::Direction;
 use std::time::Instant;
@@ -24,10 +27,14 @@ pub(crate) async fn process_next_mutation_in(
         return false;
     };
 
-    if refusals::refused(app, &mutation) {
+    let form = app.take_sent_form(&mutation);
+    if refusals::refused(app, &mutation)
+        || form_saves::is_for_nothing(app, &mutation, form.as_ref())
+    {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
         return true;
     }
+    let target = mutation.target().map(|(kind, id)| (kind, id.to_string()));
 
     // Creates rank their rows when they are applied: while a rank epoch
     // resync holds the gate, wait (retried next tick) so the ranks are
@@ -42,6 +49,8 @@ pub(crate) async fn process_next_mutation_in(
         return false;
     }
 
+    let gone_on = place_gone_on_to(app, &mutation);
+
     let Some(mutation) = run_direct_call(app, handler, ui, mutation).await else {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
         return true;
@@ -54,7 +63,7 @@ pub(crate) async fn process_next_mutation_in(
             let task = task_from_form(app, &form);
             app.apply_outcome(
                 handler
-                    .handle_create_task(&app.mutation_context(), task)
+                    .handle_create_task(&app.context_for_new_tasks(), task)
                     .await,
             );
         }
@@ -67,7 +76,7 @@ pub(crate) async fn process_next_mutation_in(
             let request = QuickAddRequest::place(app, state);
             app.apply_outcome(
                 handler
-                    .handle_quick_add(&app.mutation_context(), request)
+                    .handle_quick_add(&app.context_for_new_tasks(), request)
                     .await,
             );
         }
@@ -141,23 +150,35 @@ pub(crate) async fn process_next_mutation_in(
                     .await,
             );
         }
-        PendingMutation::EditProject(id, patch) => {
+        PendingMutation::EditProject(id, edit) => {
+            let patch = edit.onto(app.data.projects.iter().find(|row| row.id == id));
             app.apply_outcome(
                 handler
                     .handle_edit_project(&app.mutation_context(), id, patch)
                     .await,
             );
         }
-        PendingMutation::EditArea(id, patch) => app.apply_outcome(
-            handler
-                .handle_edit_area(&app.mutation_context(), id, patch)
-                .await,
-        ),
-        PendingMutation::SaveTag(id, patch) => app.apply_outcome(
-            handler
-                .handle_save_tag(&app.mutation_context(), id, patch)
-                .await,
-        ),
+        PendingMutation::EditArea(id, edit) => {
+            let patch = edit.onto(app.data.areas.iter().find(|row| row.id == id));
+            app.apply_outcome(
+                handler
+                    .handle_edit_area(&app.mutation_context(), id, patch)
+                    .await,
+            );
+        }
+        PendingMutation::SaveTag(id, edit) => {
+            let row = app
+                .data
+                .tags
+                .iter()
+                .find(|row| Some(&row.id) == id.as_ref());
+            let patch = edit.onto(row);
+            app.apply_outcome(
+                handler
+                    .handle_save_tag(&app.mutation_context(), id, patch)
+                    .await,
+            );
+        }
         PendingMutation::DeleteTag(id) => {
             app.apply_outcome(handler.handle_delete_tag(&app.mutation_context(), id).await)
         }
@@ -290,8 +311,29 @@ pub(crate) async fn process_next_mutation_in(
             clamp_task_selection(app);
         }
     }
+    if let Some(place) = gone_on {
+        app.return_to_after_own_change(&place);
+    }
+    if let (Some(form), Some((kind, id))) = (form, target) {
+        form_saves::done(app, form, (kind, &id));
+    }
     app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
     true // Mutation handled, continue loop
+}
+
+/// Where the cursor is, if it has left the tasks that `mutation`, which had to
+/// wait, changes: it stays there. On one of them it keeps its row instead, so
+/// the next task moves up to it.
+fn place_gone_on_to(app: &App, mutation: &PendingMutation) -> Option<Place> {
+    let focused = app.focused_task_id()?;
+    let is_about_it = match mutation {
+        PendingMutation::Bulk(_, ids) => ids.contains(&focused),
+        _ => match mutation.target()? {
+            (EntityKind::Tasks, id) => id == focused,
+            _ => return None,
+        },
+    };
+    (!is_about_it).then(|| app.place())
 }
 
 /// Undo/redo, App half: honour the sync-race guard's cooldown, resolve the
@@ -331,14 +373,18 @@ pub(crate) async fn run_history(app: &mut App, handler: &dyn MutationHandler, di
     };
     let Some(entry) = peeked.cloned() else { return };
     let request = HistoryRequest { dir, view, entry };
-    app.apply_outcome(
-        handler
-            .handle_history(&app.mutation_context(), request)
-            .await,
-    );
+    let outcome = handler
+        .handle_history(&app.mutation_context(), request)
+        .await;
+    let place = outcome.landed.is_some().then(|| app.place());
+    app.apply_outcome(outcome);
+    if let Some(place) = place {
+        app.return_to_after_own_change(&place);
+    }
 }
 
-/// Hand a reorder drop to its handler as the matching rank patch.
+/// Hand a reorder drop to its handler as the matching rank patch, with the row
+/// as it was before it: so only what the drop changed counts as changed.
 async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: ReorderDrop) {
     match drop {
         ReorderDrop::Task {
@@ -349,11 +395,14 @@ async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: Re
             new_parent,
             restore_status,
             carried,
+            before,
         } => {
+            let mut ctx = app.mutation_context();
+            put_back(&mut ctx.workspace.tasks, before);
             app.apply_outcome(
                 handler
                     .handle_reorder_task(
-                        &app.mutation_context(),
+                        &ctx,
                         task_id,
                         TaskReorderPatch {
                             order: new_order,
@@ -371,11 +420,14 @@ async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: Re
             project_id,
             new_order,
             new_area_id,
+            before,
         } => {
+            let mut ctx = app.mutation_context();
+            put_back(&mut ctx.workspace.projects, before);
             app.apply_outcome(
                 handler
                     .handle_reorder_project(
-                        &app.mutation_context(),
+                        &ctx,
                         project_id,
                         ProjectReorderPatch {
                             order: new_order,
@@ -399,6 +451,14 @@ async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: Re
     }
 }
 
+fn put_back<T: HasId>(rows: &mut [T], before: Option<Box<T>>) {
+    if let Some(before) = before
+        && let Some(row) = rows.iter_mut().find(|row| row.id() == before.id())
+    {
+        *row = *before;
+    }
+}
+
 /// The auto sweep (`cli-auto-logbook`).
 async fn run_auto_logbook(app: &mut App, handler: &dyn MutationHandler, days: u32) {
     if app.auto_logbook_blocked() {
@@ -409,12 +469,13 @@ async fn run_auto_logbook(app: &mut App, handler: &dyn MutationHandler, days: u3
     let outcome = handler
         .handle_auto_logbook(&app.mutation_context(), days, chrono::Utc::now())
         .await;
-    let landed = outcome.landed.is_some();
+    let place = outcome.landed.is_some().then(|| app.place());
     app.apply_outcome(outcome);
-    if landed {
-        // Rows left the list without a keypress: keep the cursors on it.
+    if let Some(place) = place {
+        // Rows left the list without a keypress.
         clamp_task_selection(app);
         clamp_sidebar_selection(app);
+        app.return_to(&place);
     }
 }
 

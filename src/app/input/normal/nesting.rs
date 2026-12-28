@@ -72,6 +72,7 @@ impl App {
             new_parent: Some(Some(target)),
             restore_status: None,
             carried: vec![],
+            before: None,
         }));
     }
 
@@ -114,6 +115,7 @@ impl App {
             new_parent: Some(None),
             restore_status: Some(status),
             carried: vec![],
+            before: None,
         }));
     }
 }
@@ -140,6 +142,7 @@ mod tests {
             new_parent,
             restore_status,
             carried,
+            ..
         }) = m
         else {
             panic!("expected a task reorder drop");

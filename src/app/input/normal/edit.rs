@@ -3,12 +3,8 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use chrono::Utc;
-use edtui::{EditorEventHandler, EditorState};
-
 use crate::app::{
-    App, CalendarTarget, DisplayItem, InlineTagPickerState, InputMode, SidebarItem, SidebarView,
-    TaskFormField, TaskFormState,
+    App, DisplayItem, InlineTagPickerState, InputMode, SidebarItem, SidebarView, TaskFormState,
 };
 
 impl App {
@@ -56,92 +52,11 @@ impl App {
                     if let Some(DisplayItem::Task(task)) = items.get(i) {
                         self.build_location_items();
                         self.input_mode = InputMode::CreateTask;
-                        let today = Utc::now().date_naive();
-
-                        // Extract date portion from ISO datetime strings
-                        let defer_until = task
-                            .start_date
-                            .as_ref()
-                            .and_then(|d| d.get(..10))
-                            .unwrap_or_default()
-                            .to_string();
-                        let due_by = task
-                            .due_date
-                            .as_ref()
-                            .and_then(|d| d.get(..10))
-                            .unwrap_or_default()
-                            .to_string();
-
-                        // Build notes EditorState from existing notes
-                        let notes_state = match &task.notes {
-                            Some(n) if !n.is_empty() => {
-                                EditorState::new(edtui::Lines::from(n.as_str()))
-                            }
-                            _ => EditorState::default(),
-                        };
-
-                        // Derive location from task's project/area/flags
-                        let location = if let Some(ref pid) = task.project_id {
-                            Some(SidebarItem::Project(pid.clone()))
-                        } else if let Some(ref aid) = task.area_id {
-                            Some(SidebarItem::Area(aid.clone()))
-                        } else if task.is_in_inbox {
-                            Some(SidebarItem::Inbox)
-                        } else if task.is_in_someday_maybe {
-                            Some(SidebarItem::SomedayMaybe)
-                        } else if task.is_waiting_for {
-                            Some(SidebarItem::WaitingFor)
-                        } else if task.is_delegated {
-                            Some(SidebarItem::Delegated)
-                        } else {
-                            Some(SidebarItem::Inbox)
-                        };
-
-                        let title_len = task.title.len();
-                        let defer_len = defer_until.len();
-                        let due_len = due_by.len();
-                        self.modals.task_form = Some(TaskFormState {
-                            active_field: TaskFormField::Title,
-                            title: task.title.clone(),
-                            title_cursor: title_len,
-                            tag_input: String::new(),
-                            tag_input_cursor: 0,
-                            selected_tags: task.tags.clone(),
-                            filtered_tags: self.data.tags.clone(),
-                            tag_select_index: 0,
-                            notes_state,
-                            notes_handler: EditorEventHandler::default(),
-                            defer_until,
-                            defer_cursor: defer_len,
-                            due_by,
-                            due_cursor: due_len,
-                            is_flagged: task.is_flagged,
-                            is_today: task.is_in_today,
-                            location,
-                            gtd: None,
-                            calendar_date: today,
-                            show_calendar: false,
-                            calendar_target: CalendarTarget::Defer,
-                            show_location_picker: false,
-                            location_search: String::new(),
-                            location_filtered: (0..self.move_modal.items.len()).collect(),
-                            location_selected: 0,
-                            editing_task_id: Some(task.id.clone()),
-                            sibling_of: None,
-                            // Top-level tasks only (a subtask's completion
-                            // always follows the mirror of its parent).
-                            completion_independent: task
-                                .parent_id
-                                .is_none()
-                                .then(|| task.is_completion_independent()),
-                            follow_up: (!task.is_header()).then(|| {
-                                crate::app::forms::follow_up::FollowUpState::for_task(Some(task))
-                            }),
-                            repeat_row: crate::app::repeat::RepeatRow {
-                                offered: !task.is_header() && task.parent_id.is_none(),
-                                requested: false,
-                            },
-                        });
+                        self.modals.task_form = Some(TaskFormState::to_edit(
+                            task,
+                            self.data.tags.clone(),
+                            self.move_modal.items.len(),
+                        ));
                     }
                 }
             }
@@ -164,9 +79,10 @@ impl App {
 
     /// Open the inline tag picker on the selected task, if one is selected.
     fn open_inline_tag_picker(&mut self) {
-        if self.selected_column == 1
-            && let Some(ids) = self.action_targets()
-        {
+        if self.selected_column == 1 && !self.marks.is_empty() {
+            let Some(ids) = self.marked_targets() else {
+                return;
+            };
             // Marked rows: the tags they all carry; each change toggles
             // uniformly (`add-cli-multi-select`).
             let common: Vec<crate::models::Tag> = self
@@ -189,6 +105,7 @@ impl App {
                 filtered_tags: self.data.tags.clone(),
                 selected_index: 0,
                 current_tags: common.clone(),
+                opened_tags: Vec::new(),
                 bulk: Some((ids, common)),
             });
             self.input_mode = InputMode::InlineTagPicker;
@@ -205,6 +122,7 @@ impl App {
                     filtered_tags: self.data.tags.clone(),
                     selected_index: 0,
                     current_tags: task.tags.clone(),
+                    opened_tags: task.tags.clone(),
                     bulk: None,
                 });
                 self.input_mode = InputMode::InlineTagPicker;

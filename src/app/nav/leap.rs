@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::nav::keep_place::RowKey;
 use crate::app::{
     App, DisplayItem, InputMode, LeapMatch, LeapState, LeapTarget, SidebarItem, SidebarView,
 };
@@ -154,8 +155,9 @@ impl App {
         };
 
         match target {
-            LeapTarget::Sidebar(sidebar_idx) => {
-                if sidebar_idx < self.sidebar.items.len() {
+            LeapTarget::Sidebar(target) => {
+                let mut items = self.sidebar.items.iter();
+                if let Some(sidebar_idx) = items.position(|item| item.is_same_row(&target)) {
                     self.sidebar.index = sidebar_idx;
                     self.selected_column = 0;
                     self.task_list.state.select(Some(0));
@@ -163,9 +165,9 @@ impl App {
                     self.update_info_items();
                 }
             }
-            LeapTarget::Task(task_idx) => {
-                let items = self.get_grouped_tasks();
-                if task_idx < items.len() {
+            LeapTarget::Task(id) => {
+                let key = Some(RowKey::Task(id));
+                if let Some(task_idx) = self.row_keys().iter().position(|row| *row == key) {
                     self.task_list.state.select(Some(task_idx));
                     self.selected_column = 1;
                     self.update_info_items();
@@ -220,7 +222,7 @@ impl App {
                 continue;
             };
             if let Some(raw) = raw_match_for_haystack(
-                LeapTarget::Sidebar(i),
+                LeapTarget::Sidebar(item.clone()),
                 &haystack,
                 needle,
                 sidebar_x0,
@@ -257,7 +259,7 @@ impl App {
             let prefix_w = task_title_prefix_width(t);
             let inner_right = self.rects.tasks.x + self.rects.tasks.width.saturating_sub(1);
             if let Some(raw) = raw_match_for_haystack(
-                LeapTarget::Task(idx),
+                LeapTarget::Task(t.id.clone()),
                 &t.title,
                 needle,
                 task_x0 + prefix_w,
@@ -501,7 +503,7 @@ mod tests {
 
     fn mk_raw(natural: Option<char>) -> RawMatch {
         RawMatch {
-            target: LeapTarget::Task(0),
+            target: LeapTarget::Task("0".into()),
             screen_y: 0,
             screen_x_match: 0,
             label_cell_x: 0,
@@ -529,8 +531,9 @@ mod tests {
 
     #[test]
     fn raw_match_for_haystack_builds_coordinates_and_label() {
-        let raw = raw_match_for_haystack(LeapTarget::Task(3), "Holidays", "li", 10, 4, None)
-            .expect("expected match");
+        let raw =
+            raw_match_for_haystack(LeapTarget::Task("3".into()), "Holidays", "li", 10, 4, None)
+                .expect("expected match");
 
         assert_eq!(raw.screen_y, 4);
         assert_eq!(raw.screen_x_match, 12);
@@ -540,7 +543,14 @@ mod tests {
 
     #[test]
     fn raw_match_for_haystack_skips_overflowing_match() {
-        let raw = raw_match_for_haystack(LeapTarget::Task(3), "Holidays", "li", 10, 4, Some(14));
+        let raw = raw_match_for_haystack(
+            LeapTarget::Task("3".into()),
+            "Holidays",
+            "li",
+            10,
+            4,
+            Some(14),
+        );
 
         assert!(raw.is_none());
     }

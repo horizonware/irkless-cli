@@ -67,6 +67,7 @@ impl StoreHandler {
     /// either way, without dirtying the row.
     async fn store_template(&self, template: &Task) {
         let store = self.store.lock().await;
+        let _held = store.hold();
         if let Err(e) = store.merge_delta(vec![template.clone()]) {
             log::error!("Failed to store the repeat template: {e:#}");
             return;
@@ -86,6 +87,7 @@ impl StoreHandler {
     /// queueing anything: the server did both already.
     async fn drop_template(&self, template_id: &str) {
         let store = self.store.lock().await;
+        let _held = store.hold();
         if let Err(e) = store.remove_entity::<Task>(template_id) {
             log::error!("Failed to drop the repeat template: {e:#}");
         }

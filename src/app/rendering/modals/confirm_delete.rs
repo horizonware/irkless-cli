@@ -55,9 +55,13 @@ impl App {
                     .find(|p| &p.id == id)
                     .map_or_else(|| id.clone(), |p| normalize_emoji_for_display(&p.name)),
             ),
-            DeleteTarget::EmptyTrash(count) => (
+            DeleteTarget::EmptyTrash(ids) => (
                 "Trash",
-                format!("{count} item{}", if *count == 1 { "" } else { "s" }),
+                format!(
+                    "{} item{}",
+                    ids.len(),
+                    if ids.len() == 1 { "" } else { "s" }
+                ),
             ),
             DeleteTarget::Attachment { name, .. } => ("Attachment", name.clone()),
             DeleteTarget::Tag(id) => (

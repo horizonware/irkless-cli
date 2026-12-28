@@ -17,7 +17,7 @@ impl App {
             return;
         };
         let t = self.current_theme;
-        let entries = self.plan_picker_entries();
+        let entries = &picker.entries;
         let height = u16::try_from(entries.len() + 3).unwrap_or(u16::MAX);
         let popup_area = Self::centered_rect_fixed(40, height, f.area());
         f.render_widget(ratatui::widgets::Clear, popup_area);

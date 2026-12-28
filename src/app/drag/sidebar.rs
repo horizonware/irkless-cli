@@ -109,7 +109,9 @@ impl App {
                     .and_then(|id| self.data.areas.iter().find(|area| &area.id == id))
                     .map(|area| area.name.clone());
 
+                let mut before = None;
                 if let Some(p) = self.data.projects.iter_mut().find(|p| p.id == pid) {
+                    before = Some(Box::new(p.clone()));
                     p.order = Some(new_order.clone());
                     p.area_id.clone_from(&new_area_id);
                     p.area_name = new_area_name;
@@ -120,6 +122,7 @@ impl App {
                         project_id: pid,
                         new_order,
                         new_area_id: Some(new_area_id),
+                        before,
                     },
                 ));
             }

@@ -16,6 +16,7 @@ use ratatui::widgets::ListState;
 use std::collections::HashSet;
 
 use crate::app::forms::emoji_picker::EmojiPickerState;
+use crate::app::forms::sent::{NotesEdit, SentForm};
 use crate::app::{
     CollectionFormState, ConfirmDeleteState, CreateEntityState, InfoItem, InlineTagPickerState,
     InputMode, LeapState, LogbookDateFilter, MoveTarget, QuickAddState, SearchResult, SidebarItem,
@@ -51,6 +52,9 @@ pub(crate) struct MoveModalUi {
     pub selected: usize,
     /// Stored for mouse hit detection.
     pub popup_rect: Rect,
+    /// The task it was opened to move, whatever is selected later. Marked
+    /// tasks go first.
+    pub for_task: Option<String>,
     /// Set while the modal is picking a move-target for a project delete.
     pub for_delete_project: Option<String>,
     /// Set while the modal is picking a move-target for an area delete.
@@ -58,6 +62,16 @@ pub(crate) struct MoveModalUi {
     /// Set while the modal is picking a task ⇄ project conversion's
     /// destination (`C` `C`).
     pub for_convert: Option<ConvertPick>,
+}
+
+impl MoveModalUi {
+    /// Drop what it was opened for.
+    pub(crate) fn forget_what_for(&mut self) {
+        self.for_task = None;
+        self.for_delete_project = None;
+        self.for_delete_area = None;
+        self.for_convert = None;
+    }
 }
 
 /// What the move picker is choosing a destination for, in a conversion.
@@ -86,12 +100,21 @@ pub(crate) struct InfoPaneUi {
     pub items: Vec<InfoItem>,
     pub state: ListState,
     pub notes_state: EditorState,
+    /// What the notes editor is open for, and the text it was opened with.
+    pub editing: Option<NotesEdit>,
     pub notes_handler: EditorEventHandler,
     /// Scroll offset of the rendered notes block, in rows.
     pub notes_scroll: u16,
     /// Largest scroll the last draw allowed (`None` before the first draw):
     /// past it, moving down leaves the notes for the rows below.
     pub notes_max_scroll: Option<u16>,
+}
+
+impl InfoPaneUi {
+    /// The text in the notes editor.
+    pub(crate) fn notes_text(&self) -> String {
+        self.notes_state.lines.flatten(&Some('\n')).iter().collect()
+    }
 }
 
 /// Screen rectangles captured during the last draw, kept for mouse hit
@@ -285,6 +308,13 @@ pub(crate) struct Modals {
     pub emoji_return_mode: Option<InputMode>,
     /// Active leap-jump (vim-sneak style `;xx`). `None` outside `InputMode::Leap`.
     pub leap: Option<LeapState>,
+    /// The plan whose view showed when a form for new tasks was opened: they
+    /// join it, whatever fills the slot later. `None`: none was opened.
+    pub new_tasks_plan: Option<Option<String>>,
+    /// Saved forms whose save isn't done yet.
+    pub sent_forms: Vec<SentForm>,
+    /// Forms to open again: what they were for is gone.
+    pub forms_to_give_back: Vec<SentForm>,
 }
 
 #[cfg(test)]

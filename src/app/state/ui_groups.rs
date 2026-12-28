@@ -163,6 +163,33 @@ pub(crate) struct LoopFlags {
     pub needs_clear: bool,
 }
 
+/// What this window keeps in `workspace.json` and `config.json`.
+pub(crate) struct SavedUi {
+    /// As last loaded or saved here: tells what this window has changed.
+    pub workspace: crate::config::WorkspaceState,
+    pub workspace_due: bool,
+    pub theme_due: bool,
+}
+
+impl SavedUi {
+    pub(crate) const fn loaded(workspace: crate::config::WorkspaceState) -> Self {
+        Self {
+            workspace,
+            workspace_due: false,
+            theme_due: false,
+        }
+    }
+
+    pub(crate) const fn is_due(&self) -> bool {
+        self.workspace_due || self.theme_due
+    }
+
+    pub(crate) const fn done(&mut self) {
+        self.workspace_due = false;
+        self.theme_due = false;
+    }
+}
+
 /// Sync-service state the UI reads: the status line, plus the rank gate.
 pub(crate) struct SyncUi {
     pub status: SyncStatus,
@@ -215,13 +242,15 @@ impl SyncUi {
         !self.is_stopped()
     }
 
-    /// The same for a window nobody is using, every two seconds.
-    pub(crate) fn look_at_owner_again(&mut self) {
+    /// The same for a window nobody is using, every two seconds. Returns
+    /// whether it was time to look, and the data is this window's.
+    pub(crate) fn look_at_owner_again(&mut self) -> bool {
         const INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
         if self.last_owner_look.is_none_or(|t| t.elapsed() >= INTERVAL) {
             self.last_owner_look = Some(Instant::now());
-            self.look_at_owner();
+            return self.look_at_owner();
         }
+        false
     }
 
     pub(crate) fn store_is_ours(&self) -> bool {
@@ -251,6 +280,11 @@ pub(crate) struct ClickChord {
 }
 
 impl ClickChord {
+    /// The rows moved: the next click there is on another item.
+    pub(crate) fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     /// Record a click on row `index`; `true` when it completes a double
     /// click (same row within 400 ms), which also clears the memory.
     pub(crate) fn register(&mut self, index: usize) -> bool {
