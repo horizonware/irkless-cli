@@ -456,3 +456,67 @@ async fn a_new_tag_with_a_colour_is_set_aside_when_the_name_is_taken() {
 
     assert!(service.store.lock().await.has_set_aside_notice());
 }
+
+/// After an outage the tags have their turn behind the tasks: the task is
+/// still sent at once when its tag gives way, not with the next poll.
+#[tokio::test]
+async fn a_task_that_waited_goes_once_its_tag_gave_way() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let (handler, mut app) = ui(&service);
+    capture(&mut app, &handler, "Call Sam #calls").await;
+    let data = stored(&service);
+    let tag = data.tags[0].id.clone();
+    let down = StatusCode::SERVICE_UNAVAILABLE;
+    remote
+        .upsert_statuses
+        .lock()
+        .unwrap()
+        .insert(tag.clone(), down);
+    push(&service).await;
+    remote.upsert_statuses.lock().unwrap().clear();
+    remote.upsert_rejects.lock().unwrap().push(tag);
+    remote.full_snapshot.lock().unwrap().tags = vec![server_tag(THEIRS, "Calls")];
+
+    let (tx, mut rx) = mpsc::channel(8);
+    let tally = service.push_changes(&tx).await.unwrap();
+
+    assert_eq!(
+        sent(&remote),
+        [(EntityKind::Tasks, data.tasks[0].id.clone())]
+    );
+    assert_eq!((tally.synced, tally.unsynced(), tally.rejected), (1, 0, 0));
+    assert_eq!(*remote.full_fetches.lock().unwrap(), 1);
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    let shown = |e: &SyncEvent| matches!(e, SyncEvent::ServerDataUpdated);
+    assert!(events.iter().any(shown), "the window shows that tag");
+}
+
+#[tokio::test]
+async fn a_tag_gone_from_the_list_that_was_fetched_comes_off_unsent_tasks() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let store = service.store.lock().await;
+    store.merge_snapshot(vec![server_tag(B, "old")]).unwrap();
+    store.add_entity(server_tag(A, "calls")).unwrap();
+    let tags = vec![server_tag(A, "calls"), server_tag(B, "old")];
+    store
+        .add_entity(Task {
+            tags,
+            ..task(TASK_ID, "Call Sam")
+        })
+        .unwrap();
+    drop(store);
+    remote.upsert_rejects.lock().unwrap().push(A.to_string());
+    remote.full_snapshot.lock().unwrap().tags = vec![server_tag(THEIRS, "Calls")];
+
+    push(&service).await;
+
+    let data = stored(&service);
+    let ids: Vec<&str> = data.tasks[0].tags.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, [THEIRS]);
+    assert_eq!(sent(&remote), [(EntityKind::Tasks, TASK_ID.to_string())]);
+}

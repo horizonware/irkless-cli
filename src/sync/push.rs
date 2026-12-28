@@ -73,6 +73,8 @@ pub(super) struct PushTally {
     /// Of `rejected`, the tag writes (`cli-tag-management`): the caller
     /// re-pulls the server's tags and shows the refusal.
     pub(super) rejected_tags: usize,
+    /// New tags that gave way to the server's of the same name.
+    pub(super) gave_way: usize,
     /// Rows that need another row on the server first: their turn comes in a
     /// later pass.
     pub(super) waiting: usize,
@@ -172,7 +174,18 @@ impl SyncService {
             self.report_push(event_tx, &tally);
             return Ok(tally);
         };
-        let tally = self.run_pass(&pass, event_tx).await;
+        let mut tally = self.run_pass(&pass, event_tx).await;
+        if tally.gave_way > 0 {
+            super::notify_reload(event_tx).await;
+            // Tasks whose turn came before the tag's: nothing holds them now.
+            if tally.waiting > 0 && !tally.ended && tally.outages == 0 && tally.put_off == 0 {
+                let first = tally;
+                tally = self.run_pass(&pass, event_tx).await;
+                tally.synced += first.synced;
+                tally.rejected += first.rejected;
+                tally.rejected_tags += first.rejected_tags;
+            }
+        }
         drop(pass);
         // First: a push that failed because of it needs no words of its own.
         self.report_session(event_tx);
@@ -404,7 +417,8 @@ impl SyncService {
                 tally.waiting += 1;
                 continue;
             }
-            let (done, given_up) = (tally.synced, tally.refused + tally.invalid + tally.rejected);
+            let gone = |t: &PushTally| t.refused + t.invalid + t.rejected + t.gave_way;
+            let (done, given_up) = (tally.synced, gone(tally));
             let this = || {
                 let id = entry.entity.id().to_string();
                 Some((T::KIND, id, entry.sync.write_seq))
@@ -444,7 +458,7 @@ impl SyncService {
                 SyncState::Synced => {}
             }
             let id = entry.entity.id();
-            if tally.refused + tally.invalid + tally.rejected > given_up {
+            if gone(tally) > given_up {
                 unsent.remove(id);
                 run.stuck.insert(id.to_string());
             } else if tally.synced > done {
@@ -540,9 +554,7 @@ impl SyncService {
                 warn!("Server refused {name} {id}: {e}");
                 let why = refusal_message(&e);
                 if kind == EntityKind::Tags && self.takes_servers_tag(row).await {
-                    // For the re-pull, which shows it.
-                    tally.rejected += 1;
-                    tally.rejected_tags += 1;
+                    tally.gave_way += 1;
                     return;
                 }
                 match self.set_aside_refused(row, why.clone()).await {
@@ -622,8 +634,9 @@ impl SyncService {
     }
 
     /// Whether a new tag was refused because another device made one of that
-    /// name since the last pull: the tasks here then take that one, before
-    /// this pass gets to them. Not while quitting, when time is short.
+    /// name since the last pull: the tasks here then take that one, and go
+    /// with it at once (`push_changes`). Not while quitting, when time is
+    /// short.
     async fn takes_servers_tag<T: StoredEntity>(&self, row: &WithSync<T>) -> bool {
         if row.sync.sync_state != SyncState::New || self.quitting.load(Ordering::Relaxed) {
             return false;
