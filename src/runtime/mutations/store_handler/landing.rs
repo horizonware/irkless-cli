@@ -176,9 +176,11 @@ fn write_own(
 ) -> anyhow::Result<Written> {
     let _held = store.hold()?;
     // The completion mirror and on-complete read every task.
+    let needed = undo::preimage_kinds(&commit.changes);
     let kinds = WorkspaceKinds {
-        tasks: mirror || undo::preimage_kinds(&commit.changes).tasks,
-        ..undo::preimage_kinds(&commit.changes)
+        tasks: mirror || needed.tasks,
+        plans: needed.plans || !commit.changes.added_plans.is_empty(),
+        ..needed
     };
     let before = store
         .load_workspace_kinds(kinds)
@@ -204,6 +206,7 @@ fn write_own(
     own!(updated_areas, areas);
     own!(updated_tags, tags);
     own!(updated_plans, plans);
+    one_active_plan(&before.plans, workspace, changes);
     let mut feedback = None;
     if mirror {
         // Judged by the tasks as they are stored with this change in them:
@@ -235,6 +238,30 @@ fn write_own(
         },
         feedback,
     })
+}
+
+/// The plan made active here takes the slot of whichever is stored as active:
+/// another window may have chosen that one meanwhile.
+fn one_active_plan(stored: &[Plan], workspace: &mut WorkspaceData, changes: &mut ChangeSet) {
+    let written = || changes.updated_plans.iter().chain(&changes.added_plans);
+    if !written().any(|plan| plan.is_active) {
+        return;
+    }
+    let others = stored
+        .iter()
+        .filter(|plan| plan.is_active && !written().any(|own| own.id == plan.id));
+    let others: Vec<Plan> = others
+        .map(|plan| Plan {
+            is_active: false,
+            ..plan.clone()
+        })
+        .collect();
+    for plan in &others {
+        if let Some(shown) = workspace.plans.iter_mut().find(|p| p.id == plan.id) {
+            shown.clone_from(plan);
+        }
+    }
+    changes.updated_plans.extend(others);
 }
 
 /// Make the `changes` to tasks in `tasks`.

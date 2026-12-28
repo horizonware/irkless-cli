@@ -3,6 +3,8 @@
 use super::handler_tests::{harness, store_task};
 use super::*;
 use crate::app::{PendingMutation, ReorderDrop};
+use crate::core::plans;
+use crate::core::workspace::WorkspaceKinds;
 use crate::runtime::process_next_mutation;
 use tempfile::TempDir;
 
@@ -230,4 +232,32 @@ async fn a_form_saves_only_what_was_changed_in_it() {
         assert_eq!(stored.is_flagged, !reloaded);
         assert_eq!(stored.notes, Some(format!("read {reloaded}")));
     }
+}
+
+/// A new plan is active from the start.
+#[tokio::test]
+async fn one_plan_is_active_when_windows_make_two() {
+    let (one, app_one, tmp, _rx) = harness();
+    let (two, app_two) = another_window(&tmp, &app_one);
+    for (window, app, id) in [(&one, &app_one, "p1"), (&two, &app_two, "p2")] {
+        let ctx = app.mutation_context();
+        let changes = plans::create(&ctx.workspace.plans, id.into(), id, "", false, "now");
+        let write = app::PlanWrite {
+            label: "Plan".into(),
+            changes,
+            feedback: None,
+            record_undo: true,
+            select: None,
+        };
+        let made = window.handle_write_plans(&ctx, write).await;
+        assert!(made.landed.is_some());
+    }
+    let store = one.store.lock().await;
+    let plans = store
+        .load_workspace_kinds(WorkspaceKinds::ALL)
+        .unwrap()
+        .plans;
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans::active_plan(&plans).unwrap().id, "p2");
+    assert_eq!(plans.iter().filter(|p| p.is_active).count(), 1);
 }
