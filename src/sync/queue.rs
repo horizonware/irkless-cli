@@ -1,20 +1,35 @@
 //! What a push pass sends, in which order, and when it stops.
 //!
 //! The rule: kinds go in dependency order and rows in the order they were
-//! written, but whatever last met an outage (no answer, 429, 502-504) goes behind
-//! the rest, the one that failed longest ago first; that holds for kinds and
-//! for the rows of a kind. An outage ends the pass for its kind only, since
-//! it may be about that row or kind alone, and the next kind is tried; the
-//! second outage of a pass ends the pass, and so do a lost session, a lapsed
-//! account and the time limit. So a pass waits for at most two unanswered
-//! requests; a failing row holds the others of its kind up for one pass,
-//! and failing kinds hold the working ones up for as many passes as there
-//! are pairs of them. A row whose request timed out also sits out the next
-//! 1, 2, 4, then 8 passes, unless it is edited. A row that names a new row
-//! which may still land (of any kind) waits until it has: a parent always
-//! goes first. Rows that did not get through hold a resync back twice in a
-//! row at most: after that it goes ahead, and the merge keeps every unpushed
-//! row or sets it aside.
+//! written, but whatever last met an outage (no answer, 429, 502-504) goes
+//! behind the rest, the one that failed longest ago first; that holds for
+//! kinds and for the rows of a kind. An outage ends the pass for its kind
+//! only, since it may be about that row or kind alone, and the next kind is
+//! tried; the second outage of a pass ends the pass, and so do a lost session,
+//! a lapsed account and the time limit. So a pass waits for at most two
+//! unanswered requests; a failing row holds the others of its kind up for one
+//! pass, and failing kinds hold the working ones up for as many passes as
+//! there are pairs of them. A row whose request timed out also sits out the
+//! next 1, 2, 4, then 8 passes, unless it is edited. A row that names a new
+//! row which may still land (of any kind) waits until it has: a parent always
+//! goes first. Rows that did not get through hold a resync back twice in a row
+//! at most: after that it goes ahead, and the merge keeps every unpushed row
+//! or sets it aside.
+//!
+//! An open subtask, trashed ones included, also waits for the unsent
+//! completion of its parent: the server completes every open subtask it knows
+//! when that arrives, so one sent earlier would end up completed. It stops
+//! waiting once the server refuses the parent, or the parent has failed
+//! [`MAX_ERRORS`] times with an error of its own or [`MAX_TIMEOUTS`] times by
+//! timing out. What would stop any row (no connection, 429, 502, 503, a lost
+//! session, a lapsed account) doesn't count, but a server that lets everything
+//! time out can't be told from one slow row and does. After that the subtask
+//! goes behind the parent if both are sent in a pass, and without it
+//! otherwise; if the parent gets through later all the same, the server
+//! completes that subtask after all. That is better than never sending it.
+//! The counts are kept in memory, per write: an edit of the parent, its
+//! success or a restart starts them again, so the wait does too. A parent the
+//! server never had is a new row, which its subtasks wait for without a limit.
 //!
 //! An undo that waits, or quitting, ends a pass after the row it is on
 //! (`PushGate`); that row and its kind go last in the next pass.
@@ -88,6 +103,12 @@ impl Outage {
 /// Outages after which a pass ends.
 pub(super) const MAX_OUTAGES: usize = 2;
 
+/// Errors of its own after which a parent's open subtasks wait no longer.
+const MAX_ERRORS: u32 = 3;
+
+/// The same for timeouts: more, since they may be about the whole server.
+const MAX_TIMEOUTS: u32 = 5;
+
 /// Most passes a row sits out in a row.
 const MAX_SKIP: u32 = 8;
 
@@ -114,6 +135,14 @@ struct Late {
     skip: u32,
 }
 
+/// How often one write of a row has failed in a way that may be about it.
+#[derive(Debug, Default)]
+struct Failures {
+    write_seq: u64,
+    errors: u32,
+    timeouts: u32,
+}
+
 /// The rows and kinds that met an outage and have not got through since.
 #[derive(Debug, Default)]
 pub(super) struct LateRows {
@@ -121,6 +150,7 @@ pub(super) struct LateRows {
     pass: u64,
     kinds: HashMap<EntityKind, u64>,
     rows: HashMap<(EntityKind, String), Late>,
+    failures: HashMap<(EntityKind, String), Failures>,
 }
 
 impl LateRows {
@@ -163,6 +193,29 @@ impl LateRows {
         self.rows.insert(key, late);
     }
 
+    /// The row's request failed: `outage`, or an error about this row.
+    pub(super) fn count<T: StoredEntity>(&mut self, row: &WithSync<T>, outage: Option<Outage>) {
+        let key = (T::KIND, row.entity.id().to_string());
+        let failures = self.failures.entry(key).or_default();
+        if failures.write_seq != row.sync.write_seq {
+            *failures = Failures {
+                write_seq: row.sync.write_seq,
+                ..Failures::default()
+            };
+        }
+        match outage {
+            None => failures.errors += 1,
+            Some(Outage::TimedOut) => failures.timeouts += 1,
+            Some(Outage::NotNow | Outage::SignedOut) => {}
+        }
+    }
+
+    /// Has the parent failed too often for its subtasks to wait for it?
+    fn is_given_up(&self, kind: EntityKind, id: &str) -> bool {
+        let failures = self.failures.get(&(kind, id.to_string()));
+        failures.is_some_and(|f| f.errors >= MAX_ERRORS || f.timeouts >= MAX_TIMEOUTS)
+    }
+
     /// The pass was asked to stop after this row: it and its kind have had
     /// their turn.
     pub(super) fn note_turn(&mut self, (kind, id, write_seq): (EntityKind, String, u64)) {
@@ -189,13 +242,28 @@ impl LateRows {
         new: &HashSet<String>,
         to_api_json: fn(&T) -> UpsertPayload,
     ) -> Queue<T> {
-        let ids: HashSet<&str> = dirty.iter().map(|e| e.entity.id()).collect();
+        let writes: HashMap<&str, u64> = dirty
+            .iter()
+            .map(|e| (e.entity.id(), e.sync.write_seq))
+            .collect();
         self.rows
-            .retain(|(kind, id), _| *kind != T::KIND || ids.contains(id.as_str()));
-        drop(ids);
+            .retain(|(kind, id), _| *kind != T::KIND || writes.contains_key(id.as_str()));
+        self.failures.retain(|(kind, id), failures| {
+            *kind != T::KIND || writes.get(id.as_str()) == Some(&failures.write_seq)
+        });
+        drop(writes);
+        let bodies: Vec<serde_json::Value> = dirty
+            .iter()
+            .map(|row| match row.sync.sync_state {
+                SyncState::Deleted => serde_json::Value::Null,
+                _ => serde_json::to_value(to_api_json(&row.entity)).unwrap_or_default(),
+            })
+            .collect();
+        let completing = completing_parents(&dirty, &bodies);
+        let mut awaited = HashSet::new();
         let mut sitting_out = 0;
         let mut rows: Vec<(u64, Queued<T>)> = Vec::with_capacity(dirty.len());
-        for row in dirty {
+        for ((row, body), parent) in dirty.into_iter().zip(&bodies).zip(completing) {
             let id = row.entity.id().to_string();
             let late = self
                 .rows
@@ -208,12 +276,16 @@ impl LateRows {
                 continue;
             }
             let mut needs = Vec::new();
-            if !new.is_empty()
-                && row.sync.sync_state != SyncState::Deleted
-                && let Ok(body) = serde_json::to_value(to_api_json(&row.entity))
-            {
-                collect_named(&body, new, &mut needs);
+            if !new.is_empty() {
+                collect_named(body, new, &mut needs);
                 needs.retain(|named| *named != id);
+            }
+            if let Some(parent) = parent {
+                if !self.is_given_up(T::KIND, &parent) {
+                    awaited.insert(parent.clone());
+                }
+                // Behind it in any case, if both are sent.
+                needs.push(parent);
             }
             rows.push((failed_in, Queued { row, needs }));
         }
@@ -221,8 +293,31 @@ impl LateRows {
         Queue {
             send: parents_first(rows.into_iter().map(|(_, queued)| queued).collect()),
             sitting_out,
+            awaited,
         }
     }
+}
+
+/// For each row: its parent, if the row is an open subtask and the parent's
+/// completion is unsent too.
+fn completing_parents<T: StoredEntity>(
+    dirty: &[WithSync<T>],
+    bodies: &[serde_json::Value],
+) -> Vec<Option<String>> {
+    let is_completed = |body: &serde_json::Value| body["isCompleted"] == true;
+    let completed: HashSet<&str> = dirty
+        .iter()
+        .zip(bodies)
+        .filter(|(_, body)| is_completed(body))
+        .map(|(row, _)| row.entity.id())
+        .collect();
+    bodies
+        .iter()
+        .map(|body| {
+            let parent = body["parentId"].as_str().filter(|_| !is_completed(body))?;
+            completed.contains(parent).then(|| parent.to_string())
+        })
+        .collect()
 }
 
 /// One kind's rows for one pass.
@@ -230,11 +325,13 @@ pub(super) struct Queue<T> {
     pub(super) send: Vec<Queued<T>>,
     /// Rows that sit this pass out.
     pub(super) sitting_out: usize,
+    /// The parents, new or not, that open subtasks still wait for.
+    pub(super) awaited: HashSet<String>,
 }
 
 pub(super) struct Queued<T> {
     pub(super) row: WithSync<T>,
-    /// The new rows it names.
+    /// The new rows it names, and its parent if that is being completed.
     pub(super) needs: Vec<String>,
 }
 

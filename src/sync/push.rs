@@ -378,6 +378,7 @@ impl SyncService {
         };
         unsent.retain(|id| !run.stuck.contains(id));
         let queue = self.late_rows().queue(dirty, &unsent, to_api_json);
+        unsent.extend(queue.awaited.iter().cloned());
         let tally = &mut *run.tally;
         tally.failed += queue.sitting_out;
         for Queued { row: entry, needs } in &queue.send {
@@ -599,9 +600,13 @@ impl SyncService {
     ) {
         self.note_if_account_refusal(err);
         self.note_session_error(err);
-        if let Some(outage) = Outage::of(err) {
+        let outage = Outage::of(err);
+        if let Some(outage) = outage {
             tally.outage(outage);
             self.late_rows().note(row, outage);
+        }
+        if crate::api::account_refusal(err, false).is_none() {
+            self.late_rows().count(row, outage);
         }
         if is_rejected_request(err) {
             tally.refuse(row, &refusal_message(err));

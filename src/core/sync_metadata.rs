@@ -23,10 +23,9 @@ pub(crate) struct SyncMetadata {
     pub locally_modified_at: String,
     /// Local write order within the entity file: the store stamps each add,
     /// update and delete with one more than the file's highest value, and
-    /// the push sends dirty rows in this order — so a `ChangeSet`'s writes
-    /// reach the server in the order they were recorded (the server
-    /// cascades a parent's completion to whatever is still attached when
-    /// its PUT arrives). `0` on rows written before the field existed.
+    /// the push sends dirty rows in this order, except for the rows that go
+    /// behind others or wait for them (`sync::queue`). `0` on rows written
+    /// before the field existed.
     #[serde(default)]
     pub write_seq: u64,
     /// Only read on a `New` row: the server may have it all the same (a push
