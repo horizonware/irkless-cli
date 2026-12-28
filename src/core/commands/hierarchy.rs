@@ -131,6 +131,17 @@ pub(super) fn propagate_container(
     now: &str,
     changes: &mut ChangeSet,
 ) {
+    propagate_to(tasks, root_id, None, now, changes);
+}
+
+/// [`propagate_container`], to the child `only` if one is given.
+fn propagate_to(
+    tasks: &mut [Task],
+    root_id: &str,
+    only: Option<&str>,
+    now: &str,
+    changes: &mut ChangeSet,
+) {
     let Some(root) = tasks.iter().find(|t| t.id == root_id) else {
         return;
     };
@@ -143,6 +154,7 @@ pub(super) fn propagate_container(
     for child in tasks
         .iter_mut()
         .filter(|t| t.parent_id.as_deref() == Some(root_id))
+        .filter(|t| only.is_none_or(|id| t.id == id))
     {
         if child.project_id == container.0 && child.area_id == container.2 && !child.is_in_inbox {
             continue;
@@ -159,8 +171,9 @@ pub(super) fn propagate_container(
 
 /// Make every subtask that `changes` put somewhere, or whose parent they did,
 /// follow its parent, for rows changed from a copy that was out of date: the
-/// steps above only saw the children and the place the copy had. `before`: the
-/// rows without `changes`; `tasks`: with them.
+/// steps above only saw the children and the place the copy had. Its siblings
+/// stay as they are, even where they differ from the parent: nobody changed
+/// them. `before`: the rows without `changes`; `tasks`: with them.
 pub(crate) fn follow_parents(
     before: &[Task],
     tasks: &mut [Task],
@@ -168,19 +181,19 @@ pub(crate) fn follow_parents(
     now: &str,
 ) {
     let place = |t: &Task| (t.parent_id.clone(), t.project_id.clone(), t.area_id.clone());
-    let mut roots: Vec<String> = Vec::new();
+    let mut moved: Vec<String> = Vec::new();
     for task in changes.updated_tasks.iter().chain(&changes.added_tasks) {
         let was = before.iter().find(|t| t.id == task.id);
-        if was.is_some_and(|was| place(was) == place(task)) {
-            continue;
-        }
-        let root = container_root(tasks, &task.id);
-        if !roots.contains(&root) {
-            roots.push(root);
+        if was.is_none_or(|was| place(was) != place(task)) {
+            moved.push(task.id.clone());
         }
     }
-    for root in roots {
-        propagate_container(tasks, &root, now, changes);
+    for id in moved {
+        let root = container_root(tasks, &id);
+        if root != id {
+            propagate_to(tasks, &root, Some(&id), now, changes);
+        }
+        propagate_to(tasks, &id, None, now, changes);
     }
 }
 
@@ -485,6 +498,35 @@ mod tests {
 
     fn get<'a>(tasks: &'a [Task], id: &str) -> &'a Task {
         tasks.iter().find(|t| t.id == id).unwrap()
+    }
+
+    #[test]
+    fn a_subtask_that_is_put_somewhere_leaves_its_siblings_alone() {
+        let mut before = family();
+        // As the server may send them: elsewhere, or with an Inbox flag.
+        before[1].project_id = Some("old".into());
+        before[2].is_in_inbox = true;
+
+        let mut tasks = before.clone();
+        let mut new = child("new", "p", "0|hk");
+        new.project_id = None;
+        tasks.push(new.clone());
+        let mut grandchild = child("deep", "new", "0|hl");
+        grandchild.project_id = Some("old".into());
+        tasks.push(grandchild);
+        let mut changes = ChangeSet {
+            added_tasks: vec![new],
+            ..ChangeSet::default()
+        };
+        follow_parents(&before, &mut tasks, &mut changes, NOW);
+
+        for id in ["new", "deep"] {
+            assert_eq!(get(&tasks, id).project_id.as_deref(), Some("p1"), "{id}");
+        }
+        assert_eq!(get(&tasks, "c1").project_id.as_deref(), Some("old"));
+        assert!(get(&tasks, "c2").is_in_inbox);
+        let touched = |id: &str| changes.updated_tasks.iter().any(|t| t.id == id);
+        assert!(!touched("p") && !touched("c1") && !touched("c2"));
     }
 
     #[test]
