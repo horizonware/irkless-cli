@@ -55,11 +55,13 @@ pub(super) fn settle_claims(
     let mut left_there = vec![];
     for claim in claims {
         let asked = adopted.is_none() && asking != Asking::Never;
-        if asked && confirm(&question(&claim, account.email)) {
+        if let Some(server) = server.filter(|_| asked)
+            && confirm(&question(&claim, account.email))
+        {
             // The answer may have taken a while.
             let _held = data.hold()?;
             ensure!(!replaced(), SIGNED_IN_ELSEWHERE);
-            let done = data.adopt(&claim, account)?;
+            let done = data.adopt(&claim, account, server)?;
             adopted = Some((claim, done));
         } else if !claim.live {
             // The data in use is about to be moved, and told about then.
@@ -175,7 +177,12 @@ fn stays(claim: &Claim) -> String {
 /// After a yes.
 fn added(claim: &Claim, done: &Adopted, email: &str) -> String {
     let what = if done.left == 0 {
-        "Nothing in that data could be added: all of it was changes to synced items.".to_string()
+        let what = match done.loose_headers {
+            0 => "changes to synced items",
+            n if n >= claim.unsynced => "headers whose project or area is gone",
+            _ => "changes to synced items, or headers whose project or area is gone",
+        };
+        format!("Nothing in that data could be added: all of it was {what}.")
     } else if claim.live || !claim.path.exists() {
         format!(
             "What never left this computer is now part of the data of {}.",

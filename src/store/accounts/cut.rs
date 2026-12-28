@@ -1,6 +1,6 @@
 //! What is left of claimed data: the rows that never left this computer, and
-//! of what those name only the rows that are left too. The server refuses a
-//! row that names one it doesn't have, each time it is sent.
+//! of what those name only the rows that are left too, or in the account. The
+//! server refuses a row that names one it doesn't have, each time it is sent.
 
 use anyhow::Result;
 use std::collections::HashSet;
@@ -9,6 +9,7 @@ use crate::core::gtd::{GtdStatus, apply_status, has_own_status};
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 use crate::store::{Store, StoredEntity, WithSync};
 
+/// The ids that may be named.
 struct Kept {
     areas: HashSet<String>,
     projects: HashSet<String>,
@@ -19,9 +20,11 @@ struct Kept {
 impl Store {
     /// Rows that name others are saved before those: should this stop half-way,
     /// what remains is still seen not to be the account's, or needs no more.
-    pub(super) fn keep_only_never_sent(&self) -> Result<()> {
+    /// `server` has the ids in the account. Returns how many headers had to go
+    /// though they never left this computer.
+    pub(super) fn keep_only_never_sent(&self, server: &HashSet<String>) -> Result<usize> {
         let _held = self.hold()?;
-        let [mut areas, mut projects, mut tags] = [HashSet::new(), HashSet::new(), HashSet::new()];
+        let [mut areas, mut projects, mut tags] = [server.clone(), server.clone(), server.clone()];
         areas.extend(self.never_sent::<Area>()?.into_iter().map(|r| r.entity.id));
         projects.extend(
             self.never_sent::<Project>()?
@@ -35,12 +38,13 @@ impl Store {
             tags,
             tasks: HashSet::new(),
         };
-        let tasks = self.never_sent::<Task>()?;
-        let tasks = tasks.into_iter().map(|row| row.entity);
-        kept.tasks = tasks
-            .filter(|t| !kept.is_loose_header(t))
-            .map(|t| t.id)
-            .collect();
+        let mut tasks = self.never_sent::<Task>()?;
+        let all = tasks.len();
+        tasks.retain(|row| !kept.is_loose_header(&row.entity));
+        let loose = all - tasks.len();
+        kept.tasks = server.clone();
+        kept.tasks
+            .extend(tasks.into_iter().map(|row| row.entity.id));
 
         self.cut::<Plan>(|plan| {
             plan.task_ids.retain(|id| kept.tasks.contains(id));
@@ -64,7 +68,8 @@ impl Store {
             true
         })?;
         self.cut::<Collection>(|_| true)?;
-        self.cut::<Area>(|_| true)
+        self.cut::<Area>(|_| true)?;
+        Ok(loose)
     }
 
     fn never_sent<T: StoredEntity>(&self) -> Result<Vec<WithSync<T>>> {

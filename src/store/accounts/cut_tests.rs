@@ -37,7 +37,9 @@ fn cut(tasks: &[(&str, Value)]) -> (tempfile::TempDir, Store) {
     let mut rows = vec![row("task-gone", "updated", &json!({}))];
     rows.extend(tasks.iter().map(|(id, fields)| row(id, "new", fields)));
     fs::write(dir.path().join("tasks.json"), json!(rows).to_string()).unwrap();
-    store.keep_only_never_sent().unwrap();
+    store
+        .keep_only_never_sent(&HashSet::from(["in-account".to_string()]))
+        .unwrap();
     (dir, store)
 }
 
@@ -115,4 +117,14 @@ fn a_header_goes_with_its_project() {
     let header = |project: &str| task(json!({"type": "header", "projectId": project}));
     assert!(header("project-gone").is_none());
     assert!(header("project-here").is_some());
+}
+
+/// It isn't stored here yet, but the next pull brings it.
+#[test]
+fn a_row_may_name_what_is_in_the_account() {
+    let kept = task(json!({"projectId": "in-account", "projectName": "P"})).unwrap();
+    assert_eq!(kept.project_id.as_deref(), Some("in-account"));
+    assert_eq!(kept.project_name.as_deref(), Some("P"));
+    let kept = task(json!({"parentId": "in-account"})).unwrap();
+    assert_eq!(kept.parent_id.as_deref(), Some("in-account"));
 }

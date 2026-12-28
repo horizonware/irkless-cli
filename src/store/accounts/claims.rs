@@ -18,6 +18,7 @@ use crate::file_lock::FileLock;
 use crate::fs_security::{ensure_private_dir, replace_private_file};
 use crate::store::whose::Verdict;
 use anyhow::{Context, Result, bail};
+use log::warn;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ pub(crate) struct Claim {
 pub(crate) struct Adopted {
     /// How many changes are left to sync.
     pub left: usize,
+    /// How many headers never left this computer, but have no section now.
+    pub loose_headers: usize,
     /// The data as it was.
     pub copy: PathBuf,
 }
@@ -95,7 +98,12 @@ impl AccountData {
     /// dealt with the data since. It is held from the look to the stamp: what
     /// is written meanwhile would be in the copy but not in what is left, or
     /// the other way round.
-    pub(crate) fn adopt(&self, claim: &Claim, account: &Account<'_>) -> Result<Adopted> {
+    pub(crate) fn adopt(
+        &self,
+        claim: &Claim,
+        account: &Account<'_>,
+        server: &HashSet<String>,
+    ) -> Result<Adopted> {
         let _held = FileLock::of_data(&claim.path).hold()?;
         let state = read_state(&claim.path)?.unwrap_or_default();
         if state.owner.is_some() || !both_signs_name(&state, account) {
@@ -111,11 +119,12 @@ impl AccountData {
         // Those can be someone else's too. The copy has them, whatever happens
         // from here on.
         set_aside::remove_from(&claim.path)?;
-        Store::new_at(claim.path.clone())?.keep_only_never_sent()?;
+        let loose_headers = Store::new_at(claim.path.clone())?.keep_only_never_sent(server)?;
         // Without a cursor the next pull is a full one.
         stamp(&claim.path, PersistentSyncState::default(), account)?;
         Ok(Adopted {
             left: unsynced(&claim.path),
+            loose_headers,
             copy,
         })
     }
@@ -129,7 +138,8 @@ impl AccountData {
     fn copy_untouched(&self, dir: &Path, account: &Account<'_>) -> Result<PathBuf> {
         let copies = self.copies();
         for dir in copies.parent().into_iter().chain([&*copies]) {
-            ensure_private_dir(dir)?;
+            ensure_private_dir(dir)
+                .with_context(|| format!("Failed to create the folder {}", dir.display()))?;
         }
         let path = free_name(&copies, Some(account.email));
         // Under its own name only once it is complete.
@@ -138,8 +148,14 @@ impl AccountData {
         if fs::symlink_metadata(&partial).is_ok() {
             fs::remove_dir_all(&partial)?;
         }
-        copy_private(dir, Path::new(&partial))?;
-        fs::rename(&partial, &path)?;
+        let partial = Path::new(&partial);
+        let copied = copy_private(dir, partial).and_then(|()| Ok(fs::rename(partial, &path)?));
+        if let Err(e) = copied {
+            if let Err(e) = fs::remove_dir_all(partial) {
+                warn!("Failed to remove {}: {e}", partial.display());
+            }
+            return Err(e);
+        }
         sync_dir(&copies)?;
         Ok(path)
     }

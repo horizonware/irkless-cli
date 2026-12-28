@@ -263,7 +263,7 @@ fn what_a_window_writes_while_data_is_taken_over_is_kept() {
 
     let window = child("late", root.path(), "");
     wait_for(&root.path().join("landed"));
-    let done = data.adopt(&claim, &ann).unwrap();
+    let done = data.adopt(&claim, &ann, &server).unwrap();
     all_succeed(vec![window]);
 
     let landed = fs::read_to_string(root.path().join("landed")).unwrap();

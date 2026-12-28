@@ -134,3 +134,24 @@ fn data_is_not_moved_for_an_account_that_was_replaced_meanwhile() {
     settle(false).unwrap();
     assert!(state.exists());
 }
+
+#[test]
+fn what_could_not_be_added_is_called_what_it_was() {
+    let claim = Claim {
+        path: "data".into(),
+        last_synced: None,
+        unsynced: 2,
+        live: true,
+    };
+    let said = |loose_headers| {
+        let done = Adopted {
+            left: 0,
+            loose_headers,
+            copy: "copy".into(),
+        };
+        added(&claim, &done, ANN.email)
+    };
+    assert!(said(0).contains("all of it was changes to synced items."));
+    assert!(said(1).contains("changes to synced items, or headers"));
+    assert!(said(2).contains("all of it was headers"));
+}
