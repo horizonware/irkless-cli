@@ -21,6 +21,16 @@ pub(crate) struct Input {
 }
 
 impl Input {
+    /// Input that `read` gives.
+    #[cfg(test)]
+    pub(super) fn from(read: impl FnMut(Duration) -> io::Result<Option<Event>> + 'static) -> Self {
+        Self {
+            read: Box::new(read),
+            late_reply: None,
+            ready: VecDeque::new(),
+        }
+    }
+
     /// Input from the terminal, after `typed`.
     pub(super) fn new(
         late_reply: Option<LateReply>,

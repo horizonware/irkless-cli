@@ -244,6 +244,19 @@ const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 
+/// The widest a table column gets. Formatting can't pad to more than 65,535
+/// characters; a notes field can be longer than that.
+const MAX_COLUMN: usize = 1_000;
+
+/// `cell`, or as much of its start as fits [`MAX_COLUMN`] and a mark. Only
+/// tables are cut.
+fn cut_cell(cell: &str) -> String {
+    if cell.width() <= MAX_COLUMN {
+        return cell.to_string();
+    }
+    format!("{}\u{2026}", &cell[..fit_prefix(cell, MAX_COLUMN - 1)])
+}
+
 fn term_width() -> usize {
     ratatui::crossterm::terminal::size()
         .map(|(w, _)| w as usize)
@@ -293,7 +306,7 @@ fn compute_col_widths(specs: &[ColSpec], rows: &[Vec<String>], term_w: usize) ->
                 .unwrap_or(0);
             let natural = header_w.max(data_max) + 2;
             // For zero-weight (fixed) columns, cap at natural. For weighted, use natural as floor.
-            natural.max(s.min_width)
+            natural.max(s.min_width).min(MAX_COLUMN)
         })
         .collect();
 
@@ -359,7 +372,11 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 fn render_table(specs: &[ColSpec], rows: &[Vec<String>]) -> String {
     let rows: Vec<Vec<String>> = rows
         .iter()
-        .map(|row| row.iter().map(|cell| sanitize_line(cell)).collect())
+        .map(|row| {
+            row.iter()
+                .map(|cell| cut_cell(&sanitize_line(cell)))
+                .collect()
+        })
         .collect();
     let mut out: Vec<String> = Vec::new();
     let tw = term_width();

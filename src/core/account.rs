@@ -157,6 +157,8 @@ pub(crate) enum SessionLoss {
     SignedOut,
     /// Another account signed in on this profile.
     OtherAccount,
+    /// The sign-in ran out and can't be renewed: its lock file is a symlink.
+    LockLinked,
 }
 
 impl SessionLoss {
@@ -165,6 +167,7 @@ impl SessionLoss {
         match self {
             Self::SignedOut => "Signed out: run irkless login",
             Self::OtherAccount => "Signed in to another account: restart irkless",
+            Self::LockLinked => "Can't renew the sign-in: remove the symlink auth.*.lock",
         }
     }
 }

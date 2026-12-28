@@ -396,3 +396,50 @@ async fn a_stopped_request_ends_with_the_renewal_of_another() {
     );
     assert!(ended.is_none());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_lock_file_is_said_before_a_token_is_used_up() {
+    let env = Environment::Qa;
+    let (base, server) = serve_seq(vec![REFRESHED]).await;
+    let (mut client, dir) = expired_client(base);
+    let before = stored(&client);
+    let theirs = dir.path().join("theirs");
+    let lock = dir.path().join("auth.qa.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink(&theirs, &lock).unwrap();
+
+    let refresh = client.refresh_token_if_due().await.unwrap_err();
+    let login = client.login("me@example.com", "secret", &env).await;
+    for e in [refresh, login.unwrap_err()] {
+        assert!(e.is::<crate::file_lock::Linked>(), "{e:#}");
+        let said = e.to_string();
+        assert!(said.contains("auth.qa.lock is a symlink"), "{said}");
+        assert!(said.contains("remove it"), "{said}");
+    }
+    assert!(!theirs.exists(), "not followed");
+    assert_eq!(stored(&client), before);
+
+    // Without it the same token still works: it was never sent.
+    std::fs::remove_file(&lock).unwrap();
+    client.refresh_token_if_due().await.unwrap();
+    assert_eq!(stored(&client).unwrap().access_token, "fresh");
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_lock_file_stops_neither_a_live_token_nor_a_sign_out() {
+    let (client, dir) = client_for("http://127.0.0.1:1".to_string());
+    client
+        .save_auth_session(&Environment::Qa, &session("me@example.com", "live", 3600))
+        .unwrap();
+    let lock = dir.path().join("auth.qa.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("theirs"), &lock).unwrap();
+    client.refresh_token_if_due().await.unwrap();
+    let taken = client.token_store.take(&Environment::Qa).unwrap();
+    assert!(taken.removed.is_ok());
+    assert!(!dir.path().join("auth.qa.json").exists());
+    assert!(!dir.path().join("theirs").exists());
+}
