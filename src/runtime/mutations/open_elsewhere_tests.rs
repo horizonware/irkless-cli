@@ -1,14 +1,17 @@
 //! What is open in this window, while another window or a pull changes the
 //! data under it: it stays for the item it was opened for.
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
 use serde_json::json;
 use tempfile::TempDir;
 
 use super::StoreHandler;
 use super::dispatch::process_next_mutation;
 use super::store_handler::handler_tests::harness;
-use crate::app::{App, InfoItem, InputMode, PendingMutation, SidebarItem};
+use crate::app::{App, InfoItem, InputMode, PendingMutation, PlaceGuard, SidebarItem};
 use crate::core::commands::TrashEntity;
 use crate::core::gtd::{GtdStatus, apply_status};
 use crate::models::{Area, Collection, Plan, Project, Tag, Task, TaskType};
@@ -56,6 +59,7 @@ impl Window {
         window.app.selected_column = 1;
         window.app.task_list.state.select(Some(0));
         window.app.update_info_items();
+        window.app.place_guard = PlaceGuard::default();
         window
     }
 
@@ -594,6 +598,71 @@ async fn a_chord_or_prompt_for_a_task_stays_with_it_when_the_list_moves() {
     window.run().await;
     assert!(window.stored("beta").await.unwrap().is_waiting_for);
     assert!(!window.stored("gamma").await.unwrap().is_waiting_for);
+}
+
+fn click(window: &mut Window, column: u16, row: u16) {
+    window.app.rects.sidebar = Rect::new(0, 0, 30, 20);
+    window.app.rects.tasks = Rect::new(30, 0, 60, 20);
+    window.app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+}
+
+#[tokio::test]
+async fn a_click_on_a_circle_waits_when_another_task_took_its_place() {
+    let mut window = Window::open().await;
+    window.moved_away("alpha").await;
+    click(&mut window, 32, 1);
+    assert!(!window.app.has_pending_mutations());
+    assert!(window.said().contains("Pause"), "{}", window.said());
+    window.app.place_guard.expire();
+    click(&mut window, 32, 1);
+    window.run().await;
+    assert!(window.stored("beta").await.unwrap().is_completed);
+
+    // Gone to another list and back: this is the list they see.
+    let mut window = Window::open().await;
+    window.app.task_list.state.select(Some(2));
+    window.moved_away("alpha").await;
+    window.app.selected_column = 0;
+    window.write("jk");
+    click(&mut window, 32, 1);
+    window.run().await;
+    assert!(window.stored("beta").await.unwrap().is_completed);
+
+    // The user's own change: nothing to wait for.
+    let mut window = Window::open().await;
+    window.write("ms");
+    window.run().await;
+    window.reload().await;
+    click(&mut window, 32, 1);
+    window.run().await;
+    assert!(window.stored("beta").await.unwrap().is_completed);
+}
+
+#[tokio::test]
+async fn mark_reviewed_waits_when_another_project_took_the_place() {
+    let mut window = Window::open().await;
+    for id in ["p", "q"] {
+        let project = json!({"id": id, "name": id, "reviewInterval": 7});
+        window.add::<Project>(project).await;
+    }
+    window.app.rects.review_button = Rect::new(100, 0, 10, 2);
+    window.press(KeyCode::Char('3'));
+    window.app.selected_column = 0;
+    let shown = SidebarItem::ReviewProject("p".into());
+    let mut items = window.app.sidebar.items.iter();
+    window.app.sidebar.index = items.position(|item| *item == shown).unwrap();
+    window.deleted::<Project>("p").await;
+    window.reload().await;
+    click(&mut window, 102, 0);
+    assert!(!window.app.has_pending_mutations());
+    window.app.place_guard.expire();
+    click(&mut window, 102, 0);
+    assert!(window.app.has_pending_mutations());
 }
 
 #[tokio::test]

@@ -103,6 +103,8 @@ impl PlaceGuard {
     /// The user went to another list: what comes is meant for that. Not if
     /// the view itself went: the next one down is another than they expect.
     pub(crate) fn end_for_another_list(&mut self) {
+        // Those rows were the other list's.
+        self.moved = None;
         if self.lost == Some(Lost::Row) {
             *self = Self::default();
         }
