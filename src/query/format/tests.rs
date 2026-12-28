@@ -287,3 +287,34 @@ fn format_date_handles_rfc3339_input() {
     let input = format!("{future_year}-06-15T12:00:00Z");
     assert_eq!(format_date(&input), future_year.to_string());
 }
+
+#[test]
+fn a_very_long_cell_is_cut_in_a_table_with_a_mark() {
+    let specs = || vec![ColSpec::new("title", 20, 4), ColSpec::new("notes", 20, 4)];
+    for long in [
+        "a".repeat(70_000),
+        "\u{8cb7}".repeat(70_000),
+        "e\u{301}\u{1f468}\u{200d}\u{1f469}".repeat(20_000),
+        format!("a{}", "\u{301}".repeat(70_000)),
+    ] {
+        let rows = vec![vec!["short".to_string(), long.clone()]];
+        let table = render_table(&specs(), &rows);
+        let cell = table.lines().nth(2).unwrap();
+        assert!(cell.contains("short"));
+        let is_wide = long.width() > MAX_COLUMN;
+        assert_eq!(cell.contains('\u{2026}'), is_wide);
+        assert!(cell.trim_end().width() <= 100 + MAX_COLUMN);
+    }
+    // One that just fits is whole.
+    let fits = format!("{}z", "b".repeat(MAX_COLUMN - 1));
+    let table = render_table(&specs(), &[vec!["short".into(), fits.clone()]]);
+    assert!(table.contains(&fits));
+    // The end of a cut is between characters.
+    let cut = cut_cell(&"\u{8cb7}".repeat(MAX_COLUMN));
+    assert!(cut.width() <= MAX_COLUMN);
+    assert!(
+        cut.trim_end_matches('\u{2026}')
+            .chars()
+            .all(|c| c == '\u{8cb7}')
+    );
+}
