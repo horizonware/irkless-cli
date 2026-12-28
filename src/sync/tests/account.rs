@@ -7,7 +7,7 @@ use crate::core::account::AccountStanding;
 
 const TASK_B: &str = "44444444-4444-4444-8444-444444444444";
 
-const EXPIRED: &str = r#"{"error":"account_expired","message":"Your trial has ended.","userType":"trial","access":{"standing":"read_only","reason":"trial_expired","readOnlyUntil":"2026-10-29T10:00:00+00:00"}}"#;
+pub(super) const EXPIRED: &str = r#"{"error":"account_expired","message":"Your trial has ended.","userType":"trial","access":{"standing":"read_only","reason":"trial_expired","readOnlyUntil":"2026-10-29T10:00:00+00:00"}}"#;
 
 fn read_only() -> AccountStanding {
     AccountStanding::ReadOnly {

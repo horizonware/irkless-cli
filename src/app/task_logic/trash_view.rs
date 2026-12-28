@@ -41,6 +41,13 @@ impl App {
         self.data.trashed_tasks.len() + self.data.trashed_projects.len()
     }
 
+    /// Every trashed row, projects included.
+    pub(crate) fn trashed_ids(&self) -> Vec<String> {
+        let tasks = self.data.trashed_tasks.iter().map(|t| &t.id);
+        let projects = self.data.trashed_projects.iter().map(|p| &p.id);
+        tasks.chain(projects).cloned().collect()
+    }
+
     /// Trashed rows stamped inside `band`, nested ones included (web
     /// `countTrashBands`). Counted live at render so it never goes stale.
     pub(crate) fn trash_band_count(&self, band: TrashBand) -> usize {

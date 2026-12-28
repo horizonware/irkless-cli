@@ -4,8 +4,11 @@ mod attachments;
 mod commit;
 mod dispatch;
 mod foreground;
+mod form_saves;
 mod handler;
 mod mock_handler;
+#[cfg(test)]
+mod open_elsewhere_tests;
 mod recurrence;
 mod refusals;
 mod save_attachment;
@@ -24,7 +27,7 @@ pub(crate) use store_handler::StoreHandler;
 use crate::app::mutation_outcome::{MutationContext, MutationOutcome, UiEffect};
 use crate::app::{self, App};
 use crate::core::{
-    commands::{self, TaskEditLocation, TaskEditPatch},
+    commands,
     gtd::{self, GtdStatus},
 };
 use crate::models::{Collection, Task, TaskType};
@@ -246,45 +249,6 @@ fn sibling_placement(
     ))
 }
 
-fn task_edit_patch_from_form(form: &app::TaskFormState) -> TaskEditPatch {
-    let notes_text: String = form.notes_state.lines.flatten(&Some('\n')).iter().collect();
-    TaskEditPatch {
-        title: form.title.clone(),
-        notes: if notes_text.is_empty() {
-            None
-        } else {
-            Some(notes_text)
-        },
-        start_date: if form.defer_until.is_empty() {
-            None
-        } else {
-            Some(format!("{}T00:00:00Z", form.defer_until))
-        },
-        due_date: if form.due_by.is_empty() {
-            None
-        } else {
-            Some(format!("{}T00:00:00Z", form.due_by))
-        },
-        is_flagged: form.is_flagged,
-        is_in_today: form.is_today,
-        location: match &form.location {
-            Some(app::SidebarItem::Project(id)) => TaskEditLocation::Project(id.clone()),
-            Some(app::SidebarItem::Area(id)) => TaskEditLocation::Area(id.clone()),
-            Some(app::SidebarItem::SomedayMaybe) => TaskEditLocation::SomedayMaybe,
-            Some(app::SidebarItem::WaitingFor) => TaskEditLocation::WaitingFor,
-            Some(app::SidebarItem::Delegated) => TaskEditLocation::Delegated,
-            Some(app::SidebarItem::Inbox) | None => TaskEditLocation::Inbox,
-            _ => TaskEditLocation::Inbox,
-        },
-        tags: form.selected_tags.clone(),
-        completion_independent: form.completion_independent,
-        on_complete: form
-            .follow_up
-            .as_ref()
-            .map(app::forms::follow_up::FollowUpState::result),
-    }
-}
-
 /// Show a saved collection: cache it and rebuild the sidebar.
 fn collection_saved(collection: Collection) -> MutationOutcome {
     MutationOutcome {
@@ -462,7 +426,7 @@ mod focus_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{sibling_placement, task_edit_patch_from_form, task_from_form};
+    use super::{sibling_placement, task_from_form};
     use crate::app::App;
     use crate::models::Task;
 
@@ -543,7 +507,7 @@ mod tests {
         form.editing_task_id = Some(stored.id.clone());
         form.title = "Send it".into();
         form.follow_up = Some(FollowUpState::for_task(Some(&stored)));
-        let patch = task_edit_patch_from_form(&form);
+        let patch = form.to_patch();
         let mut tasks = vec![stored];
         crate::core::commands::edit_task(
             &mut tasks,

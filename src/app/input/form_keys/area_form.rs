@@ -5,7 +5,9 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app::forms::sent::SentForm;
 use crate::app::{App, AreaFormField, AreaFormState, InputMode, PendingMutation};
+use crate::core::commands::FormEdit;
 
 impl App {
     pub(crate) fn open_area_form(&mut self, area_id: &str) {
@@ -61,10 +63,13 @@ impl App {
             return;
         };
         match form.to_patch() {
-            Ok(patch) => {
+            Ok(saved) => {
                 let id = form.area_id.clone();
+                let sent = SentForm::Area(Box::new(form.clone()));
+                let opened = form.opened.take();
+                self.keep_sent_form(sent);
                 self.close_area_form();
-                self.enqueue_mutation(PendingMutation::EditArea(id, patch));
+                self.enqueue_mutation(PendingMutation::EditArea(id, FormEdit { saved, opened }));
             }
             Err((field, reason)) => {
                 form.field = field;
@@ -129,9 +134,10 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
 
         assert!(matches!(app.input_mode, InputMode::Normal));
-        let Some(PendingMutation::EditArea(id, patch)) = app.take_next_mutation() else {
+        let Some(PendingMutation::EditArea(id, edit)) = app.take_next_mutation() else {
             panic!("one EditArea");
         };
+        let patch = edit.saved;
         assert!(!app.has_pending_mutations());
         assert_eq!(id, "a1");
         assert_eq!(patch.name, "Work");
@@ -150,9 +156,10 @@ mod tests {
         assert!(!app.has_pending_mutations());
         type_text(&mut app, "Home");
         app.handle_key(key(KeyCode::Enter));
-        let Some(PendingMutation::EditArea(_, patch)) = app.take_next_mutation() else {
+        let Some(PendingMutation::EditArea(_, edit)) = app.take_next_mutation() else {
             panic!("one EditArea");
         };
+        let patch = edit.saved;
         assert_eq!(patch.name, "Home");
     }
 

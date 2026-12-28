@@ -166,8 +166,7 @@ async fn nothing_old_enough_lands_nothing() {
 async fn a_failed_write_changes_nothing_and_stays_off_the_status_line() {
     let (h, mut app, tmp, mut rx) = harness(vec![done_ago("old", None, 10)], vec![]);
     let before = fs::read_to_string(tmp.path().join("tasks.json")).unwrap();
-    // `tasks.tmp` as a directory makes the atomic tasks write fail.
-    fs::create_dir(tmp.path().join("tasks.tmp")).unwrap();
+    fs::write(tmp.path().join("tasks.blocked"), "").unwrap();
 
     let outcome = h
         .handle_auto_logbook(&app.mutation_context(), 7, now())

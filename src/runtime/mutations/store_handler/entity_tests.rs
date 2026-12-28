@@ -47,6 +47,7 @@ fn break_store_file(tmp: &TempDir, kind: EntityKind) {
 fn collection_data(editing_id: Option<&str>, name: &str) -> CollectionSaveData {
     CollectionSaveData {
         editing_id: editing_id.map(str::to_string),
+        opened: None,
         name: name.to_string(),
         match_logic: "any".to_string(),
         filter_rules: json!({"rules": []}),
@@ -344,4 +345,29 @@ async fn save_collection_store_failure_leaves_cache_and_sync_untouched() {
     assert_eq!(app.data.collections[0].name, "Before");
     assert!(rx.try_recv().is_err());
     assert_eq!(app.undo.feedback.as_deref(), Some(SAVE_FAILED));
+}
+
+#[tokio::test]
+async fn a_collection_form_writes_only_what_was_changed_in_it() {
+    let (h, app, _tmp, _rx) = harness();
+    let row: Collection = serde_json::from_value(serde_json::json!({
+        "id": "c1", "name": "Old", "matchLogic": "all", "sortOrder": 1,
+        "filterRules": {"rules": []}
+    }))
+    .unwrap();
+    let mut form = crate::app::CollectionFormState::from_collection(&row);
+    let form = form.as_mut().unwrap();
+    form.name = "New".into();
+    let store = h.store.lock().await;
+    let there = Collection {
+        match_logic: Some("any".into()),
+        ..row
+    };
+    store.merge_snapshot(vec![there]).unwrap();
+    drop(store);
+    let data = form.build_save_data().unwrap();
+    h.save_collection(&app.mutation_context(), data).await;
+    let saved = h.store.lock().await.load_collections().unwrap().remove(0);
+    assert_eq!(saved.name, "New");
+    assert_eq!(saved.match_logic.as_deref(), Some("any"));
 }

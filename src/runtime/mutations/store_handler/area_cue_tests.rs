@@ -50,9 +50,9 @@ async fn pulled_cue_survives_a_local_reorder_from_a_stale_app_copy() {
             order: "0|j".to_string(),
         },
     );
-    h.persist_changes("Reorder area", true, &changes)
-        .await
-        .unwrap();
+    let commit = Commit::new("Reorder area", app.data.full_workspace(), changes).reorder();
+    let outcome = h.land_unmirrored(&app.mutation_context(), commit).await;
+    assert!(!outcome.is_failure());
 
     let stored = stored_area(&h, "a1");
     assert_ne!(stored.order.as_deref(), Some("0|hz"), "reorder was written");

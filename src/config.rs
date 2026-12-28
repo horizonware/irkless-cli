@@ -3,12 +3,17 @@
 //! Two files stored alongside entity data in the profile's `data/{env}/`:
 //! - `config.json`    — user preferences (theme, startup view), saved on explicit change
 //! - `workspace.json` — transient UI state (collapsed areas, filters), saved automatically
+//!
+//! Several windows share them, so a save reads the file again and changes only
+//! what this window changed, under the data lock ([`crate::file_lock`]).
 
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use crate::core::view_prefs::{self, LogbookDateFilter, SidebarView, TaskFilter, ViewBeforeTrash};
-use crate::fs_security::{ensure_private_dir, write_private_file};
+use crate::file_lock::FileLock;
+use crate::fs_security::{ensure_private_dir, rewrite_private_file};
 
 // ---------------------------------------------------------------------------
 // Config — saved on explicit user action (e.g. theme change)
@@ -210,18 +215,20 @@ pub(crate) fn load_config(data_dir: &Path) -> AppConfig {
     }
 }
 
-pub(crate) fn save_config(data_dir: &Path, config: &AppConfig) {
-    let path = data_dir.join(CONFIG_FILE);
-    match serde_json::to_string_pretty(config) {
-        Ok(json) => {
-            if let Err(e) =
-                ensure_private_dir(data_dir).and_then(|()| write_private_file(&path, json))
-            {
-                log::warn!("Failed to write config {}: {e}", path.display());
-            }
-        }
-        Err(e) => log::warn!("Failed to serialize config {}: {e}", path.display()),
-    }
+/// Change the stored preferences; those `change` leaves alone stay as they are.
+pub(crate) fn update_config(data_dir: &Path, change: impl FnOnce(&mut AppConfig)) -> Result<()> {
+    let _held = FileLock::of_data(data_dir).hold()?;
+    let mut config = load_config(data_dir);
+    change(&mut config);
+    save(data_dir, CONFIG_FILE, &config)
+}
+
+fn save(data_dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
+    let path = data_dir.join(name);
+    let json = serde_json::to_string_pretty(value)
+        .with_context(|| format!("Failed to serialize {}", path.display()))?;
+    ensure_private_dir(data_dir)?;
+    rewrite_private_file(&path, json)
 }
 
 pub(crate) fn load_workspace(data_dir: &Path) -> WorkspaceState {
@@ -240,21 +247,17 @@ pub(crate) fn load_workspace(data_dir: &Path) -> WorkspaceState {
     }
 }
 
-pub(crate) fn save_workspace(data_dir: &Path, state: &WorkspaceState) {
-    let path = data_dir.join(WORKSPACE_FILE);
-    match serde_json::to_string_pretty(state) {
-        Ok(json) => {
-            if let Err(e) =
-                ensure_private_dir(data_dir).and_then(|()| write_private_file(&path, json))
-            {
-                log::warn!("Failed to write workspace state {}: {e}", path.display());
-            }
-        }
-        Err(e) => log::warn!(
-            "Failed to serialize workspace state {}: {e}",
-            path.display()
-        ),
-    }
+/// Store what is different in `state` from `last`, which this window loaded or
+/// saved before.
+pub(crate) fn save_workspace(
+    data_dir: &Path,
+    last: &WorkspaceState,
+    state: &WorkspaceState,
+) -> Result<()> {
+    let _held = FileLock::of_data(data_dir).hold()?;
+    let stored = load_workspace(data_dir);
+    let merged = crate::own_changes::apply(last, state, &stored, &[])?;
+    save(data_dir, WORKSPACE_FILE, &merged)
 }
 
 #[cfg(test)]
@@ -299,7 +302,7 @@ mod tests {
             auto_logbook: false,
             auto_logbook_days: 7,
         };
-        save_config(dir.path(), &cfg);
+        update_config(dir.path(), |stored| *stored = cfg.clone()).unwrap();
         let loaded = load_config(dir.path());
         assert_eq!(loaded.theme_id, "kanagawa-wave");
         assert_eq!(loaded.startup_view, "today");
@@ -342,7 +345,7 @@ mod tests {
             trash_retention_days: 30,
             ..Default::default()
         };
-        save_config(dir.path(), &cfg);
+        update_config(dir.path(), |stored| *stored = cfg.clone()).unwrap();
         assert_eq!(load_config(dir.path()).undo_max_steps, 15);
     }
 
@@ -356,7 +359,7 @@ mod tests {
             trash_retention_days: 14,
             ..Default::default()
         };
-        save_config(dir.path(), &cfg);
+        update_config(dir.path(), |stored| *stored = cfg.clone()).unwrap();
         assert_eq!(load_config(dir.path()).trash_retention_days, 14);
     }
 
@@ -425,7 +428,7 @@ mod tests {
             auto_logbook_days: 30,
             ..Default::default()
         };
-        save_config(dir.path(), &cfg);
+        update_config(dir.path(), |stored| *stored = cfg.clone()).unwrap();
         let loaded = load_config(dir.path());
         assert!(loaded.auto_logbook);
         assert_eq!(loaded.auto_logbook_days, 30);
@@ -501,7 +504,7 @@ mod tests {
             forecast_show_repeats: false,
             last_slot_plan_id: Some("plan-1".into()),
         };
-        save_workspace(dir.path(), &ws);
+        save_workspace(dir.path(), &WorkspaceState::default(), &ws).unwrap();
         let loaded = load_workspace(dir.path());
         assert_eq!(loaded.collapsed_areas, vec!["area-1", "area-2"]);
         assert_eq!(loaded.focus_area_id.as_deref(), Some("area-2"));
@@ -577,9 +580,8 @@ mod tests {
     #[test]
     fn save_overwrites_existing_file() {
         let dir = TempDir::new().unwrap();
-        save_config(
-            dir.path(),
-            &AppConfig {
+        update_config(dir.path(), |stored| {
+            *stored = AppConfig {
                 theme_id: "first".into(),
                 startup_view: "a".into(),
                 first_run_completed: false,
@@ -588,11 +590,11 @@ mod tests {
                 due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
                 auto_logbook: false,
                 auto_logbook_days: 7,
-            },
-        );
-        save_config(
-            dir.path(),
-            &AppConfig {
+            };
+        })
+        .unwrap();
+        update_config(dir.path(), |stored| {
+            *stored = AppConfig {
                 theme_id: "second".into(),
                 startup_view: "b".into(),
                 first_run_completed: true,
@@ -601,8 +603,9 @@ mod tests {
                 due_date_display: crate::core::view_prefs::DueDateDisplay::default(),
                 auto_logbook: false,
                 auto_logbook_days: 7,
-            },
-        );
+            };
+        })
+        .unwrap();
         let cfg = load_config(dir.path());
         assert_eq!(cfg.theme_id, "second");
         assert!(cfg.first_run_completed);

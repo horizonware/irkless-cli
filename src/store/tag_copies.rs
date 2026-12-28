@@ -12,6 +12,7 @@ impl Store {
     /// tags (matched by id), without touching any sync metadata. Run after
     /// the server's tags were restored over a refused local edit.
     pub(crate) fn refresh_embedded_tags(&self, tags: &[Tag]) -> Result<()> {
+        let _held = self.hold()?;
         let mut tasks: Vec<WithSync<Task>> = self.load()?;
         let mut changed = false;
         for entry in &mut tasks {
@@ -48,6 +49,7 @@ impl Store {
     /// longer exist off the tasks still to be pushed, which would be refused
     /// with them, and those with a delete still to be sent off every task.
     pub(crate) fn strip_gone_tags(&self) -> Result<()> {
+        let _held = self.hold()?;
         self.strip_deleted_tags()?;
         let tags: Vec<WithSync<Tag>> = self.load()?;
         let known: HashSet<String> = tags.into_iter().map(|t| t.entity.id).collect();
@@ -59,6 +61,7 @@ impl Store {
     /// A pull brings tasks with tags whose delete is still to be sent: take
     /// them off again, and remember which, for [`Store::relink_tag`].
     pub(crate) fn strip_deleted_tags(&self) -> Result<()> {
+        let _held = self.hold()?;
         let mut tags: Vec<WithSync<Tag>> = self.load()?;
         if tags.iter().all(|t| t.sync.sync_state != SyncState::Deleted) {
             return Ok(());
@@ -99,6 +102,7 @@ impl Store {
         if T::KIND != EntityKind::Tasks {
             return Ok(());
         }
+        let _held = self.hold()?;
         let mut tags: Vec<WithSync<Tag>> = self.load()?;
         if tags.iter().all(|t| t.sync.unlinked_tasks.is_empty()) {
             return Ok(());
@@ -140,6 +144,7 @@ impl Store {
     /// [`Store::strip_deleted_tags`] took it off. They are pushed again, since
     /// the delete may have reached the server.
     pub(crate) fn relink_tag(&self, tag_id: &str) -> Result<()> {
+        let _held = self.hold()?;
         let mut tags: Vec<WithSync<Tag>> = self.load()?;
         let Some(tag) = tags.iter_mut().find(|t| t.entity.id == tag_id) else {
             return Ok(());
@@ -167,6 +172,7 @@ impl Store {
     /// synced one is as the server has it), each copied to the set-aside file
     /// first, and left alone if it can't be. Returns how many were copied.
     fn strip_tags(&self, gone: impl Fn(&str) -> bool, unpushed_only: bool) -> Result<usize> {
+        let _held = self.hold()?;
         let mut tasks: Vec<WithSync<Task>> = self.load()?;
         let mut carriers: Vec<&mut WithSync<Task>> = tasks
             .iter_mut()

@@ -401,6 +401,7 @@ fn a_task_write_lands_in_the_tasks_file_only() {
     let files: Vec<String> = fs::read_dir(tmp.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.ends_with(".lock"))
         .collect();
     assert_eq!(files, vec!["tasks.json".to_string()]);
     assert_eq!(store.load::<Task>().unwrap()[0].entity.id, "t1");

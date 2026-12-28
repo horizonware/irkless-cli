@@ -50,6 +50,7 @@ impl App {
     /// current create location. `Ctrl+N`, and a paste in Normal mode.
     pub(in crate::app::input) fn open_quick_add(&mut self) {
         self.build_location_items();
+        self.remember_plan_for_new_tasks();
         let current_location = self.get_current_create_location();
         self.modals.quick_add = Some(QuickAddState {
             lines: vec![String::new()],

@@ -6,17 +6,27 @@ use crate::app::{App, InputMode, PendingMutation};
 use crate::core::commands::{BulkAction, bulk_needs_completion_choice};
 
 impl App {
-    /// Queue `action` for the marked rows (no-op when none are visible).
+    /// Queue `action` for the marked rows.
     pub(crate) fn enqueue_bulk(&mut self, action: BulkAction) {
-        if let Some(ids) = self.action_targets() {
+        if let Some(ids) = self.marked_targets() {
             self.enqueue_mutation(PendingMutation::Bulk(action, ids));
         }
+    }
+
+    /// The marked rows. `None`, and it says so: all of them left this list.
+    pub(in crate::app::input) fn marked_targets(&mut self) -> Option<Vec<String>> {
+        let targets = self.action_targets();
+        if targets.is_none() && !self.marks.is_empty() {
+            self.undo.feedback =
+                Some("None of the marked tasks is in this list any more".to_string());
+        }
+        targets
     }
 
     /// `Space` with marks: complete all (any open) or reopen all, through the
     /// Parent Completion Choice once when open parents would complete.
     pub(in crate::app::input) fn request_bulk_completion(&mut self) {
-        let Some(ids) = self.action_targets() else {
+        let Some(ids) = self.marked_targets() else {
             return;
         };
         if ids.iter().any(|id| self.repeat_busy(id)) {

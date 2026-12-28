@@ -45,7 +45,7 @@ impl SyncService {
     /// the data of the account it was opened for. The client makes the same
     /// check of the sign-in before each request.
     pub(super) async fn store_is_ours(&self) -> bool {
-        let checked = self.store.lock().await.guard().check();
+        let checked = self.store().await.guard().check();
         checked.map_or_else(
             |e| {
                 warn!("[sync] Nothing is synced: {e:#}");

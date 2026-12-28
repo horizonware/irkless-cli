@@ -40,7 +40,7 @@ fn patch(project: &Project) -> ProjectEditPatch {
         is_someday_maybe: project.is_someday_maybe,
         start_date: project_date_part(project.start_date.as_deref()),
         due_date: project_date_part(project.due_date.as_deref()),
-        review_interval: project.review_interval.unwrap_or(14),
+        review_interval: project.review_interval.or(Some(14)),
         area_id: project.area_id.clone(),
     }
 }

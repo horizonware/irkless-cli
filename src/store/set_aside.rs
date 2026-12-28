@@ -7,6 +7,10 @@
 //! [`MAX_BYTES`] it takes nothing more, and the rows stay in the store
 //! instead: bounded, without discarding anything. The same goes for a file
 //! that can't be read or written; the user is told why, once.
+//!
+//! Every process tells its user about what it added itself. Another one may
+//! have added to the file in between: that is not marked as told, so should it
+//! crash first, the next start still says so (at worst twice).
 
 use super::{RefusedOutcome, Store, StoredEntity, WithSync, unchanged_since_push};
 use crate::fs_security::set_private_file_permissions;
@@ -22,7 +26,7 @@ pub(super) const FILE_NAME: &str = "set_aside.jsonl";
 
 /// Beside it: how many of its bytes the user has been told about, so that a
 /// crash before the words were shown doesn't lose them.
-const SEEN_FILE_NAME: &str = "set_aside.seen";
+pub(super) const SEEN_FILE_NAME: &str = "set_aside.seen";
 
 /// Size at which the file is full. One batch may overshoot it, so a merge
 /// that sets many rows aside at once is never split.
@@ -82,6 +86,18 @@ pub(super) struct Notices {
     /// The last such reason passed on: said again only once it changes, or
     /// after the file worked in between.
     blocked_told: Option<String>,
+    /// The parts of the file, from byte to byte, this process tells of.
+    parts: Vec<(u64, u64)>,
+}
+
+/// How many bytes of the set-aside file, `length` long, the user knows.
+fn seen_in(data_dir: &Path, length: u64) -> u64 {
+    fs::read_to_string(data_dir.join(SEEN_FILE_NAME))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        // Shorter than that: the user tidied it up.
+        .filter(|seen| *seen <= length)
+        .unwrap_or(0)
 }
 
 impl Notices {
@@ -89,11 +105,7 @@ impl Notices {
     pub(super) fn left_over(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE_NAME);
         let length = fs::metadata(&path).map_or(0, |meta| meta.len());
-        let seen: u64 = fs::read_to_string(data_dir.join(SEEN_FILE_NAME))
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-            // Shorter than that: the user tidied it up.
-            .map_or(0, |seen: u64| if seen > length { 0 } else { seen });
+        let seen = seen_in(data_dir, length);
         if length == seen {
             return Self::default();
         }
@@ -102,22 +114,33 @@ impl Notices {
         let lines = unseen.split(|b| *b == b'\n');
         Self {
             set_aside: lines.filter(|line| !line.trim_ascii().is_empty()).count(),
+            parts: vec![(seen, length)],
             ..Self::default()
         }
     }
 }
 
 impl Store {
-    /// The user is being told about everything in the file.
+    /// The user is being told about everything this process knows is in the
+    /// file.
     fn mark_seen(&self) {
+        let Ok(_held) = self.hold() else {
+            return;
+        };
         if self.guard.check().is_err() {
             return;
         }
         let Ok(meta) = fs::metadata(self.set_aside_path()) else {
             return;
         };
+        let mut seen = seen_in(&self.data_dir, meta.len());
+        for (from, to) in &self.notices().parts {
+            if (*from..*to).contains(&seen) {
+                seen = *to;
+            }
+        }
         let path = self.data_dir.join(SEEN_FILE_NAME);
-        if let Err(e) = super::atomic_write_str(&path, &meta.len().to_string()) {
+        if let Err(e) = super::atomic_write_str(&path, &seen.min(meta.len()).to_string()) {
             log::warn!("The next start may repeat the notice about set-aside changes: {e:#}");
         }
     }
@@ -155,6 +178,7 @@ impl Store {
     }
 
     fn copy_aside<T: StoredEntity>(&self, rows: &[WithSync<T>], reason: &str) -> Result<()> {
+        let _held = self.hold()?;
         self.guard.check()?;
         let path = self.set_aside_path();
         let existing = read_unless_full(&path)?;
@@ -186,7 +210,10 @@ impl Store {
         if added == 0 {
             return Ok(());
         }
+        let from = fs::metadata(&path).map_or(0, |meta| meta.len());
         append_private(&path, &lines).context("it can't be written")?;
+        let to = from + lines.len() as u64;
+        self.notices().parts.push((from, to));
         log::warn!(
             "Set aside {added} unsynced {} in {}: {reason}",
             T::KIND.as_store_name(),
@@ -203,6 +230,7 @@ impl Store {
         pushed: &T,
         reason: &str,
     ) -> Result<RefusedOutcome> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let Some(pos) = entities.iter().position(|e| e.entity.id() == pushed.id()) else {
             return Ok(RefusedOutcome::Missing);

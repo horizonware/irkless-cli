@@ -4,7 +4,8 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::forms::emoji_picker::EmojiPickerState;
-use crate::app::{App, DisplayItem, InputMode, PendingMutation};
+use crate::app::forms::sent::SentForm;
+use crate::app::{App, InputMode, PendingMutation};
 
 impl App {
     pub(in crate::app::input) fn handle_editing_notes_key(&mut self, key: KeyEvent) {
@@ -18,17 +19,16 @@ impl App {
             }
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 // Save notes with Ctrl+S
-                if let Some(task_idx) = self.task_list.state.selected() {
-                    let items = self.get_grouped_tasks();
-                    if let Some(DisplayItem::Task(task)) = items.get(task_idx) {
-                        let notes: String = self
-                            .info
-                            .notes_state
-                            .lines
-                            .flatten(&Some('\n'))
-                            .iter()
-                            .collect();
-                        self.enqueue_mutation(PendingMutation::UpdateNotes(task.id.clone(), notes));
+                // For the task it was opened for, whatever is selected now.
+                if let Some(mut edit) = self.info.editing.take() {
+                    edit.text = self.info.notes_text();
+                    // Unchanged, they may still have been changed elsewhere.
+                    if edit.opened != edit.text {
+                        self.enqueue_mutation(PendingMutation::UpdateNotes(
+                            edit.task_id.clone(),
+                            edit.text.clone(),
+                        ));
+                        self.keep_sent_form(SentForm::Notes(edit));
                     }
                 }
                 self.input_mode = InputMode::Normal;
@@ -41,6 +41,7 @@ impl App {
                         .on_key_event(key, &mut self.info.notes_state);
                 } else {
                     // In normal mode, cancel editing
+                    self.info.editing = None;
                     self.input_mode = InputMode::Normal;
                 }
             }
@@ -57,6 +58,7 @@ impl App {
 mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+    use crate::app::forms::sent::NotesEdit;
     use crate::app::{App, InputMode, PendingMutation};
     use crate::models::Task;
 
@@ -79,6 +81,11 @@ mod tests {
         );
         app.task_list.state.select(Some(0));
         app.input_mode = InputMode::EditingNotes;
+        app.info.editing = Some(NotesEdit {
+            task_id: "t1".to_string(),
+            opened: "as they were".to_string(),
+            ..NotesEdit::default()
+        });
         app
     }
 
@@ -98,6 +105,14 @@ mod tests {
         assert!(matches!(app.input_mode, InputMode::Normal));
         let m = app.take_next_mutation().expect("UpdateNotes queued");
         assert!(matches!(m, PendingMutation::UpdateNotes(ref id, _) if id == "t1"));
+    }
+
+    #[test]
+    fn notes_left_as_they_were_are_not_saved() {
+        let mut app = notes_app();
+        app.info.editing.as_mut().unwrap().opened = app.info.notes_text();
+        app.handle_editing_notes_key(key(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(app.take_next_mutation().is_none());
     }
 
     #[test]

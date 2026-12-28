@@ -47,7 +47,7 @@ fn claimed_data_keeps_only_what_was_never_sent() {
     assert_eq!(claim.unsynced, 4);
     assert_eq!(claim.last_synced.as_deref(), Some("2026-12-01"));
 
-    assert_eq!(p.data().adopt(&claim, &ANN).unwrap().left, 1);
+    assert_eq!(p.data().adopt(&claim, &ANN, &elsewhere()).unwrap().left, 1);
     let settled = p.data().settle(&ANN, Some(&elsewhere())).unwrap();
 
     assert_eq!(settled, Settled::default());
@@ -81,7 +81,7 @@ fn unclaimed_data_can_be_claimed_later() {
     p.settle(&ANN);
     let claim = claims(&p, true).remove(0);
     assert!(!claim.live);
-    p.data().adopt(&claim, &ANN).unwrap();
+    p.data().adopt(&claim, &ANN, &elsewhere()).unwrap();
     let settled = p.data().settle(&ANN, Some(&elsewhere())).unwrap();
     assert_eq!(settled.returned, Some(1));
     assert_eq!(p.ids(), ["made-here"]);
@@ -95,7 +95,7 @@ fn claimed_data_waits_for_the_changes_in_use() {
     p.data().settle(&ANN, Some(&elsewhere())).unwrap();
     p.add("newer");
     let claim = claims(&p, true).remove(0);
-    p.data().adopt(&claim, &ANN).unwrap();
+    p.data().adopt(&claim, &ANN, &elsewhere()).unwrap();
 
     assert_eq!(p.settle(&ANN), Settled::default());
     assert_eq!(p.ids(), ["newer"]);
@@ -163,7 +163,7 @@ fn all_of_it_is_copied_first_and_never_offered_again() {
     fs::write(p.data().live.join("set_aside.seen"), "3").unwrap();
     let before = files(&p.data().live);
     let claim = claims(&p, false).remove(0);
-    let copy = p.data().adopt(&claim, &ANN).unwrap().copy;
+    let copy = p.data().adopt(&claim, &ANN, &elsewhere()).unwrap().copy;
 
     let copies = p.dir.path().join("other-accounts/prod-copies");
     assert_eq!(copy, copies.join(ANN.email));
@@ -200,7 +200,7 @@ fn a_second_try_keeps_the_first_copy() {
     fs::write(&projects, "not json").unwrap();
     let files_before = files(&p.data().live);
     let claim = claims(&p, false).remove(0);
-    p.data().adopt(&claim, &ANN).unwrap_err();
+    p.data().adopt(&claim, &ANN, &elsewhere()).unwrap_err();
     let first = p
         .dir
         .path()
@@ -212,7 +212,7 @@ fn a_second_try_keeps_the_first_copy() {
     fs::remove_file(&projects).unwrap();
     let copy = p
         .data()
-        .adopt(&claims(&p, false).remove(0), &ANN)
+        .adopt(&claims(&p, false).remove(0), &ANN, &elsewhere())
         .unwrap()
         .copy;
     assert_ne!(copy, first);
@@ -229,7 +229,7 @@ fn a_copy_never_replaces_another() {
     fs::create_dir(&partial).unwrap();
     fs::write(partial.join("half"), "").unwrap();
     let claim = claims(&p, false).remove(0);
-    let copy = p.data().adopt(&claim, &ANN).unwrap().copy;
+    let copy = p.data().adopt(&claim, &ANN, &elsewhere()).unwrap().copy;
     assert_eq!(copy, copies.join(format!("{}-2", ANN.email)));
     assert!(!partial.exists() && !copy.join("half").exists());
 }
@@ -242,7 +242,7 @@ fn without_a_copy_nothing_is_changed() {
     fs::write(shelves.join("prod-copies"), "in the way").unwrap();
     let before = files(&p.data().live);
     let claim = claims(&p, false).remove(0);
-    let error = p.data().adopt(&claim, &ANN).unwrap_err();
+    let error = p.data().adopt(&claim, &ANN, &elsewhere()).unwrap_err();
     assert!(error.to_string().contains("left as it is"), "{error:#}");
     assert_eq!(files(&p.data().live), before);
     assert_eq!(claims(&p, false).len(), 1);
@@ -257,7 +257,33 @@ fn data_behind_a_link_can_be_claimed() {
     fs::rename(&live, &real).unwrap();
     std::os::unix::fs::symlink(&real, &live).unwrap();
     let claim = claims(&p, false).remove(0);
-    p.data().adopt(&claim, &ANN).unwrap();
+    p.data().adopt(&claim, &ANN, &elsewhere()).unwrap();
     assert_eq!(p.settle(&ANN), Settled::default());
     assert_eq!(p.ids(), ["made-here"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_fails_leaves_nothing_and_says_where() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = anns_cache();
+    let claim = claims(&p, false).remove(0);
+    let copies = p.data().copies();
+    fs::create_dir_all(copies.parent().unwrap()).unwrap();
+    fs::write(&copies, "").unwrap();
+    let e = p.data().adopt(&claim, &ANN, &elsewhere()).unwrap_err();
+    assert!(
+        format!("{e:#}").contains(&*copies.to_string_lossy()),
+        "{e:#}"
+    );
+    fs::remove_file(&copies).unwrap();
+
+    let tasks = || fs::read_to_string(claim.path.join("tasks.json")).unwrap();
+    let before = tasks();
+    let locked = claim.path.join("locked.json");
+    fs::write(&locked, "").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    p.data().adopt(&claim, &ANN, &elsewhere()).unwrap_err();
+    assert_eq!(fs::read_dir(&copies).unwrap().count(), 0);
+    assert_eq!(tasks(), before);
 }

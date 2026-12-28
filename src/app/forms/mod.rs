@@ -7,5 +7,6 @@ pub(super) mod collection_form;
 pub(super) mod emoji_picker;
 pub(crate) mod follow_up;
 pub(super) mod project_form;
+pub(crate) mod sent;
 pub(super) mod tag_form;
 pub(super) mod task_form_state;

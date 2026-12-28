@@ -376,10 +376,36 @@ async fn permanent_delete_of_a_missing_task_is_a_no_op() {
         .await,
     );
 
-    assert!(app.undo.feedback.is_none());
+    let said = app.undo.feedback.as_deref();
+    assert_eq!(said, Some("It is no longer in the Trash"));
     assert!(rx.try_recv().is_err());
     assert_eq!(stored(&h).await.tasks.len(), 4);
     assert_eq!(stored(&h).await.projects.len(), 2);
+}
+
+#[tokio::test]
+async fn permanent_delete_spares_what_another_window_restored() {
+    let (h, mut app, _tmp, _rx) = seeded().await;
+    let trashed = h
+        .handle_trash_project(
+            &app.mutation_context(),
+            "p1".to_string(),
+            DeleteProjectMode::Cascade,
+        )
+        .await;
+    app.apply_outcome(trashed);
+    let stale = app.mutation_context();
+    let restored = h
+        .handle_restore(&stale, vec![TrashEntity::Project("p1".to_string())])
+        .await;
+    assert!(!restored.is_failure());
+
+    let target = TrashEntity::Project("p1".to_string());
+    app.apply_outcome(h.handle_permanent_delete(&stale, target).await);
+
+    let w = stored(&h).await;
+    assert!(!find_project(&w, "p1").unwrap().is_trashed);
+    assert!(find_task(&w, "a").is_some());
 }
 
 /// A logged-in `Client` pointed at `base_url` (token from a temp dir).
@@ -450,6 +476,32 @@ async fn empty_trash_online_drops_trashed_rows_locally_without_queueing_deletes(
     assert!(find_task(&stored(&h).await, "loose").is_none());
 }
 
+/// Another window moved more there, and this one doesn't show it yet.
+#[tokio::test]
+async fn emptying_the_trash_forgets_the_changes_to_all_that_went() {
+    let (mut h, mut app, _tmp, _rx) = seeded().await;
+    let ctx = app.mutation_context();
+    app.apply_outcome(h.handle_toggle_flag(&ctx, "b".into()).await);
+    {
+        let store = h.store.lock().await;
+        let trash = |task: &mut Task| task.is_trashed = true;
+        store.update_entity::<Task>("b", trash).unwrap().unwrap();
+    }
+    let token_dir = TempDir::new().unwrap();
+    let url = serve_once("200 OK", r#"{"success":true,"tasks":1,"projects":0}"#)
+        .await
+        .0;
+    h.client = Some(authed_client(url, &token_dir).into());
+    app.apply_outcome(h.handle_empty_trash(&app.mutation_context()).await);
+
+    assert!(find_task(&stored(&h).await, "b").is_none());
+    let undo = crate::undo::Direction::Undo;
+    crate::runtime::mutations::dispatch::run_history(&mut app, &h, undo).await;
+    assert_eq!(app.undo.feedback.as_deref(), Some("Nothing to undo"));
+    assert!(find_task(&stored(&h).await, "b").is_none(), "not back");
+    assert!(find_task(&stored(&h).await, "a").is_some());
+}
+
 #[tokio::test]
 async fn empty_trash_server_failure_keeps_everything_and_reports_it() {
     let (mut h, mut app, _tmp, _rx) = seeded().await;
@@ -515,4 +567,96 @@ async fn trash_whose_write_fails_keeps_the_failure_notice() {
 
     assert_eq!(app.undo.feedback.as_deref(), Some(SAVE_FAILED));
     assert!(app.data.trashed_tasks.is_empty(), "nothing applied");
+}
+
+/// `a`'s project is in the Trash without it, as after a restore of the task.
+async fn live_task_in_a_trashed_project(h: &StoreHandler, app: &mut App) {
+    let store = h.store.lock().await;
+    let trash = |project: &mut Project| project.is_trashed = true;
+    store
+        .update_entity::<Project>("p1", trash)
+        .unwrap()
+        .unwrap();
+    let someday = |task: &mut Task| task.is_in_someday_maybe = true;
+    store.update_entity::<Task>("a", someday).unwrap().unwrap();
+    store.mark_synced::<Task>("a").unwrap();
+    let workspace = store.load_workspace().unwrap();
+    drop(store);
+    app.replace_projects(workspace.projects);
+    app.replace_tasks(workspace.tasks);
+    app.rebuild_sidebar();
+}
+
+#[tokio::test]
+async fn permanent_delete_of_a_project_keeps_and_pushes_its_live_tasks() {
+    let (h, mut app, _tmp, _rx) = seeded().await;
+    live_task_in_a_trashed_project(&h, &mut app).await;
+    let ctx = app.mutation_context();
+    let target = TrashEntity::Project("p1".to_string());
+    app.apply_outcome(h.handle_permanent_delete(&ctx, target).await);
+
+    let w = stored(&h).await;
+    assert!(find_project(&w, "p1").is_none());
+    let kept = find_task(&w, "a").unwrap();
+    assert!(kept.project_id.is_none() && kept.is_in_someday_maybe);
+    assert_eq!(find_task(&w, "a1").unwrap().parent_id.as_deref(), Some("a"));
+    assert!(needs_sync(&h, EntityKind::Projects, "p1").await);
+    assert!(needs_sync(&h, EntityKind::Tasks, "a").await);
+    assert!(app.data.tasks.iter().any(|t| t.id == "a"));
+}
+
+/// Trashed on its own before its project was: it stays in the Trash. No undo
+/// puts it, or a live task, back into the project.
+#[tokio::test]
+async fn a_task_trashed_before_its_project_outlives_it() {
+    let (h, mut app, _tmp, _rx) = seeded().await;
+    let ctx = app.mutation_context();
+    app.apply_outcome(h.handle_trash_task(&ctx, "a1".to_string()).await);
+    let mode = DeleteProjectMode::Cascade;
+    let ctx = app.mutation_context();
+    app.apply_outcome(h.handle_trash_project(&ctx, "p1".to_string(), mode).await);
+    let target = TrashEntity::Project("p1".to_string());
+    let ctx = app.mutation_context();
+    app.apply_outcome(h.handle_permanent_delete(&ctx, target).await);
+
+    let w = stored(&h).await;
+    assert!(find_project(&w, "p1").is_none() && find_task(&w, "a").is_none());
+    let kept = find_task(&w, "a1").unwrap();
+    assert!(kept.is_trashed && kept.project_id.is_none() && kept.parent_id.is_none());
+    assert!(app.data.trashed_tasks.iter().any(|t| t.id == "a1"));
+
+    let undo = crate::undo::Direction::Undo;
+    crate::runtime::mutations::dispatch::run_history(&mut app, &h, undo).await;
+    let w = stored(&h).await;
+    assert!(find_task(&w, "a1").unwrap().project_id.is_none());
+    assert_eq!(app.undo.feedback.as_deref(), Some("Nothing to undo"));
+}
+
+/// The server takes the task out of the project; the next pull brings that.
+#[tokio::test]
+async fn emptying_the_trash_keeps_a_live_task_of_a_trashed_project() {
+    let (mut h, mut app, _tmp, _rx) = seeded().await;
+    live_task_in_a_trashed_project(&h, &mut app).await;
+    let token_dir = TempDir::new().unwrap();
+    let url = serve_once("200 OK", r#"{"success":true,"tasks":0,"projects":1}"#)
+        .await
+        .0;
+    h.client = Some(authed_client(url, &token_dir).into());
+    app.apply_outcome(h.handle_empty_trash(&app.mutation_context()).await);
+    let w = stored(&h).await;
+    assert!(find_project(&w, "p1").is_none() && find_task(&w, "a").is_some());
+    assert!(!needs_sync(&h, EntityKind::Tasks, "a").await);
+
+    let pulled = Task {
+        is_in_someday_maybe: true,
+        ..task_in("a", None, None)
+    };
+    let store = h.store.lock().await;
+    store.merge_delta(vec![pulled]).unwrap();
+    app.replace_tasks(store.load_workspace().unwrap().tasks);
+    drop(store);
+    app.goto_gtd_view(&app::SidebarItem::SomedayMaybe);
+    let shown = app.get_grouped_tasks();
+    let is_a = |item: &app::DisplayItem| matches!(item, app::DisplayItem::Task(t) if t.id == "a");
+    assert!(shown.iter().any(is_a), "{shown:?}");
 }

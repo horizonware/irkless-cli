@@ -7,7 +7,9 @@ use super::super::{build_header_task, collection_saved, next_sort_order};
 use super::StoreHandler;
 use crate::app;
 use crate::app::feedback::Feedback;
-use crate::app::mutation_outcome::{Landed, MutationContext, MutationOutcome, UndoRecord};
+use crate::app::mutation_outcome::{
+    Landed, MutationContext, MutationOutcome, UiEffect, UndoRecord,
+};
 use crate::models::{Area, Collection, Project};
 use crate::undo::{EntitySnapshot, UndoOp};
 
@@ -125,9 +127,16 @@ impl StoreHandler {
             let updated = Self::log_store_result(
                 "update collection locally",
                 store.update_entity::<Collection>(id, |c| {
-                    c.name = data.name.clone();
-                    c.match_logic = Some(data.match_logic.clone());
-                    c.filter_rules = Some(data.filter_rules.clone());
+                    let opened = data.opened.as_deref();
+                    if opened.is_none_or(|opened| opened.name != data.name) {
+                        c.name = data.name.clone();
+                    }
+                    if opened.is_none_or(|opened| opened.match_logic != data.match_logic) {
+                        c.match_logic = Some(data.match_logic.clone());
+                    }
+                    if opened.is_none_or(|opened| opened.filter_rules != data.filter_rules) {
+                        c.filter_rules = Some(data.filter_rules.clone());
+                    }
                     c.updated_at = Some(now.clone());
                 }),
             );
@@ -139,7 +148,10 @@ impl StoreHandler {
                 }
                 Some(None) => {
                     log::warn!("Collection {id} not found in store; edit dropped");
-                    MutationOutcome::default()
+                    MutationOutcome {
+                        effects: vec![UiEffect::ForgetCollection(id.clone())],
+                        ..MutationOutcome::default()
+                    }
                 }
                 // Already logged by `log_store_result`.
                 None => MutationOutcome {

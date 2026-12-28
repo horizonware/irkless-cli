@@ -6,49 +6,54 @@
 use super::StoreHandler;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{Landed, MutationContext, MutationOutcome, UiEffect};
-use crate::core::commands::{self, DeleteProjectMode, TrashEntity};
+use crate::core::commands::{self, ChangeSet, TrashEntity};
 use crate::core::entity::EntityKind;
+use crate::core::workspace::WorkspaceData;
+use crate::store::Store;
 
 impl StoreHandler {
+    /// Judged by the rows as they are stored, not by `ctx`: another process
+    /// may have restored the item, or given the project other tasks. There is
+    /// no way back from this.
     pub(super) async fn permanent_delete(
         &self,
-        ctx: &MutationContext,
+        _ctx: &MutationContext,
         target: TrashEntity,
     ) -> MutationOutcome {
-        let now = chrono::Utc::now().to_rfc3339();
-        let mut workspace = ctx.workspace.clone();
-        let changes = match &target {
-            TrashEntity::Task(id) => commands::delete_task(&mut workspace.tasks, id),
-            TrashEntity::Project(id) => commands::delete_project(
-                &mut workspace.projects,
-                &mut workspace.tasks,
-                id,
-                DeleteProjectMode::Cascade,
-                &now,
-            ),
+        let deleted = {
+            let store = self.store.lock().await;
+            delete_stored(&store, &target)
         };
-        if changes.is_empty() {
-            return MutationOutcome::default();
-        }
+        let (workspace, changes) = match deleted {
+            Ok(Some(deleted)) => deleted,
+            Ok(None) => {
+                return MutationOutcome {
+                    feedback: Some(Feedback::NotInTrash),
+                    ..MutationOutcome::default()
+                };
+            }
+            Err(e) => return MutationOutcome::save_failed(&e),
+        };
+        self.signal_change();
         // No undo entry, and no older entry may resurrect the row either:
-        // the server's DELETE is irreversible (spec).
-        let gone: Vec<(EntityKind, String)> = changes
-            .deleted_task_ids
-            .iter()
-            .map(|id| (EntityKind::Tasks, id.clone()))
-            .chain(
-                changes
-                    .deleted_project_ids
-                    .iter()
-                    .map(|id| (EntityKind::Projects, id.clone())),
-            )
+        // the server's DELETE is irreversible (spec). Nor may one put a task
+        // back into the deleted project.
+        let let_go = changes.updated_tasks.into_iter().map(|task| task.id);
+        let tasks = changes.deleted_task_ids.into_iter().chain(let_go);
+        let projects = changes.deleted_project_ids.into_iter();
+        let gone = tasks
+            .map(|id| (EntityKind::Tasks, id))
+            .chain(projects.map(|id| (EntityKind::Projects, id)))
             .collect();
-        let mut outcome = self.land_unrecorded(workspace, &changes, true).await;
-        if !outcome.is_failure() {
-            outcome.effects.push(UiEffect::ForgetUndo(gone));
-            outcome.feedback = Some(Feedback::DeletedPermanently);
+        MutationOutcome {
+            landed: Some(Landed {
+                workspace,
+                rebuild_sidebar: true,
+            }),
+            feedback: Some(Feedback::DeletedPermanently),
+            effects: vec![UiEffect::ForgetUndo(gone)],
+            ..MutationOutcome::default()
         }
-        outcome
     }
 
     pub(super) async fn empty_trash(&self, ctx: &MutationContext) -> MutationOutcome {
@@ -58,20 +63,7 @@ impl StoreHandler {
                 ..MutationOutcome::default()
             };
         };
-        let gone: Vec<(EntityKind, String)> = ctx
-            .workspace
-            .tasks
-            .iter()
-            .filter(|t| t.is_trashed)
-            .map(|t| (EntityKind::Tasks, t.id.clone()))
-            .chain(
-                ctx.workspace
-                    .projects
-                    .iter()
-                    .filter(|p| p.is_trashed)
-                    .map(|p| (EntityKind::Projects, p.id.clone())),
-            )
-            .collect();
+        let mut gone = trashed_rows(&ctx.workspace);
         if let Err(e) = client.empty_trash().await {
             log::error!("Empty trash failed: {e:#}");
             return MutationOutcome {
@@ -84,6 +76,11 @@ impl StoreHandler {
         // could PUT one of them back.
         let (removed, workspace) = {
             let store = self.store.lock().await;
+            let _held = store.hold();
+            // Another window may have moved more there.
+            if let Some(stored) = Self::log_store_result("read the trash", store.load_workspace()) {
+                gone.extend(trashed_rows(&stored));
+            }
             let removed = Self::log_store_result("empty trash locally", store.remove_all_trashed())
                 .unwrap_or(gone.len());
             {
@@ -104,6 +101,31 @@ impl StoreHandler {
             ..MutationOutcome::default()
         }
     }
+}
+
+fn trashed_rows(workspace: &WorkspaceData) -> Vec<(EntityKind, String)> {
+    let tasks = workspace.tasks.iter().filter(|t| t.is_trashed);
+    let projects = workspace.projects.iter().filter(|p| p.is_trashed);
+    tasks
+        .map(|t| (EntityKind::Tasks, t.id.clone()))
+        .chain(projects.map(|p| (EntityKind::Projects, p.id.clone())))
+        .collect()
+}
+
+/// Delete `target` and give what is left and what went. `None`: it isn't in
+/// the Trash.
+fn delete_stored(
+    store: &Store,
+    target: &TrashEntity,
+) -> anyhow::Result<Option<(WorkspaceData, ChangeSet)>> {
+    let _held = store.hold()?;
+    let mut workspace = store.load_workspace()?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let Some(changes) = commands::delete_trashed(&mut workspace, target, &now) else {
+        return Ok(None);
+    };
+    StoreHandler::write_batch(store, &changes)?;
+    Ok(Some((workspace, changes)))
 }
 
 #[cfg(test)]
@@ -200,8 +222,7 @@ mod tests {
             h.handle_trash_task(&app.mutation_context(), "t1".to_string())
                 .await,
         );
-        // Store writes go through `<kind>.tmp`: a directory there fails them.
-        std::fs::create_dir(tmp.path().join("tasks.tmp")).unwrap();
+        std::fs::write(tmp.path().join("tasks.blocked"), "").unwrap();
 
         app.apply_outcome(
             h.handle_permanent_delete(&app.mutation_context(), TrashEntity::Task("t1".to_string()))

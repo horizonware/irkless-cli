@@ -24,6 +24,11 @@ pub(crate) const REDO_FAILED: &str = "Couldn't fully redo that on this computer;
 pub(crate) enum Feedback {
     /// A local write failed and nothing was applied.
     SaveFailed,
+    /// The change landed only in part: some rows are no longer there.
+    Gone(String),
+    /// Another process keeps the profile's files to itself.
+    FilesBusy,
+    FilesLinked(crate::file_lock::Linked),
     /// Polished text produced by the domain layer (task-options follow-ups,
     /// plan writes, refusal reasons): shown as is.
     Notice(String),
@@ -52,6 +57,7 @@ pub(crate) enum Feedback {
         total: usize,
     },
     DeletedPermanently,
+    NotInTrash,
     EmptyTrashOffline,
     EmptyTrashFailed,
     TrashEmptied(usize),
@@ -97,7 +103,9 @@ impl Feedback {
     pub(crate) fn text(&self) -> String {
         match self {
             Self::SaveFailed => SAVE_FAILED.to_string(),
-            Self::Notice(text) => text.clone(),
+            Self::FilesBusy => crate::file_lock::Busy.to_string(),
+            Self::FilesLinked(linked) => linked.to_string(),
+            Self::Notice(text) | Self::Gone(text) => text.clone(),
             Self::GroupMoved(target) => group_moved(target),
             Self::Trashed { tasks, projects } => trashed(*tasks, *projects),
             Self::Restored { count, notes } => restored(*count, notes),
@@ -107,6 +115,7 @@ impl Feedback {
             Self::TagCopiesFailed => TAG_COPIES_FAILED.to_string(),
             Self::QuickAddPartial { saved, total } => quick_add_partial(*saved, *total),
             Self::DeletedPermanently => "Deleted permanently".to_string(),
+            Self::NotInTrash => "It is no longer in the Trash".to_string(),
             Self::EmptyTrashOffline => "Empty Trash needs a connection".to_string(),
             Self::EmptyTrashFailed => {
                 "Couldn't empty Trash on the server. Try again (details in irkless.log)".to_string()

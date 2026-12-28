@@ -12,8 +12,9 @@ use std::path::PathBuf;
 use crate::app::{CollectionSaveData, MoveTarget, QuickAddState, ReorderDrop, TaskFormState};
 use crate::core::attachments::AttachParent;
 use crate::core::commands::{
-    AreaEditPatch, BulkAction, DeleteAreaMode, DeleteProjectMode, GtdFlag, LocationTarget,
-    ParentCompletion, ProjectCompletion, ProjectEditPatch, TagEditPatch, TrashEntity,
+    AreaEditPatch, BulkAction, DeleteAreaMode, DeleteProjectMode, FormEdit, GtdFlag,
+    LocationTarget, ParentCompletion, ProjectCompletion, ProjectEditPatch, TagEditPatch,
+    TrashEntity,
 };
 use crate::models::Tag;
 
@@ -98,11 +99,11 @@ pub(crate) enum PendingMutation {
     MoveTask(String, MoveTarget),
     MarkReviewed(String),
     /// Save the project form (`add-cli-project-area-edit`).
-    EditProject(String, ProjectEditPatch),
+    EditProject(String, FormEdit<ProjectEditPatch>),
     /// Save the area form: name + notes (`area-notes`). One undo entry.
-    EditArea(String, AreaEditPatch),
+    EditArea(String, FormEdit<AreaEditPatch>),
     /// Save the tag form (`add-cli-tag-management`); `None` creates.
-    SaveTag(Option<String>, TagEditPatch),
+    SaveTag(Option<String>, FormEdit<TagEditPatch>),
     /// Delete a tag: children to root, off every task. One undo entry.
     DeleteTag(String),
     /// Complete a project; `None` only when it has no open tasks.

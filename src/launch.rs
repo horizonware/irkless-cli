@@ -10,7 +10,7 @@ use crate::api::wire::SyncData;
 use crate::api::{Client, MockData};
 use crate::app::{AccountMode, App, ProfileUiState, SyncStatus};
 use crate::auth_commands::{
-    Asking, authenticate_client, check_shown_data, expected_email, note_signs, settle_account,
+    Asking, authenticate_client, note_signs, open_shown_store, settle_account,
 };
 use crate::core::account::AccountStanding;
 use crate::core::workspace::WorkspaceData;
@@ -30,11 +30,7 @@ pub(crate) async fn run_tui(
     simulate_first_run: bool,
 ) -> Result<()> {
     if offline_override || profile.is_offline() {
-        check_shown_data(profile)?;
-        let store = open_store(profile)?;
-        if let Some(email) = expected_email(profile) {
-            store.lock().await.expect_owner(email);
-        }
+        let store = shared(profile, open_shown_store(profile)?)?;
         return run_tui_offline(profile, &store, offline_override, simulate_first_run).await;
     }
     note_signs(profile)?;
@@ -45,20 +41,19 @@ pub(crate) async fn run_tui(
     } else {
         Asking::Once
     };
-    let mut settled = settle_account(profile, &client, asking).await?;
+    let settled = settle_account(profile, &client, asking).await?;
     if let Some(notice) = &settled.notice {
         // Stays readable in the shell after the app has closed.
         eprintln!("{notice}");
     }
-    let store = open_store(profile)?;
+    let store = shared(profile, Store::new_at(profile.data_dir.clone())?)?;
     {
         let store = store.lock().await;
         store.require_owner(&settled.account_id)?;
         // Before the full fetch, which merges into these files.
         load_cache(&store)?;
     }
-    let snapshot = settled.snapshot.take();
-    let account = match fetch_and_cache_workspace(profile, &store, &client, snapshot).await? {
+    let account = match fetch_and_cache_workspace(profile, &store, &client).await? {
         // The 402 gate refused the startup fetch: boot from the cache.
         Some(refused) => refused,
         None => initial_account_standing(&client).await,
@@ -83,14 +78,13 @@ pub(crate) async fn run_tui(
     if let Some(notice) = store.take_set_aside_notice() {
         eprintln!("{notice}");
     }
-    if let Some(notice) = unsynced_notice(store.count_needing_sync()) {
+    if let Some(notice) = unsynced_notice(store.unsynced()) {
         eprintln!("{notice}");
     }
     ran
 }
 
-fn open_store(profile: &ResolvedProfile) -> Result<Arc<Mutex<Store>>> {
-    let mut store = Store::new_at(profile.data_dir.clone())?;
+fn shared(profile: &ResolvedProfile, mut store: Store) -> Result<Arc<Mutex<Store>>> {
     // Trash retention: server header (from a previous probe) → config → 30.
     let cfg = config::load_config(&profile.data_dir);
     store.resolve_trash_retention_days(cfg.trash_retention_days)?;
@@ -99,11 +93,19 @@ fn open_store(profile: &ResolvedProfile) -> Result<Arc<Mutex<Store>>> {
 
 /// What to say on exit about changes that are still only here. No promise to
 /// send them: some need the user first (refused, signed out, lapsed).
-fn unsynced_notice(unsynced: usize) -> Option<String> {
+fn unsynced_notice(unsynced: Result<usize>) -> Option<String> {
     let what = match unsynced {
-        0 => return None,
-        1 => "1 change isn't synced yet. It is".to_string(),
-        n => format!("{n} changes aren't synced yet. They are"),
+        Err(e) => {
+            warn!("Can't tell what is still to be synced: {e:#}");
+            return Some(
+                "Couldn't check whether everything is saved: your last changes may not be. \
+                 The data can't be read, or another irkless window or command is using it."
+                    .to_string(),
+            );
+        }
+        Ok(0) => return None,
+        Ok(1) => "1 change isn't synced yet. It is".to_string(),
+        Ok(n) => format!("{n} changes aren't synced yet. They are"),
     };
     Some(format!("{what} saved on this computer."))
 }
@@ -218,15 +220,15 @@ async fn fetch_and_cache_workspace(
     profile: &ResolvedProfile,
     store: &Arc<Mutex<Store>>,
     client: &Client,
-    fetched: Option<SyncData>,
 ) -> Result<Option<AccountStanding>> {
     let env = &profile.environment;
-    info!("Fetching data from API...");
-    let answer = match fetched {
-        Some(sync_data) => Ok(sync_data),
-        None => sync::RemoteSyncApi::fetch_full_snapshot(client).await,
+    let Some(_turn) = sync::wait_for_turn(&profile.data_dir, sync::START_WAIT).await else {
+        // It is bringing the same data in; this window shows it as it comes.
+        info!("Another window or command is syncing; starting on the local data");
+        return Ok(None);
     };
-    let sync_data = match answer {
+    info!("Fetching data from API...");
+    let sync_data = match sync::RemoteSyncApi::fetch_full_snapshot(client).await {
         Ok(sync_data) => sync_data,
         Err(e) => {
             if let Some(standing) = crate::api::account_refusal(&e, true) {
@@ -254,6 +256,7 @@ async fn fetch_and_cache_workspace(
 /// didn't land, and the cleared marker makes the poll take a full snapshot.
 /// An error: the sync state can't be read, and nothing was merged.
 fn cache_full_snapshot(s: &Store, sync_data: SyncData) -> Result<()> {
+    let _held = s.hold()?;
     s.load_sync_state()?;
     let server_time = sync_data.server_time.clone();
     let merged = merge_full_snapshot(s, sync_data);
@@ -540,6 +543,18 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_changes_are_not_called_saved_when_nobody_can_tell() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(unsynced_notice(store.unsynced()), None);
+        std::fs::write(tmp.path().join("tasks.json"), "{").unwrap();
+        let said = unsynced_notice(store.unsynced()).unwrap();
+        assert!(said.starts_with("Couldn't check"), "{said}");
+        let said = unsynced_notice(Err(crate::file_lock::Busy.into())).unwrap();
+        assert!(said.contains("may not be"), "{said}");
+    }
+
+    #[test]
     fn fetch_sync_data_error_preserves_source_and_startup_context() {
         let profile = resolved_profile("/tmp/irkless-profile");
         let error =
@@ -555,9 +570,17 @@ mod tests {
 
     #[test]
     fn the_exit_counts_what_is_not_synced() {
-        assert_eq!(unsynced_notice(0), None);
-        assert!(unsynced_notice(1).unwrap().starts_with("1 change isn't"));
-        assert!(unsynced_notice(3).unwrap().starts_with("3 changes aren't"));
+        assert_eq!(unsynced_notice(Ok(0)), None);
+        assert!(
+            unsynced_notice(Ok(1))
+                .unwrap()
+                .starts_with("1 change isn't")
+        );
+        assert!(
+            unsynced_notice(Ok(3))
+                .unwrap()
+                .starts_with("3 changes aren't")
+        );
     }
 
     #[test]

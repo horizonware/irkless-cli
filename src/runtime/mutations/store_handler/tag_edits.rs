@@ -6,6 +6,7 @@ use super::StoreHandler;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{MutationContext, MutationOutcome};
 use crate::core::commands::{self, ChangeSet, TagEditPatch};
+use crate::runtime::mutations::Commit;
 
 impl StoreHandler {
     /// `id == None` creates the tag.
@@ -32,7 +33,8 @@ impl StoreHandler {
                 ),
             ),
         };
-        let outcome = self.land(label, false, workspace, &changes, true).await;
+        let commit = Commit::new(label, workspace, changes.clone()).rebuilding_sidebar();
+        let outcome = self.land(ctx, commit).await;
         self.with_store_copies(outcome, &changes).await
     }
 
@@ -44,9 +46,8 @@ impl StoreHandler {
             &id,
             chrono::Utc::now(),
         );
-        let outcome = self
-            .land("Delete tag", false, workspace, &changes, true)
-            .await;
+        let commit = Commit::new("Delete tag", workspace, changes.clone()).rebuilding_sidebar();
+        let outcome = self.land(ctx, commit).await;
         self.with_store_copies(outcome, &changes).await
     }
 
@@ -475,10 +476,10 @@ mod tests {
         }
     }
 
-    /// Block writes of one kind while its file stays readable: every write
-    /// goes through `<kind>.tmp`, so a directory there refuses it.
+    /// Block writes of one kind while its file stays readable.
     fn break_store_writes(tmp: &tempfile::TempDir, kind: EntityKind) {
-        std::fs::create_dir(tmp.path().join(format!("{}.tmp", kind.as_store_name()))).unwrap();
+        let name = format!("{}.blocked", kind.as_store_name());
+        std::fs::write(tmp.path().join(name), "").unwrap();
     }
 
     #[tokio::test]

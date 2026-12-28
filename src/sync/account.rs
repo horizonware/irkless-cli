@@ -92,6 +92,6 @@ impl SyncService {
 
     /// Rows waiting to be pushed — what a lapsed account holds back.
     pub(super) async fn count_unpushed(&self) -> usize {
-        self.store.lock().await.count_needing_sync()
+        self.store().await.count_needing_sync()
     }
 }

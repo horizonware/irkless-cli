@@ -15,6 +15,7 @@
 
 use chrono::{DateTime, Local};
 
+use super::form_edit::{FormPatch, keep_untouched, same_changes};
 use super::{
     ChangeSet, GtdFlag, LocationTarget, TaskEditLocation, TaskEditPatch, resolve_location,
 };
@@ -221,6 +222,32 @@ fn derived_location(task: &Task) -> TaskEditLocation {
     }
 }
 
+impl FormPatch for TaskEditPatch {
+    type Row = Task;
+
+    fn of(task: &Task) -> Self {
+        Self {
+            title: task.title.clone(),
+            notes: task.notes.clone(),
+            start_date: task.start_date.clone(),
+            due_date: task.due_date.clone(),
+            is_flagged: task.is_flagged,
+            is_in_today: task.is_in_today,
+            location: derived_location(task),
+            tags: task.tags.clone(),
+            completion_independent: None,
+            on_complete: None,
+        }
+    }
+
+    fn keep_untouched(&mut self, opened: &Self, now: Self) {
+        keep_untouched!(self, opened, now: title, notes, start_date, due_date, is_flagged,
+            is_in_today, location, completion_independent, on_complete);
+        self.tags = same_changes(&opened.tags, &self.tags, &now.tags, |tag| tag.id.clone())
+            .unwrap_or(now.tags);
+    }
+}
+
 fn apply_edit_attributes(task: &mut Task, patch: &TaskEditPatch) {
     task.title.clone_from(&patch.title);
     task.notes.clone_from(&patch.notes);
@@ -238,27 +265,45 @@ fn apply_edit_attributes(task: &mut Task, patch: &TaskEditPatch) {
     }
 }
 
-/// The full edit form. On a root, the location and Today box set its one
-/// status and container (children follow the container). On a subtask only
-/// what the user **changed** is written: a new project/area moves the
-/// hierarchy, a GTD box becomes its own status (Inbox detaches), Today
-/// toggles its own Today; an untouched location never turns an inheriting
-/// subtask into one with its own placement.
+/// The full edit form: only what the user **changed** in it is written. A
+/// root whose location or Today box was changed gets the one status and the
+/// container these say (children follow the container); left alone, it stays
+/// where it is, in a list the form doesn't show too (Someday in a project). On
+/// a subtask a new project/area moves the hierarchy, a GTD box becomes its own
+/// status (Inbox detaches), Today toggles its own Today; an untouched location
+/// never turns an inheriting subtask into one with its own placement.
 pub(crate) fn edit_task(
     tasks: &mut [Task],
     task_id: &str,
     patch: TaskEditPatch,
     now: &str,
 ) -> ChangeSet {
-    let Some(task) = tasks.iter().find(|t| t.id == task_id) else {
+    let Some(before) = tasks.iter().find(|t| t.id == task_id).cloned() else {
         return ChangeSet::default();
     };
-    if task.parent_id.is_some() {
+    if before.parent_id.is_some() {
         return edit_subtask(tasks, task_id, &patch, now);
     }
     let mut changes = ChangeSet::default();
     if let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) {
         apply_edit_attributes(task, &patch);
+        apply_edit_placement(task, &before, &patch, now);
+        task.updated_at = Some(now.to_string());
+        record(&mut changes, task);
+    }
+    propagate_container(tasks, task_id, now, &mut changes);
+    changes
+}
+
+/// The location and the Today box of a root, if they were changed.
+fn apply_edit_placement(task: &mut Task, before: &Task, patch: &TaskEditPatch, now: &str) {
+    let was_at = derived_location(before);
+    let moved = was_at != patch.location;
+    let today_changed = before.is_in_today != patch.is_in_today;
+    let is_container = |at: &TaskEditLocation| {
+        matches!(at, TaskEditLocation::Project(_) | TaskEditLocation::Area(_))
+    };
+    if moved {
         task.project_id = match &patch.location {
             TaskEditLocation::Project(id) => Some(id.clone()),
             _ => None,
@@ -267,27 +312,36 @@ pub(crate) fn edit_task(
             TaskEditLocation::Area(id) => Some(id.clone()),
             _ => None,
         };
-        // D1/D2: exactly one status. The today checkbox wins over the
-        // location; a project/area location without today means anytime.
-        let status = if patch.is_in_today {
-            GtdStatus::Today
-        } else {
-            match &patch.location {
-                TaskEditLocation::Inbox => GtdStatus::Inbox,
-                TaskEditLocation::SomedayMaybe => GtdStatus::Someday,
-                TaskEditLocation::WaitingFor => GtdStatus::Waiting,
-                TaskEditLocation::Delegated => GtdStatus::Delegated,
-                TaskEditLocation::Project(_) | TaskEditLocation::Area(_) => GtdStatus::Anytime,
-            }
-        };
-        gtd::apply_status(task, status);
-        // D2: a future start date clears today (task surfaces in Scheduled).
-        gtd::clear_today_if_deferred(task, now);
-        task.updated_at = Some(now.to_string());
-        record(&mut changes, task);
     }
-    propagate_container(tasks, task_id, now, &mut changes);
-    changes
+    // D1/D2: exactly one status. Today ticked here wins over the location; a
+    // list picked here wins over a Today that was only left ticked. "No
+    // project" is no list: Today stays as the form shows it.
+    let to_no_place = patch.location == TaskEditLocation::Inbox;
+    if patch.is_in_today && (today_changed || (moved && to_no_place)) {
+        gtd::apply_status(task, GtdStatus::Today);
+    } else if moved || today_changed {
+        let status = match &patch.location {
+            TaskEditLocation::Inbox => GtdStatus::Inbox,
+            TaskEditLocation::SomedayMaybe => GtdStatus::Someday,
+            TaskEditLocation::WaitingFor => GtdStatus::Waiting,
+            TaskEditLocation::Delegated => GtdStatus::Delegated,
+            TaskEditLocation::Project(_) | TaskEditLocation::Area(_) => GtdStatus::Anytime,
+        };
+        // To a project or area Today comes along, and so does the list of a
+        // task that was in one already: the form didn't show that list.
+        let keeps_list = !today_changed
+            && is_container(&patch.location)
+            && (before.is_in_today || is_container(&was_at));
+        if keeps_list {
+            gtd::apply_container_assignment(task);
+        } else {
+            gtd::apply_status(task, status);
+        }
+    }
+    // D2: a future start date clears today (task surfaces in Scheduled).
+    if moved || today_changed || before.start_date != patch.start_date {
+        gtd::clear_today_if_deferred(task, now);
+    }
 }
 
 fn edit_subtask(tasks: &mut [Task], task_id: &str, patch: &TaskEditPatch, now: &str) -> ChangeSet {
@@ -621,6 +675,127 @@ mod tests {
             !gtd::has_own_status(get(&tasks, "c1")),
             "back to inheriting"
         );
+    }
+
+    /// `patch` as the form of `before` with `edit` done in it.
+    fn edited(before: &Task, edit: impl Fn(&mut TaskEditPatch)) -> Task {
+        let mut tasks = vec![before.clone()];
+        let mut patch = TaskEditPatch::of(before);
+        edit(&mut patch);
+        edit_task(&mut tasks, "t", patch, NOW);
+        tasks.remove(0)
+    }
+
+    fn placed(status: GtdStatus, project: Option<&str>, area: Option<&str>) -> Task {
+        let mut row = task("t");
+        gtd::apply_status(&mut row, status);
+        row.project_id = project.map(Into::into);
+        row.area_id = area.map(Into::into);
+        row
+    }
+
+    fn placement(task: &Task) -> ([bool; 6], Option<&str>, Option<&str>) {
+        let place = (task.project_id.as_deref(), task.area_id.as_deref());
+        let lists = [
+            task.is_in_inbox,
+            task.is_in_today,
+            task.is_anytime,
+            task.is_in_someday_maybe,
+            task.is_waiting_for,
+            task.is_delegated,
+        ];
+        (lists, place.0, place.1)
+    }
+
+    #[test]
+    fn the_form_leaves_status_and_place_alone_unless_they_were_changed() {
+        for status in [
+            GtdStatus::Someday,
+            GtdStatus::Waiting,
+            GtdStatus::Delegated,
+            GtdStatus::Today,
+            GtdStatus::Anytime,
+        ] {
+            for (project, area) in [
+                (Some("p1"), None),
+                (Some("p1"), Some("a1")),
+                (None, Some("a1")),
+                (None, None),
+            ] {
+                let row = placed(status, project, area);
+                let saved = edited(&row, |patch| patch.title = "renamed".into());
+                assert_eq!(saved.title, "renamed");
+                assert_eq!(placement(&saved), placement(&row), "{status:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_project_picked_in_the_form_keeps_the_status() {
+        let row = placed(GtdStatus::Someday, Some("p1"), Some("a1"));
+        let saved = edited(&row, |patch| {
+            patch.location = TaskEditLocation::Project("p2".into());
+        });
+        let there = placed(GtdStatus::Someday, Some("p2"), None);
+        assert_eq!(placement(&saved), placement(&there));
+        // From a list to a project: it isn't in that list any more.
+        let row = placed(GtdStatus::Someday, None, None);
+        let saved = edited(&row, |patch| {
+            patch.location = TaskEditLocation::Project("p2".into());
+        });
+        let there = placed(GtdStatus::Anytime, Some("p2"), None);
+        assert_eq!(placement(&saved), placement(&there));
+    }
+
+    #[test]
+    fn a_list_picked_in_the_form_beats_today_unless_that_was_ticked_too() {
+        let row = placed(GtdStatus::Today, Some("p1"), None);
+        let to_someday = |patch: &mut TaskEditPatch| {
+            patch.location = TaskEditLocation::SomedayMaybe;
+        };
+        let someday = placed(GtdStatus::Someday, None, None);
+        assert_eq!(placement(&edited(&row, to_someday)), placement(&someday));
+
+        let row = placed(GtdStatus::Anytime, Some("p1"), None);
+        let both = edited(&row, |patch| {
+            to_someday(patch);
+            patch.is_in_today = true;
+        });
+        let today = placed(GtdStatus::Today, None, None);
+        assert_eq!(placement(&both), placement(&today));
+
+        // A project and Today go together.
+        let row = placed(GtdStatus::Today, None, None);
+        let filed = edited(&row, |patch| {
+            patch.location = TaskEditLocation::Project("p1".into());
+        });
+        let there = placed(GtdStatus::Today, Some("p1"), None);
+        assert_eq!(placement(&filed), placement(&there));
+    }
+
+    #[test]
+    fn today_left_ticked_stays_when_the_task_leaves_its_project() {
+        for (project, area) in [(Some("p1"), None), (None, Some("a1"))] {
+            let row = placed(GtdStatus::Today, project, area);
+            let saved = edited(&row, |patch| patch.location = TaskEditLocation::Inbox);
+            let today = placed(GtdStatus::Today, None, None);
+            assert_eq!(placement(&saved), placement(&today));
+            // Unticked as well: the Inbox. And a list still beats the box.
+            let saved = edited(&row, |patch| {
+                patch.location = TaskEditLocation::Inbox;
+                patch.is_in_today = false;
+            });
+            let inbox = placed(GtdStatus::Inbox, None, None);
+            assert_eq!(placement(&saved), placement(&inbox));
+            for (location, status) in [
+                (TaskEditLocation::SomedayMaybe, GtdStatus::Someday),
+                (TaskEditLocation::WaitingFor, GtdStatus::Waiting),
+                (TaskEditLocation::Delegated, GtdStatus::Delegated),
+            ] {
+                let saved = edited(&row, |patch| patch.location = location.clone());
+                assert_eq!(placement(&saved), placement(&placed(status, None, None)));
+            }
+        }
     }
 
     #[test]

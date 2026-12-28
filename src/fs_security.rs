@@ -5,6 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
@@ -54,16 +55,53 @@ pub(crate) fn set_private_file_permissions(path: &Path) -> Result<()> {
 /// new ones, never part of either: a private temp file beside it, renamed
 /// into place. A symlink at `path` is replaced, not written through.
 pub(crate) fn replace_private_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-    let (tmp, mut file) = create_private_temp(path)?;
-    let written = file
-        .write_all(contents.as_ref())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    let replaced = written.and_then(|()| fs::rename(&tmp, path));
-    if replaced.is_err() {
-        let _ = fs::remove_file(&tmp);
+    PrivateTemp::write(path, contents.as_ref(), true)?.swap_in()
+}
+
+/// [`replace_private_file`] without waiting for the disk: a power cut may
+/// still lose the new contents, a crash of the program can't.
+pub(crate) fn rewrite_private_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    PrivateTemp::write(path, contents.as_ref(), false)?.swap_in()
+}
+
+/// New contents for a file, written beside it. Dropped before it is swapped
+/// in, it goes away.
+pub(crate) struct PrivateTemp {
+    tmp: PathBuf,
+    path: PathBuf,
+    swapped: bool,
+}
+
+impl PrivateTemp {
+    /// `durable`: they are on the disk when this returns.
+    pub(crate) fn write(path: &Path, contents: &[u8], durable: bool) -> Result<Self> {
+        let (tmp, mut file) = create_private_temp(path)?;
+        let this = Self {
+            tmp,
+            path: path.to_path_buf(),
+            swapped: false,
+        };
+        file.write_all(contents)
+            .and_then(|()| if durable { file.sync_all() } else { Ok(()) })
+            .with_context(|| format!("Failed to write {}", path.display()))?;
+        Ok(this)
     }
-    replaced.with_context(|| format!("Failed to write {}", path.display()))
+
+    /// Put it in the file's place.
+    pub(crate) fn swap_in(mut self) -> Result<()> {
+        fs::rename(&self.tmp, &self.path)
+            .with_context(|| format!("Failed to write {}", self.path.display()))?;
+        self.swapped = true;
+        Ok(())
+    }
+}
+
+impl Drop for PrivateTemp {
+    fn drop(&mut self) {
+        if !self.swapped {
+            let _ = fs::remove_file(&self.tmp);
+        }
+    }
 }
 
 /// Remove temp files an interrupted [`replace_private_file`] left beside
@@ -85,11 +123,57 @@ pub(crate) fn remove_leftover_temps(path: &Path) {
     }
 }
 
+/// No write takes this long: a temp file this old was left by a crash.
+const LEFT_OVER_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Remove the old temp files that crashed processes left in `dir` for the
+/// files `names`. Only what is named exactly as [`create_private_temp`] does
+/// it, or as versions before it did (`tasks.tmp` for `tasks.json`).
+/// Best-effort.
+pub(crate) fn sweep_old_temps(dir: &Path, names: &[&str]) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let is_ours = name
+            .to_str()
+            .is_some_and(|name| names.iter().any(|file| is_temp_of(name, file)));
+        // Of a link, the link itself is looked at.
+        let is_old = || {
+            let meta = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+            let age = meta.modified().ok()?.elapsed().ok()?;
+            Some(age >= LEFT_OVER_AFTER)
+        };
+        if is_ours && is_old() == Some(true) {
+            log::info!("Removing {}, left by a crash", entry.path().display());
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn is_temp_of(name: &str, file: &str) -> bool {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let numbered = || {
+        name.strip_prefix('.')?
+            .strip_prefix(file)?
+            .strip_prefix('.')?
+            .strip_suffix(TEMP_SUFFIX)?
+            .split_once('-')
+    };
+    numbered().is_some_and(|(pid, n)| is_number(pid) && is_number(n))
+        || Path::new(file).with_extension("tmp") == Path::new(name)
+}
+
 const TEMP_SUFFIX: &str = ".tmp";
 
 fn temp_prefix(path: &Path) -> Option<String> {
     Some(format!(".{}.", path.file_name()?.to_str()?))
 }
+
+/// For tests: a file `tasks.blocked` makes writes of `tasks.json` fail.
+#[cfg(test)]
+pub(crate) const BLOCKED: &str = "blocked";
 
 /// A new file only this process and this call use, 0600 from creation. The
 /// counter separates two writers in one process; a name left by a crashed
@@ -98,6 +182,8 @@ fn create_private_temp(path: &Path) -> Result<(PathBuf, File)> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     const ATTEMPTS: usize = 16;
 
+    #[cfg(test)]
+    anyhow::ensure!(!path.with_extension(BLOCKED).exists(), "blocked by a test");
     let prefix =
         temp_prefix(path).with_context(|| format!("Not a file path: {}", path.display()))?;
     let mut options = OpenOptions::new();
@@ -206,6 +292,36 @@ mod tests {
             names(dir.path()),
             [".auth.dev.json.1-0.tmp", "auth.dev.json", "auth.qa.json"]
         );
+    }
+
+    #[test]
+    fn only_old_temps_of_known_files_are_swept() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let old = [
+            ".tasks.json.12-3.tmp",
+            "tasks.tmp",
+            // Not ours, though close.
+            ".tasks.json.tmp",
+            ".tasks.json.12-x.tmp",
+            ".tasks.json.12.tmp",
+            ".notes.json.12-3.tmp",
+            "notes.tmp",
+            "tasks.json",
+        ];
+        for name in old {
+            let file = File::create(dir.path().join(name)).unwrap();
+            let then = std::time::SystemTime::now() - 2 * LEFT_OVER_AFTER;
+            file.set_modified(then).unwrap();
+        }
+        let new = ".tasks.json.12-4.tmp";
+        fs::write(dir.path().join(new), "").unwrap();
+        fs::create_dir(dir.path().join("areas.tmp")).unwrap();
+
+        sweep_old_temps(dir.path(), &["tasks.json", "areas.json"]);
+
+        let mut left: Vec<&str> = old[2..].iter().copied().chain([new, "areas.tmp"]).collect();
+        left.sort_unstable();
+        assert_eq!(names(dir.path()), left);
     }
 
     #[test]

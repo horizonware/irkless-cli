@@ -198,7 +198,7 @@ mod tests {
             ) if id == "p1"
         ));
 
-        let mut app = app_with_permanent_confirm(DeleteTarget::EmptyTrash(3));
+        let mut app = app_with_permanent_confirm(DeleteTarget::EmptyTrash(vec![]));
         app.handle_confirm_delete_key(key(KeyCode::Enter));
         assert!(matches!(
             app.take_next_mutation(),

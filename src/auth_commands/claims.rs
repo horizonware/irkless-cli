@@ -1,7 +1,7 @@
 //! The question about data that was in use when the signed-in account last
 //! signed in, but has nothing in common with it (`store::accounts::claims`).
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use chrono::{DateTime, Local, NaiveDate};
 use log::warn;
 use ratatui::crossterm::event;
@@ -36,12 +36,15 @@ impl Asking {
 }
 
 /// [`AccountData::settle`], after asking about what the user has to decide.
-/// Also what to tell them about it.
+/// Also what to tell them about it. `replaced`: whether another process has
+/// signed in to another account since; then this one's data must not come
+/// back.
 pub(super) fn settle_claims(
     data: &AccountData,
     account: &Account<'_>,
     server: Option<&HashSet<String>>,
     asking: Asking,
+    replaced: impl Fn() -> bool,
     mut confirm: impl FnMut(&str) -> bool,
 ) -> Result<(Settled, Vec<String>)> {
     let claims = match server {
@@ -52,14 +55,21 @@ pub(super) fn settle_claims(
     let mut left_there = vec![];
     for claim in claims {
         let asked = adopted.is_none() && asking != Asking::Never;
-        if asked && confirm(&question(&claim, account.email)) {
-            let done = data.adopt(&claim, account)?;
+        if let Some(server) = server.filter(|_| asked)
+            && confirm(&question(&claim, account.email))
+        {
+            // The answer may have taken a while.
+            let _held = data.hold()?;
+            ensure!(!replaced(), SIGNED_IN_ELSEWHERE);
+            let done = data.adopt(&claim, account, server)?;
             adopted = Some((claim, done));
         } else if !claim.live {
             // The data in use is about to be moved, and told about then.
             left_there.push(claim);
         }
     }
+    let _held = data.hold()?;
+    ensure!(!replaced(), SIGNED_IN_ELSEWHERE);
     if let (Some((taken, _)), Some(server)) = (&adopted, server) {
         // One at a time. Also those they weren't asked about at this start.
         left_there = data.claims(account, server, true)?;
@@ -73,6 +83,9 @@ pub(super) fn settle_claims(
     told.extend(left_there.iter().map(stays));
     Ok((settled, told))
 }
+
+const SIGNED_IN_ELSEWHERE: &str = "Another irkless window or command has signed this profile in to \
+     another account meanwhile, so nothing was changed for this one";
 
 /// Only what is known: that this account signed in last doesn't mean that the
 /// data is its user's, and what is in it could be another's.
@@ -164,7 +177,12 @@ fn stays(claim: &Claim) -> String {
 /// After a yes.
 fn added(claim: &Claim, done: &Adopted, email: &str) -> String {
     let what = if done.left == 0 {
-        "Nothing in that data could be added: all of it was changes to synced items.".to_string()
+        let what = match done.loose_headers {
+            0 => "changes to synced items",
+            n if n >= claim.unsynced => "headers whose project or area is gone",
+            _ => "changes to synced items, or headers whose project or area is gone",
+        };
+        format!("Nothing in that data could be added: all of it was {what}.")
     } else if claim.live || !claim.path.exists() {
         format!(
             "What never left this computer is now part of the data of {}.",

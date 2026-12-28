@@ -4,9 +4,13 @@
 //! Each op runs against an in-memory copy of its file (loaded on first
 //! touch), with exactly the single-op semantics of `Store::add_entity` /
 //! `update_entity` / `mark_deleted`. [`Batch::commit`] then writes every
-//! touched file's `.tmp` first and renames only once they all landed; a
+//! touched file's temp file first and renames only once they all landed; a
 //! failed rename puts the already-renamed files back. Nothing is written
 //! before `commit`, so dropping a batch (or an op error) writes nothing.
+//!
+//! The data lock is held from the first load until the batch is gone, so no
+//! other process changes a staged file, or whose data it is, before the last
+//! rename (or the last file put back).
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -14,7 +18,8 @@ use std::path::PathBuf;
 
 use super::{Store, StoredEntity, WithSync, add_in, mark_deleted_in, update_in};
 use crate::core::entity::EntityKind;
-use crate::fs_security::set_private_file_permissions;
+use crate::file_lock::Held;
+use crate::fs_security::PrivateTemp;
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 
 /// One entity file staged in memory.
@@ -26,6 +31,7 @@ pub(crate) struct Staged<T> {
 /// Pending writes across the entity files, applied by [`Batch::commit`].
 pub(crate) struct Batch<'s> {
     store: &'s Store,
+    held: Option<Held>,
     tasks: Option<Staged<Task>>,
     projects: Option<Staged<Project>>,
     areas: Option<Staged<Area>>,
@@ -70,10 +76,8 @@ batched!(Collection, EntityKind::Collections);
 /// A serialised file ready to swap in, with what to put back if a later
 /// rename fails.
 struct Prepared {
-    #[cfg_attr(not(test), allow(dead_code))]
     kind: EntityKind,
     path: PathBuf,
-    tmp: PathBuf,
     json: String,
     /// The file's bytes before the batch; `None` when it didn't exist.
     original: Option<String>,
@@ -84,6 +88,7 @@ impl Store {
     pub(crate) const fn batch(&self) -> Batch<'_> {
         Batch {
             store: self,
+            held: None,
             tasks: None,
             projects: None,
             areas: None,
@@ -98,6 +103,7 @@ impl Store {
 impl Batch<'_> {
     fn staged<T: Batched>(&mut self) -> Result<&mut Staged<T>> {
         let store = self.store;
+        self.hold()?;
         let slot = T::slot(self);
         if slot.is_none() {
             *slot = Some(Staged {
@@ -107,6 +113,13 @@ impl Batch<'_> {
         }
         slot.as_mut()
             .context("staged entity file vanished after loading")
+    }
+
+    fn hold(&mut self) -> Result<()> {
+        if self.held.is_none() {
+            self.held = Some(self.store.hold()?);
+        }
+        Ok(())
     }
 
     /// `Store::add_entity`, staged.
@@ -138,7 +151,8 @@ impl Batch<'_> {
     }
 
     /// Write every touched file, or none of them.
-    pub(crate) fn commit(self) -> Result<()> {
+    pub(crate) fn commit(mut self) -> Result<()> {
+        self.hold()?;
         self.store.guard.check()?;
         let mut prepared = Vec::new();
         self.prepare(self.tasks.as_ref(), &mut prepared)?;
@@ -148,57 +162,34 @@ impl Batch<'_> {
         self.prepare(self.plans.as_ref(), &mut prepared)?;
 
         // Phase 1: every temp file, before any real file changes.
-        for (i, p) in prepared.iter().enumerate() {
-            let written = fs::write(&p.tmp, &p.json)
-                .with_context(|| format!("Failed to write temp file {}", p.tmp.display()))
-                .and_then(|()| {
-                    set_private_file_permissions(&p.tmp).with_context(|| {
-                        format!("Failed to set private mode on {}", p.tmp.display())
-                    })
-                });
-            if let Err(e) = written {
-                for done in &prepared[..=i] {
-                    let _ = fs::remove_file(&done.tmp);
-                }
-                return Err(e);
-            }
+        let mut temps = Vec::with_capacity(prepared.len());
+        for p in &prepared {
+            temps.push(PrivateTemp::write(&p.path, p.json.as_bytes(), false)?);
         }
 
         // Phase 2: swap them in. A rename failing here is rare (same
         // directory); put back what was already swapped so the files still
         // agree with each other.
-        for (i, p) in prepared.iter().enumerate() {
-            let renamed = self.rename(p);
-            if let Err(e) = renamed {
-                for left in &prepared[i..] {
-                    let _ = fs::remove_file(&left.tmp);
-                }
+        for (i, (p, temp)) in prepared.iter().zip(temps).enumerate() {
+            if let Err(e) = self.swap_in(p, temp) {
                 for done in prepared[..i].iter().rev() {
                     roll_back(done);
+                    self.store.note_version(done.kind, true);
                 }
                 return Err(e);
             }
-            // The temp file was already made private and rename keeps its
-            // mode; failing here would strand a half-swapped batch.
-            if let Err(e) = set_private_file_permissions(&p.path) {
-                log::warn!("Failed to set private mode on {}: {e:#}", p.path.display());
-            }
+            self.store.note_version(p.kind, true);
         }
         Ok(())
     }
 
-    fn rename(&self, p: &Prepared) -> Result<()> {
+    #[cfg_attr(not(test), allow(clippy::unused_self, unused_variables))]
+    fn swap_in(&self, p: &Prepared, temp: PrivateTemp) -> Result<()> {
         #[cfg(test)]
         if self.fail_rename_of == Some(p.kind) {
             anyhow::bail!("injected rename failure for {}", p.path.display());
         }
-        fs::rename(&p.tmp, &p.path).with_context(|| {
-            format!(
-                "Failed to rename {} to {}",
-                p.tmp.display(),
-                p.path.display()
-            )
-        })
+        temp.swap_in()
     }
 
     fn prepare<T: Batched>(
@@ -221,7 +212,6 @@ impl Batch<'_> {
         };
         out.push(Prepared {
             kind: T::KIND,
-            tmp: path.with_extension("tmp"),
             path,
             json,
             original,

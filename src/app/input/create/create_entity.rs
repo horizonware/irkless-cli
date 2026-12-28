@@ -129,6 +129,7 @@ mod tests {
         let mut app = App::new(vec![], vec![], vec![], vec![], None);
         app.input_mode = InputMode::CreateArea;
         app.modals.create_entity = Some(CreateEntityState {
+            anchor: None,
             name: String::new(),
             name_cursor: 0,
             active_field: CreateEntityField::Name,

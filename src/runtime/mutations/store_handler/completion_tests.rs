@@ -95,6 +95,7 @@ fn sibling_capture(title: &str, sibling_of: &str) -> TaskFormState {
         location_filtered: vec![],
         location_selected: 0,
         editing_task_id: None,
+        opened: None,
         sibling_of: Some(sibling_of.to_string()),
         completion_independent: None,
         follow_up: None,

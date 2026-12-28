@@ -19,6 +19,7 @@ impl App {
         // Moves and scrolling change nothing, and come in floods.
         if matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) {
             self.with_forms_stopped(None, |app| app.dispatch_mouse(mouse));
+            self.start_waiting_after_a_form();
         } else {
             self.dispatch_mouse(mouse);
         }
@@ -95,6 +96,9 @@ impl App {
             && Self::is_in_rect(col, row, self.rects.review_button)
         {
             // Click on "Mark Reviewed" button
+            if self.holds_view_click_back() {
+                return;
+            }
             if self.sidebar.view == SidebarView::Review
                 && let Some(SidebarItem::ReviewProject(project_id)) =
                     self.sidebar.items.get(self.sidebar.index).cloned()
@@ -296,7 +300,7 @@ impl App {
             // Headers are non-interactive — never trigger completion, and nor
             // do trashed rows (Trash view, Left Inbox Deleted group).
             if inner_col <= 4 && !task.is_header() {
-                if task.is_trashed {
+                if task.is_trashed || self.holds_click_back(clicked_index) {
                     return;
                 }
                 self.request_completion(task.id.clone());

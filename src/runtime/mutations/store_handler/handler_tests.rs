@@ -86,9 +86,9 @@ fn quick_add_state(lines: &[&str], location: Option<app::SidebarItem>) -> app::Q
 async fn a_change_whose_second_file_fails_writes_nothing_and_records_nothing() {
     let (h, mut app, tmp, mut rx) = harness();
     let tasks_before = fs::read_to_string(tmp.path().join("tasks.json")).unwrap();
-    // Tasks are written before projects; projects.tmp as a directory makes
-    // the projects half of the change fail after the tasks half staged.
-    fs::create_dir(tmp.path().join("projects.tmp")).unwrap();
+    // Tasks are written before projects; this makes the
+    // projects half of the change fail after the tasks half staged.
+    fs::write(tmp.path().join("projects.blocked"), "").unwrap();
     let changes = ChangeSet {
         added_tasks: vec![task("t2", "Two")],
         updated_tasks: vec![task("t1", "Edited")],
@@ -97,7 +97,12 @@ async fn a_change_whose_second_file_fails_writes_nothing_and_records_nothing() {
     };
 
     let workspace = app.data.full_workspace();
-    let outcome = h.land("Test", false, workspace, &changes, false).await;
+    let outcome = h
+        .land(
+            &app.mutation_context(),
+            Commit::new("Test", workspace, changes),
+        )
+        .await;
     let saved = !outcome.is_failure();
     app.apply_outcome(outcome);
 
@@ -508,7 +513,7 @@ async fn undo_is_deferred_while_a_push_runs_then_proceeds() {
             .await,
     );
     // A push pass runs over the still-dirty task.
-    let pass = h.store.lock().await.push_gate().begin();
+    let pass = h.store.lock().await.push_gate().begin().unwrap();
 
     crate::runtime::mutations::dispatch::run_history(&mut app, &h, crate::undo::Direction::Undo)
         .await;
@@ -548,6 +553,7 @@ async fn save_collection_creates_dirty_store_entry_and_updates_app() {
             &app.mutation_context(),
             app::CollectionSaveData {
                 editing_id: None,
+                opened: None,
                 name: "Focus".to_string(),
                 match_logic: "any".to_string(),
                 filter_rules: serde_json::json!({"rules": [
@@ -595,6 +601,7 @@ async fn save_collection_edit_updates_store_and_preserves_icon_and_order() {
             &app.mutation_context(),
             app::CollectionSaveData {
                 editing_id: Some("c1".to_string()),
+                opened: None,
                 name: "New name".to_string(),
                 match_logic: "any".to_string(),
                 filter_rules: serde_json::json!({"rules": [
@@ -650,7 +657,7 @@ async fn an_undo_after_a_failed_push_does_not_block_later_edits() {
     assert!(process_next_mutation(&mut app, &h).await);
 
     // The pass fails: the row stays dirty.
-    let pass = h.store.lock().await.push_gate().begin();
+    let pass = h.store.lock().await.push_gate().begin().unwrap();
     app.enqueue_mutation(PendingMutation::Undo);
     app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
     process_next_mutation(&mut app, &h).await;
@@ -687,7 +694,7 @@ async fn undoing_the_delete_of_a_row_being_pushed_waits() {
     let pass = {
         let store = h.store.lock().await;
         store.add_entity(tag).unwrap();
-        let pass = store.push_gate().begin();
+        let pass = store.push_gate().begin().unwrap();
         pass.take(EntityKind::Tags, std::iter::once("g1".to_string()));
         pass
     };

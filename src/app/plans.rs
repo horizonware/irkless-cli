@@ -4,6 +4,7 @@
 //! [`PendingMutation::WritePlans`] — one undo entry, never a task write.
 //! Keys live in `input/plans.rs`, rendering in `rendering/modals/plans.rs`.
 
+use super::mutation_outcome::MutationContext;
 use super::task_logic::plan_view::plan_label;
 use super::{App, DisplayItem, InputMode, PendingMutation, PlanWrite, SidebarItem, SlotSelect};
 use crate::core::commands::ChangeSet;
@@ -21,6 +22,8 @@ pub(crate) enum PickerEntry {
 /// The Today-slot picker (`InputMode::PlanPicker`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PlanPickerState {
+    /// The rows as they were when it was opened: they stay put.
+    pub entries: Vec<PickerEntry>,
     pub selected: usize,
 }
 
@@ -79,6 +82,22 @@ impl App {
         out
     }
 
+    pub(crate) fn remember_plan_for_new_tasks(&mut self) {
+        self.modals.new_tasks_plan = Some(self.current_plan().map(|plan| plan.id.clone()));
+    }
+
+    /// What a handler that creates tasks may read.
+    pub(crate) fn context_for_new_tasks(&self) -> MutationContext {
+        let mut ctx = self.mutation_context();
+        if let Some(plan_id) = &self.modals.new_tasks_plan {
+            let mut plans = self.data.plans.iter();
+            ctx.current_plan = plans
+                .find(|plan| Some(&plan.id) == plan_id.as_ref())
+                .cloned();
+        }
+        ctx
+    }
+
     /// Whether `entry` is what the Today slot holds now (the `●` mark).
     pub(crate) fn picker_entry_is_current(&self, entry: &PickerEntry) -> bool {
         match (entry, self.slot_plan()) {
@@ -99,7 +118,7 @@ impl App {
             .iter()
             .position(|e| self.picker_entry_is_current(e))
             .unwrap_or(0);
-        self.modals.plan_picker = Some(PlanPickerState { selected });
+        self.modals.plan_picker = Some(PlanPickerState { entries, selected });
         self.input_mode = InputMode::PlanPicker;
         true
     }
@@ -125,7 +144,10 @@ impl App {
             PickerEntry::Today => (None, "Today".to_string()),
             PickerEntry::Plan(id) => match self.data.plans.iter().find(|p| p.id == *id) {
                 Some(p) => (Some(id.clone()), p.name.clone()),
-                None => return,
+                None => {
+                    self.undo.feedback = Some("That plan was deleted elsewhere".to_string());
+                    return;
+                }
             },
         };
         let changes = plans::select(&self.data.plans, target.as_deref());
@@ -334,8 +356,7 @@ impl App {
                 .plans
                 .iter()
                 .find(|p| p.id == *id)
-                .map(plan_label)
-                .unwrap_or_default(),
+                .map_or_else(|| "(deleted elsewhere)".to_string(), plan_label),
             PickerEntry::Create => "+ Create plan…".to_string(),
         }
     }

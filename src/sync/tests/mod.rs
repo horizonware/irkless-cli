@@ -21,6 +21,8 @@ mod refused;
 mod session;
 mod store_current;
 mod store_shape;
+mod subtask_order;
+mod two_processes;
 mod undo;
 mod undo_property;
 
@@ -381,25 +383,23 @@ async fn push_order_after(choice: crate::core::commands::ParentCompletion) -> Ve
         .collect()
 }
 
-/// Spec "Parent Completion Choice": the subtasks' writes reach the
-/// server before the parent's completion (which the server cascades to
-/// every child still attached).
+/// The server completes every subtask still attached when the parent's
+/// completion arrives, so one that moved out goes first.
 #[tokio::test]
-async fn moved_and_trashed_subtasks_are_pushed_before_the_parent_completion() {
+async fn moved_subtasks_are_pushed_before_the_parent_completion() {
     use crate::core::commands::ParentCompletion;
     use crate::core::gtd::GtdStatus;
-    for choice in [
-        ParentCompletion::MoveOpenOut(GtdStatus::Anytime),
-        ParentCompletion::TrashOpen {
-            batch_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd".to_string(),
-        },
-    ] {
-        assert_eq!(
-            push_order_after(choice.clone()).await,
-            ["open kid", "parent"],
-            "{choice:?}"
-        );
-    }
+    let choice = ParentCompletion::MoveOpenOut(GtdStatus::Anytime);
+    assert_eq!(push_order_after(choice).await, ["open kid", "parent"]);
+}
+
+/// A trashed subtask is still attached: sent first, it would be completed too.
+#[tokio::test]
+async fn trashed_subtasks_are_pushed_after_the_parent_completion() {
+    let choice = crate::core::commands::ParentCompletion::TrashOpen {
+        batch_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd".to_string(),
+    };
+    assert_eq!(push_order_after(choice).await, ["parent", "open kid"]);
 }
 
 /// "Complete all" writes the parent first, so the server's cascade

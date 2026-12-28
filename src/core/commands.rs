@@ -14,6 +14,7 @@ use crate::models::{Area, Project, Tag, Task};
 mod bulk;
 mod completion;
 mod conversion;
+mod form_edit;
 mod headers;
 mod hierarchy;
 mod logbook;
@@ -30,6 +31,7 @@ pub(crate) use completion::{
 pub(crate) use conversion::{
     ConversionIds, demote_project, demote_refusal, promote_refusal, promote_task,
 };
+pub(crate) use form_edit::{FormEdit, same_changes};
 pub(crate) use headers::delete_header;
 pub(crate) use hierarchy::{edit_task, move_task, set_gtd_flag};
 pub(crate) use logbook::{
@@ -46,7 +48,9 @@ pub(crate) use status_groups::move_to_status_group;
 pub(crate) use tag_edit::{
     TagEditPatch, TagRefusal, create_tag, delete_tag, edit_tag, parent_candidates, validate_tag,
 };
-pub(crate) use trash::{restore_batch, restore_entities, trash_project, trash_task};
+pub(crate) use trash::{
+    delete_trashed, restore_batch, restore_entities, trash_project, trash_task,
+};
 
 /// Client rank write guard (spec "CLI Rank Write Guard") applied where a
 /// patch stores a rank: canonical form, re-resolved into (duplicate, next
@@ -438,56 +442,6 @@ pub(crate) fn update_task_tags(
         task.updated_at = Some(now.to_string());
         changes.updated_task(task);
     }
-    changes
-}
-
-pub(crate) fn delete_project(
-    projects: &mut Vec<Project>,
-    tasks: &mut Vec<Task>,
-    project_id: &str,
-    mode: DeleteProjectMode,
-    now: &str,
-) -> ChangeSet {
-    let mut changes = ChangeSet::default();
-
-    match mode {
-        DeleteProjectMode::MoveTasksThenDelete(target) => {
-            let (new_project_id, new_area_id) = resolve_location(projects, &target);
-
-            for task in tasks
-                .iter_mut()
-                .filter(|t| t.project_id.as_deref() == Some(project_id))
-            {
-                task.project_id = new_project_id.clone();
-                task.area_id = new_area_id.clone();
-                match &target {
-                    LocationTarget::Inbox => gtd::apply_status(task, GtdStatus::Inbox),
-                    LocationTarget::Project(_) | LocationTarget::Area(_) => {
-                        gtd::apply_container_assignment(task);
-                    }
-                    LocationTarget::NoProject => {}
-                }
-                task.updated_at = Some(now.to_string());
-                changes.updated_task(task);
-            }
-        }
-        DeleteProjectMode::Cascade => {
-            let doomed: Vec<String> = tasks
-                .iter()
-                .filter(|t| t.project_id.as_deref() == Some(project_id))
-                .map(|t| t.id.clone())
-                .collect();
-            tasks.retain(|t| !doomed.iter().any(|id| id == &t.id));
-            changes.deleted_task_ids.extend(doomed);
-        }
-    }
-
-    let before = projects.len();
-    projects.retain(|p| p.id != project_id);
-    if projects.len() != before {
-        changes.deleted_project_ids.push(project_id.to_string());
-    }
-
     changes
 }
 

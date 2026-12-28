@@ -540,6 +540,7 @@ fn cases() -> Vec<Case> {
             open: |app| {
                 app.input_mode = InputMode::CreateArea;
                 app.modals.create_entity = Some(CreateEntityState {
+                    anchor: None,
                     name: String::new(),
                     name_cursor: 0,
                     active_field: CreateEntityField::Name,
@@ -611,6 +612,7 @@ fn cases() -> Vec<Case> {
                     filtered_tags: app.data.tags.clone(),
                     selected_index: 0,
                     current_tags: Vec::new(),
+                    opened_tags: Vec::new(),
                     bulk: None,
                 });
                 app.input_mode = InputMode::InlineTagPicker;
@@ -1024,6 +1026,7 @@ fn sub_states_where_chars_are_commands_drop_a_paste() {
     let mut app = fixture();
     app.input_mode = InputMode::CreateArea;
     app.modals.create_entity = Some(CreateEntityState {
+        anchor: None,
         name: "Work".to_string(),
         name_cursor: 4,
         active_field: CreateEntityField::Position,
