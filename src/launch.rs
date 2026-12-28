@@ -586,6 +586,30 @@ mod tests {
         );
     }
 
+    /// Offline too, where no pull ever looks for them.
+    #[test]
+    fn load_cache_stores_a_tag_that_is_only_on_a_task() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+        let left_behind = models::Tag {
+            id: "typed".to_string(),
+            name: "calls".to_string(),
+            custom_color: Some("#6b7280".to_string()),
+            text_color: Some("#ffffff".to_string()),
+            ..models::Tag::default()
+        };
+        let task = models::Task {
+            id: "t1".to_string(),
+            tags: vec![left_behind],
+            ..models::Task::default()
+        };
+        store.add_entity(task).unwrap();
+
+        let (workspace, _) = load_cache(&store).unwrap();
+        assert_eq!(workspace.tags[0].name, "calls");
+        assert_eq!(workspace.tasks[0].tags[0].id, workspace.tags[0].id);
+    }
+
     #[test]
     fn load_cache_refuses_a_corrupt_entity_file() {
         let dir = tempfile::TempDir::new().unwrap();

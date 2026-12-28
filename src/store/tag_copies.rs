@@ -70,7 +70,8 @@ impl Store {
     }
 
     /// Where the server has another tag by the name of one still to be sent
-    /// (all of them, or just `only`), which it would refuse, use that one.
+    /// (all of them, or just `only`), which it would refuse, use that one. A
+    /// tag given a colour or a place is left to be refused, and set aside.
     pub(crate) fn use_tags_of_the_same_name(&self, only: Option<&str>) -> Result<()> {
         let _held = self.hold()?;
         let mut tags: Vec<WithSync<Tag>> = self.load()?;
@@ -81,6 +82,7 @@ impl Store {
             .iter()
             .map(|t| &t.entity)
             .filter(|t| only.is_none_or(|id| id == t.id))
+            .filter(|t| t.custom_color.is_none() && t.parent_id.is_none())
             .filter_map(|t| Some((t.id.clone(), tag_named(&theirs, &t.name)?.clone())))
             .collect();
         if twins.is_empty() {

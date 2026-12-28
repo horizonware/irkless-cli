@@ -30,7 +30,7 @@ pub(crate) fn save_tags_of(
     let mut carried: Vec<Tag> = Vec::with_capacity(task.tags.len());
     for mut tag in std::mem::take(&mut task.tags) {
         if is_unsaved(&tag) {
-            if tags.iter().all(|t| t.id != tag.id) && tag_named(tags, &tag.name).is_none() {
+            if tags.iter().all(|t| t.id != tag.id) {
                 let patch = TagEditPatch {
                     name: tag.name.clone(),
                     custom_color: None,

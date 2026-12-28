@@ -540,6 +540,9 @@ impl SyncService {
                 warn!("Server refused {name} {id}: {e}");
                 let why = refusal_message(&e);
                 if kind == EntityKind::Tags && self.takes_servers_tag(row).await {
+                    // For the re-pull, which shows it.
+                    tally.rejected += 1;
+                    tally.rejected_tags += 1;
                     return;
                 }
                 match self.set_aside_refused(row, why.clone()).await {

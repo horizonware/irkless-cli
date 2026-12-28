@@ -438,3 +438,21 @@ async fn a_tag_left_only_on_tasks_is_stored_without_a_server_too() {
     store.store_forgotten_tags().unwrap();
     assert!(store.load_workspace().unwrap().tags.is_empty());
 }
+
+/// Made in the tag form: its colour would be lost without a word.
+#[tokio::test]
+async fn a_new_tag_with_a_colour_is_set_aside_when_the_name_is_taken() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let red = Tag {
+        custom_color: Some("#ff0000".to_string()),
+        ..server_tag(A, "calls")
+    };
+    service.store.lock().await.add_entity(red).unwrap();
+    remote.upsert_rejects.lock().unwrap().push(A.to_string());
+    remote.full_snapshot.lock().unwrap().tags = vec![server_tag(THEIRS, "Calls")];
+
+    push(&service).await;
+
+    assert!(service.store.lock().await.has_set_aside_notice());
+}
