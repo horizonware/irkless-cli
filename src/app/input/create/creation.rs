@@ -18,6 +18,7 @@ use crate::models::{Area, Task};
 impl App {
     pub(crate) fn open_create_task_modal(&mut self) {
         self.build_location_items();
+        self.remember_plan_for_new_tasks();
         self.input_mode = InputMode::CreateTask;
         let today = Utc::now().date_naive();
         let current_location = self.get_current_create_location();
@@ -67,6 +68,7 @@ impl App {
         }
         let default_selected = options.len().saturating_sub(1); // Default to last area
         self.modals.create_entity = Some(CreateEntityState {
+            anchor: None,
             name: String::new(),
             name_cursor: 0,
             active_field: CreateEntityField::Name,
@@ -86,6 +88,7 @@ impl App {
             options.push((area.id.clone(), area.name.clone()));
         }
         self.modals.create_entity = Some(CreateEntityState {
+            anchor: None,
             name: String::new(),
             name_cursor: 0,
             active_field: CreateEntityField::Name,
@@ -109,15 +112,12 @@ impl App {
             self.undo.feedback = Some("Turn status grouping off (v) to add a header".to_string());
             return;
         }
-        let Some(idx) = self.task_list.state.selected() else {
+        let Some(anchor) = self.selected_task_row() else {
             return;
         };
-        let items = self.get_grouped_tasks();
-        if !matches!(items.get(idx), Some(DisplayItem::Task(_))) {
-            return;
-        }
 
         self.modals.create_entity = Some(CreateEntityState {
+            anchor: Some(anchor.id),
             name: String::new(),
             name_cursor: 0,
             active_field: CreateEntityField::Name,
@@ -141,15 +141,19 @@ impl App {
         // Header-task creation: compute rank between the item above and the
         // currently selected task, inherit project/area from the anchor.
         if matches!(self.input_mode, InputMode::CreateHeader) {
-            let Some(idx) = self.task_list.state.selected() else {
-                self.input_mode = InputMode::Normal;
-                return;
-            };
             let items = self.get_grouped_tasks();
-            let anchor = if let Some(DisplayItem::Task(t)) = items.get(idx) {
-                t.clone()
-            } else {
-                self.input_mode = InputMode::Normal;
+            let anchor = items.iter().enumerate().find_map(|(idx, item)| match item {
+                DisplayItem::Task(t) if form.anchor.as_ref() == Some(&t.id) => {
+                    Some((idx, t.clone()))
+                }
+                _ => None,
+            });
+            let Some((idx, anchor)) = anchor else {
+                self.modals.create_entity = Some(form);
+                self.undo.feedback = Some(
+                    "Not added: the task it was to go above left this list. Esc, then pick another"
+                        .to_string(),
+                );
                 return;
             };
             if !self.ranks_ready() {

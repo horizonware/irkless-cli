@@ -98,6 +98,8 @@ async fn run_until_quit<W: io::Write>(
             let _ = reconcile_server_data_update(app, store.as_ref()).await;
         }
 
+        app.show_form_given_back();
+
         // Nobody looks at a new image while the app waits to quit.
         let now = std::time::Instant::now();
         if !app.loop_flags.should_quit
@@ -283,6 +285,7 @@ pub(super) async fn reconcile_server_data_update(
         "[event-loop] Reloaded {} tasks from store",
         workspace.tasks.len()
     );
+    let place = app.place();
     // Pick up a retention window the sync probe may have learnt meanwhile.
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
     app.replace_projects(workspace.projects);
@@ -299,6 +302,7 @@ pub(super) async fn reconcile_server_data_update(
         Err(e) => warn!("[event-loop] Failed to reload collections from store: {e}"),
     }
     app.rebuild_sidebar();
+    app.return_to(&place);
     app.sync.status = app.sync.settled_status();
     app.reorder.server_reload_pending = false;
     app.reorder.reload_failures = 0;

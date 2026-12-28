@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use super::{
     App, AttachUi, ChordState, ClickChord, ColumnLayout, DisplayPrefs, FilterUi, FocusUi,
     ForecastUi, ImagePreviewUi, InboxWatchUi, InfoPaneUi, InputMode, LoopFlags, MarkUi, Modals,
-    MoveModalUi, PaneRects, PendingMutations, ProfileUiState, ReorderUi, RepeatUi, SavedUi,
-    SearchUi, SidebarUi, SidebarView, SyncStatus, SyncUi, TaskListUi, ThemePickerUi, UndoUi,
-    WhichKeyUi, WorkspaceCache, nav::view_history,
+    MoveModalUi, PaneRects, PendingMutations, PlaceGuard, ProfileUiState, ReorderUi, RepeatUi,
+    SavedUi, SearchUi, SidebarUi, SidebarView, SyncStatus, SyncUi, TaskListUi, ThemePickerUi,
+    UndoUi, WhichKeyUi, WorkspaceCache, nav::view_history,
 };
 use crate::config;
 use crate::core::workspace::WorkspaceData;
@@ -209,6 +209,7 @@ impl App {
                 ..ForecastUi::default()
             },
             marks: MarkUi::default(),
+            place_guard: PlaceGuard::default(),
             focus: FocusUi {
                 area_id: focus_area,
                 lifted: false,

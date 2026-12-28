@@ -79,9 +79,10 @@ impl App {
 
     /// Open the inline tag picker on the selected task, if one is selected.
     fn open_inline_tag_picker(&mut self) {
-        if self.selected_column == 1
-            && let Some(ids) = self.action_targets()
-        {
+        if self.selected_column == 1 && !self.marks.is_empty() {
+            let Some(ids) = self.marked_targets() else {
+                return;
+            };
             // Marked rows: the tags they all carry; each change toggles
             // uniformly (`add-cli-multi-select`).
             let common: Vec<crate::models::Tag> = self

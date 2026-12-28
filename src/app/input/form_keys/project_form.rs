@@ -5,6 +5,7 @@
 use chrono::Local;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app::forms::sent::SentForm;
 use crate::app::{App, InputMode, PendingMutation, ProjectFormField, ProjectFormState};
 use crate::core::commands::FormEdit;
 
@@ -93,7 +94,9 @@ impl App {
         match form.to_patch(Local::now().date_naive()) {
             Ok(saved) => {
                 let id = form.project_id.clone();
+                let sent = SentForm::Project(Box::new(form.clone()));
                 let opened = form.opened.take();
+                self.keep_sent_form(sent);
                 self.close_project_form();
                 self.enqueue_mutation(PendingMutation::EditProject(id, FormEdit { saved, opened }));
             }

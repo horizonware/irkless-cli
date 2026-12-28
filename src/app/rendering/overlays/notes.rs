@@ -14,9 +14,13 @@ impl App {
     /// Render the notes editor as a centred popup.
     pub(crate) fn render_notes_popup(&mut self, f: &mut Frame) {
         let popup_area = Self::centered_rect(80, 60, f.area());
+        // The list under it may have moved on.
+        let task = self.info.editing.as_ref().map(|edit| edit.title.trim());
+        let task = task.filter(|title| !title.is_empty());
+        let task = task.map_or_else(String::new, |title| format!(": {title}"));
         let notes_block = Block::default()
             .borders(Borders::ALL)
-            .title(" Edit Notes (Ctrl+S=Save, Esc=Cancel) ")
+            .title(format!(" Edit Notes (Ctrl+S=Save, Esc=Cancel){task} "))
             .border_style(Style::default().fg(self.current_theme.warning))
             .style(Style::default().bg(self.current_theme.bg_app));
         let notes_inner = notes_block.inner(popup_area);

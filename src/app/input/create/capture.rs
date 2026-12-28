@@ -30,6 +30,7 @@ impl App {
     /// implies. `@@` files to the Inbox from anywhere, so there is no reason
     /// for `n` to be pinned to it the way the old modal was.
     pub(crate) fn open_capture(&mut self) {
+        self.remember_plan_for_new_tasks();
         let (targets, target_items) = self.capture_targets();
         let tag_names: Vec<String> = self.data.tags.iter().map(|tag| tag.name.clone()).collect();
         let mut state = CaptureState {

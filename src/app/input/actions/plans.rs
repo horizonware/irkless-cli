@@ -10,12 +10,11 @@ use crate::core::plans;
 
 impl App {
     pub(in crate::app::input) fn handle_plan_picker_key(&mut self, key: KeyEvent) {
-        let entries = self.plan_picker_entries();
         let Some(picker) = self.modals.plan_picker.as_mut() else {
             self.input_mode = InputMode::Normal;
             return;
         };
-        let last = entries.len().saturating_sub(1);
+        let last = picker.entries.len().saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
                 self.modals.plan_picker = None;
@@ -24,7 +23,7 @@ impl App {
             KeyCode::Char('j') | KeyCode::Down => picker.selected = (picker.selected + 1).min(last),
             KeyCode::Char('k') | KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
             KeyCode::Enter => {
-                if let Some(entry) = entries.get(picker.selected).cloned() {
+                if let Some(entry) = picker.entries.get(picker.selected).cloned() {
                     self.choose_plan_entry(&entry);
                 }
             }

@@ -4,8 +4,11 @@ mod attachments;
 mod commit;
 mod dispatch;
 mod foreground;
+mod form_saves;
 mod handler;
 mod mock_handler;
+#[cfg(test)]
+mod open_elsewhere_tests;
 mod recurrence;
 mod refusals;
 mod save_attachment;

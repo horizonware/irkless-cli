@@ -7,7 +7,9 @@ use super::super::{build_header_task, collection_saved, next_sort_order};
 use super::StoreHandler;
 use crate::app;
 use crate::app::feedback::Feedback;
-use crate::app::mutation_outcome::{Landed, MutationContext, MutationOutcome, UndoRecord};
+use crate::app::mutation_outcome::{
+    Landed, MutationContext, MutationOutcome, UiEffect, UndoRecord,
+};
 use crate::models::{Area, Collection, Project};
 use crate::undo::{EntitySnapshot, UndoOp};
 
@@ -146,7 +148,10 @@ impl StoreHandler {
                 }
                 Some(None) => {
                     log::warn!("Collection {id} not found in store; edit dropped");
-                    MutationOutcome::default()
+                    MutationOutcome {
+                        effects: vec![UiEffect::ForgetCollection(id.clone())],
+                        ..MutationOutcome::default()
+                    }
                 }
                 // Already logged by `log_store_result`.
                 None => MutationOutcome {

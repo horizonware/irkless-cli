@@ -9,6 +9,7 @@ use crate::core::subtasks::{is_subtask, subtasks_of};
 
 use crate::core::commands::BulkAction;
 
+use crate::app::forms::sent::NotesEdit;
 use crate::app::{
     App, ConfirmDeleteState, DeleteTarget, DisplayItem, GtdFlag, InfoItem, InputMode,
     PendingMutation, SearchResult, SidebarItem, SidebarView,
@@ -169,18 +170,7 @@ impl App {
                     && let Some(i) = self.info.state.selected()
                     && matches!(self.info.items.get(i), Some(InfoItem::Notes))
                 {
-                    self.input_mode = InputMode::EditingNotes;
-                    // Pre-fill buffer with existing notes
-                    if let Some(task_idx) = self.task_list.state.selected() {
-                        let items = self.get_grouped_tasks();
-                        if let Some(DisplayItem::Task(task)) = items.get(task_idx) {
-                            let notes = task.notes.clone().unwrap_or_default();
-                            self.info.notes_state =
-                                EditorState::new(edtui::Lines::from(notes.as_str()));
-                            self.info.notes_handler = EditorEventHandler::default();
-                            self.info.notes_opened = Some(self.info.notes_text());
-                        }
-                    }
+                    self.open_notes_editor();
                 }
             }
             // Info pane: save the attachment under the cursor to a folder.
@@ -190,6 +180,25 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// The notes editor on the selected task's notes.
+    fn open_notes_editor(&mut self) {
+        let row = self.task_list.state.selected();
+        let mut items = self.get_grouped_tasks();
+        let Some(DisplayItem::Task(task)) = row.and_then(|i| items.get_mut(i)) else {
+            return;
+        };
+        let notes = task.notes.take().unwrap_or_default();
+        self.info.notes_state = EditorState::new(edtui::Lines::from(notes.as_str()));
+        self.info.notes_handler = EditorEventHandler::default();
+        self.info.editing = Some(NotesEdit {
+            task_id: std::mem::take(&mut task.id),
+            title: std::mem::take(&mut task.title),
+            opened: self.info.notes_text(),
+            text: String::new(),
+        });
+        self.input_mode = InputMode::EditingNotes;
     }
 
     /// `Backspace`: move the focused task to Trash outright (status-line
@@ -292,7 +301,7 @@ impl App {
 
     /// The trashed task under the cursor in the Inbox's Left Inbox Deleted
     /// group (`cli-inbox-departures`), if any.
-    pub(in crate::app::input) fn focused_deleted_departure(&self) -> Option<String> {
+    pub(in crate::app) fn focused_deleted_departure(&self) -> Option<String> {
         if self.selected_column != 1 || !self.is_inbox_view() {
             return None;
         }

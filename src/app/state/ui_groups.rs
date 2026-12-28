@@ -280,6 +280,11 @@ pub(crate) struct ClickChord {
 }
 
 impl ClickChord {
+    /// The rows moved: the next click there is on another item.
+    pub(crate) fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     /// Record a click on row `index`; `true` when it completes a double
     /// click (same row within 400 ms), which also clears the memory.
     pub(crate) fn register(&mut self, index: usize) -> bool {

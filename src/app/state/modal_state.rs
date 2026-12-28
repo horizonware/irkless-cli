@@ -126,10 +126,9 @@ pub(crate) struct ConfirmDeleteState {
 /// Where a leap match points. Used to reselect the right column/row on jump.
 #[derive(Clone, Debug)]
 pub(crate) enum LeapTarget {
-    /// Index into the rebuilt `sidebar_items` (after any auto-expansion).
-    Sidebar(usize),
-    /// Index into the current `get_grouped_tasks()` result.
-    Task(usize),
+    Sidebar(SidebarItem),
+    /// Task id.
+    Task(String),
 }
 
 /// A single leap match: what to jump to, the label to paint, and the screen
@@ -170,6 +169,8 @@ pub(crate) enum CreateEntityField {
 /// State for the create area/project modal
 #[derive(Clone)]
 pub(crate) struct CreateEntityState {
+    /// Headers: the task the new one goes above.
+    pub anchor: Option<String>,
     pub name: String,
     pub name_cursor: usize,
     pub active_field: CreateEntityField,

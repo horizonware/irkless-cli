@@ -5,6 +5,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app::forms::sent::SentForm;
 use crate::app::{App, AreaFormField, AreaFormState, InputMode, PendingMutation};
 use crate::core::commands::FormEdit;
 
@@ -64,7 +65,9 @@ impl App {
         match form.to_patch() {
             Ok(saved) => {
                 let id = form.area_id.clone();
+                let sent = SentForm::Area(Box::new(form.clone()));
                 let opened = form.opened.take();
+                self.keep_sent_form(sent);
                 self.close_area_form();
                 self.enqueue_mutation(PendingMutation::EditArea(id, FormEdit { saved, opened }));
             }

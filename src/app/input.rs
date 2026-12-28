@@ -25,9 +25,7 @@ mod selection;
 mod stopped;
 pub(crate) use stopped::STOPPED;
 
-use super::{
-    App, DisplayItem, GtdFlag, InputMode, MoveTarget, PendingMutation, SidebarItem, TaskFormField,
-};
+use super::{App, GtdFlag, InputMode, MoveTarget, PendingMutation, SidebarItem, TaskFormField};
 use crate::core::keymap::{Mod as KeyMod, Mode as KeyMode};
 use crate::theme;
 use std::time::Instant;
@@ -213,6 +211,10 @@ impl App {
         let nav_before = self.nav_key();
 
         self.with_forms_stopped(Some(&key), |app| app.dispatch_key(key));
+        self.start_waiting_after_a_form();
+        if self.nav_key() != nav_before {
+            self.place_guard.end_for_another_list();
+        }
         self.note_navigation(&nav_before);
         self.refresh_marks_after_key(&mark_context);
 
@@ -230,6 +232,9 @@ impl App {
     fn dispatch_key(&mut self, key: KeyEvent) {
         // Any keypress clears a transient undo/redo status message.
         self.undo.feedback = None;
+        if self.holds_key_back(key) {
+            return;
+        }
         // A key taken here never reaches a chord's second-key check, so it
         // cancels any pending prefix (else a stale `g` would turn a later `t`
         // into `g t`). No global key is a chord's second key.
@@ -452,18 +457,17 @@ impl App {
         if self.selected_column == 1 && !self.marks.is_empty() {
             self.enqueue_bulk(crate::core::commands::BulkAction::Gtd(flag));
         } else if self.selected_column == 1
-            && let Some(i) = self.task_list.state.selected()
+            && let Some(task) = self.selected_task_row()
         {
-            let items = self.get_grouped_tasks();
-            if let Some(DisplayItem::Task(task)) = items.get(i) {
-                self.enqueue_mutation(PendingMutation::SetGtdFlag(task.id.clone(), flag));
-            }
+            self.enqueue_mutation(PendingMutation::SetGtdFlag(task.id, flag));
         }
     }
 
     /// Update search results based on current query
     pub(crate) fn open_move_modal(&mut self) {
         self.build_location_items();
+        self.move_modal.forget_what_for();
+        self.move_modal.for_task = self.selected_task_row().map(|task| task.id);
         self.input_mode = InputMode::MoveTask;
         self.move_modal.search.clear();
         self.move_modal.selected = 0;

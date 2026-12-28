@@ -3,6 +3,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app::forms::sent::SentForm;
 use crate::app::{
     App, ConfirmDeleteState, DeleteTarget, InputMode, PendingMutation, SidebarItem, SidebarView,
     TagFormField, TagFormState,
@@ -92,7 +93,9 @@ impl App {
         match form.to_patch(&self.data.tags) {
             Ok(saved) => {
                 let id = form.tag_id.clone();
+                let sent = SentForm::Tag(Box::new(form.clone()));
                 let opened = form.opened.take();
+                self.keep_sent_form(sent);
                 self.close_tag_form();
                 self.enqueue_mutation(PendingMutation::SaveTag(id, FormEdit { saved, opened }));
             }

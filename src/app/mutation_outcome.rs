@@ -85,6 +85,8 @@ pub(crate) enum UiEffect {
     RebuildSidebar,
     /// Insert or replace (by id) a cached collection.
     PutCollection(Collection),
+    /// This cached collection is gone.
+    ForgetCollection(String),
     /// Forget an area's sidebar collapse state (the area is gone).
     ForgetCollapsedArea(String),
     /// Drop undo entries touching these rows: they are gone for good, so
@@ -168,6 +170,8 @@ impl App {
             history,
             deferred,
         } = outcome;
+        // What was selected may be the row that is gone.
+        let place = matches!(feedback, Some(Feedback::Gone(_))).then(|| self.place());
         if let Some(Landed {
             workspace,
             rebuild_sidebar,
@@ -199,6 +203,10 @@ impl App {
                 UiEffect::ForgetCollapsedArea(id) => {
                     self.sidebar.collapsed_areas.remove(&id);
                 }
+                UiEffect::ForgetCollection(id) => {
+                    self.data.collections.retain(|c| c.id != id);
+                    self.rebuild_sidebar();
+                }
                 UiEffect::ForgetUndo(gone) => self.undo.history.forget_entities(&gone),
                 UiEffect::CacheAttachmentAdded(parent, attachment) => {
                     self.cache_attachment_added(&parent, attachment);
@@ -223,6 +231,9 @@ impl App {
                     }
                 }
             }
+        }
+        if let Some(place) = place {
+            self.return_to(&place);
         }
         if let Some(deferred) = deferred {
             self.defer(deferred);

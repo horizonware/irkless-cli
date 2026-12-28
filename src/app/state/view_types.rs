@@ -136,6 +136,18 @@ impl SidebarItem {
         )
     }
 
+    /// The same row, if with another label or count; the Today slot is one
+    /// row, whichever plan fills it.
+    pub(crate) fn is_same_row(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::LogbookFilter(a, ..), Self::LogbookFilter(b, ..)) => a == b,
+            (Self::TrashBatch(a, ..), Self::TrashBatch(b, ..)) => a == b,
+            (Self::ForecastInterval(a, _), Self::ForecastInterval(b, _)) => a == b,
+            (Self::Today | Self::Plan(_), Self::Today | Self::Plan(_)) => true,
+            _ => self == other,
+        }
+    }
+
     pub(crate) const fn gtd_box(&self) -> Option<GtdBox> {
         match self {
             Self::Inbox => Some(GtdBox::Inbox),

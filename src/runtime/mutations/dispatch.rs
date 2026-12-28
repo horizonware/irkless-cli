@@ -1,6 +1,7 @@
 //! Pending mutation dispatcher.
 
 use super::foreground::{Foreground, Transfer, wait_or_cancel};
+use super::form_saves;
 use super::refusals;
 use super::{HistoryRequest, MutationHandler, QuickAddRequest, task_from_form};
 use crate::app::feedback::Feedback;
@@ -25,10 +26,14 @@ pub(crate) async fn process_next_mutation_in(
         return false;
     };
 
-    if refusals::refused(app, &mutation) {
+    let form = app.take_sent_form(&mutation);
+    if refusals::refused(app, &mutation)
+        || form_saves::is_for_nothing(app, &mutation, form.as_ref())
+    {
         app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
         return true;
     }
+    let target = mutation.target().map(|(kind, id)| (kind, id.to_string()));
 
     // Creates rank their rows when they are applied: while a rank epoch
     // resync holds the gate, wait (retried next tick) so the ranks are
@@ -55,7 +60,7 @@ pub(crate) async fn process_next_mutation_in(
             let task = task_from_form(app, &form);
             app.apply_outcome(
                 handler
-                    .handle_create_task(&app.mutation_context(), task)
+                    .handle_create_task(&app.context_for_new_tasks(), task)
                     .await,
             );
         }
@@ -68,7 +73,7 @@ pub(crate) async fn process_next_mutation_in(
             let request = QuickAddRequest::place(app, state);
             app.apply_outcome(
                 handler
-                    .handle_quick_add(&app.mutation_context(), request)
+                    .handle_quick_add(&app.context_for_new_tasks(), request)
                     .await,
             );
         }
@@ -303,6 +308,9 @@ pub(crate) async fn process_next_mutation_in(
             clamp_task_selection(app);
         }
     }
+    if let (Some(form), Some((kind, id))) = (form, target) {
+        form_saves::done(app, form, (kind, &id));
+    }
     app.loop_flags.dispatcher_wakeup = app.has_pending_mutations();
     true // Mutation handled, continue loop
 }
@@ -437,12 +445,13 @@ async fn run_auto_logbook(app: &mut App, handler: &dyn MutationHandler, days: u3
     let outcome = handler
         .handle_auto_logbook(&app.mutation_context(), days, chrono::Utc::now())
         .await;
-    let landed = outcome.landed.is_some();
+    let place = outcome.landed.is_some().then(|| app.place());
     app.apply_outcome(outcome);
-    if landed {
-        // Rows left the list without a keypress: keep the cursors on it.
+    if let Some(place) = place {
+        // Rows left the list without a keypress.
         clamp_task_selection(app);
         clamp_sidebar_selection(app);
+        app.return_to(&place);
     }
 }
 

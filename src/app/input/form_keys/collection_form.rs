@@ -8,6 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app::display::text_cursor::{
     delete_char_before, next_char_boundary, prev_char_boundary,
 };
+use crate::app::forms::sent::SentForm;
 use crate::app::{App, CollectionFormFocus, InputMode, PendingMutation, PickerStage};
 
 impl App {
@@ -195,6 +196,8 @@ impl App {
         };
         form.picker = None;
         if let Some(data) = form.build_save_data() {
+            let sent = SentForm::Collection(Box::new(form.clone()));
+            self.keep_sent_form(sent);
             self.modals.collection_form = None;
             self.input_mode = InputMode::Normal;
             self.enqueue_mutation(PendingMutation::SaveCollection(data));

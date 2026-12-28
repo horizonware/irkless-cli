@@ -68,6 +68,7 @@ pub(crate) use forms::task_form_state::{CalendarTarget, TaskFormField, TaskFormS
 pub(crate) use inbox_watch::InboxWatchUi;
 pub(crate) use input::STOPPED;
 pub(crate) use marks::MarkUi;
+pub(crate) use nav::keep_place::PlaceGuard;
 pub(crate) use nav::trash_nav::ViewBeforeTrash;
 pub(crate) use repeat::{RecurrenceWrite, RepeatUi};
 pub(crate) use state::data::WorkspaceCache;
@@ -232,6 +233,8 @@ pub(crate) struct App {
     pub undo: UndoUi,
     /// Marked tasks for bulk actions (`x` / `V`).
     pub marks: MarkUi,
+    /// Keys that may be meant for an item that just went away.
+    pub place_guard: PlaceGuard,
     /// Area focus (`cli-area-focus`).
     pub focus: FocusUi,
 }

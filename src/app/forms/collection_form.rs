@@ -94,6 +94,7 @@ pub(crate) struct CollectionSaveData {
     pub opened: Option<Box<Self>>,
 }
 
+#[derive(Clone)]
 pub(crate) struct CollectionFormState {
     pub editing_id: Option<String>,
     /// What it held when it was opened to edit a collection.
