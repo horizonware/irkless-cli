@@ -78,7 +78,7 @@ pub(crate) async fn run_tui(
     if let Some(notice) = store.take_set_aside_notice() {
         eprintln!("{notice}");
     }
-    if let Some(notice) = unsynced_notice(store.count_needing_sync()) {
+    if let Some(notice) = unsynced_notice(store.unsynced()) {
         eprintln!("{notice}");
     }
     ran
@@ -93,11 +93,19 @@ fn shared(profile: &ResolvedProfile, mut store: Store) -> Result<Arc<Mutex<Store
 
 /// What to say on exit about changes that are still only here. No promise to
 /// send them: some need the user first (refused, signed out, lapsed).
-fn unsynced_notice(unsynced: usize) -> Option<String> {
+fn unsynced_notice(unsynced: Result<usize>) -> Option<String> {
     let what = match unsynced {
-        0 => return None,
-        1 => "1 change isn't synced yet. It is".to_string(),
-        n => format!("{n} changes aren't synced yet. They are"),
+        Err(e) => {
+            warn!("Can't tell what is still to be synced: {e:#}");
+            return Some(
+                "Couldn't check whether everything is saved: your last changes may not be. \
+                 The data can't be read, or another irkless window or command is using it."
+                    .to_string(),
+            );
+        }
+        Ok(0) => return None,
+        Ok(1) => "1 change isn't synced yet. It is".to_string(),
+        Ok(n) => format!("{n} changes aren't synced yet. They are"),
     };
     Some(format!("{what} saved on this computer."))
 }
@@ -535,6 +543,18 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_changes_are_not_called_saved_when_nobody_can_tell() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Store::new_at(tmp.path().to_path_buf()).unwrap();
+        assert_eq!(unsynced_notice(store.unsynced()), None);
+        std::fs::write(tmp.path().join("tasks.json"), "{").unwrap();
+        let said = unsynced_notice(store.unsynced()).unwrap();
+        assert!(said.starts_with("Couldn't check"), "{said}");
+        let said = unsynced_notice(Err(crate::file_lock::Busy.into())).unwrap();
+        assert!(said.contains("may not be"), "{said}");
+    }
+
+    #[test]
     fn fetch_sync_data_error_preserves_source_and_startup_context() {
         let profile = resolved_profile("/tmp/irkless-profile");
         let error =
@@ -550,9 +570,17 @@ mod tests {
 
     #[test]
     fn the_exit_counts_what_is_not_synced() {
-        assert_eq!(unsynced_notice(0), None);
-        assert!(unsynced_notice(1).unwrap().starts_with("1 change isn't"));
-        assert!(unsynced_notice(3).unwrap().starts_with("3 changes aren't"));
+        assert_eq!(unsynced_notice(Ok(0)), None);
+        assert!(
+            unsynced_notice(Ok(1))
+                .unwrap()
+                .starts_with("1 change isn't")
+        );
+        assert!(
+            unsynced_notice(Ok(3))
+                .unwrap()
+                .starts_with("3 changes aren't")
+        );
     }
 
     #[test]

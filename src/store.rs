@@ -466,6 +466,17 @@ impl Store {
         Ok(dirty)
     }
 
+    /// [`Self::count_needing_sync`], or why it can't be told.
+    pub(crate) fn unsynced(&self) -> Result<usize> {
+        let _held = self.hold()?;
+        self.get_needing_sync::<Area>()?;
+        self.get_needing_sync::<Project>()?;
+        self.get_needing_sync::<Tag>()?;
+        self.get_needing_sync::<Task>()?;
+        self.get_needing_sync::<Collection>()?;
+        Ok(self.count_needing_sync())
+    }
+
     /// How many rows, of every kind the server takes, still need syncing. A
     /// file that can't be read counts as one, so it never looks all synced.
     pub(crate) fn count_needing_sync(&self) -> usize {
