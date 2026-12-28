@@ -36,7 +36,7 @@ pub(super) async fn apply_sync_event(
                 });
             }
         }
-        SyncEvent::Session(loss) => app.sync.session_loss = loss,
+        SyncEvent::Session(loss) => app.sync.note_session(loss),
         SyncEvent::AccountStanding(standing) => {
             let was_grace = app.sync.account.in_grace();
             app.undo.feedback = Some(standing.notice().unwrap_or_else(|| {

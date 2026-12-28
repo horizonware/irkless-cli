@@ -8,6 +8,7 @@ use crate::app::SidebarItem;
 use crate::core::commands::LocationTarget;
 use crate::models::Tag;
 
+#[derive(Debug)]
 pub(crate) enum InputMode {
     Normal,
     EditingNotes,

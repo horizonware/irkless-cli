@@ -66,6 +66,7 @@ pub(crate) use forms::project_form::{ProjectFormField, ProjectFormState};
 pub(crate) use forms::tag_form::{SWATCHES, TagFormField, TagFormState};
 pub(crate) use forms::task_form_state::{CalendarTarget, TaskFormField, TaskFormState};
 pub(crate) use inbox_watch::InboxWatchUi;
+pub(crate) use input::STOPPED;
 pub(crate) use marks::MarkUi;
 pub(crate) use nav::trash_nav::ViewBeforeTrash;
 pub(crate) use repeat::{RecurrenceWrite, RepeatUi};

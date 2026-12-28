@@ -19,15 +19,19 @@ use crate::query::trash;
 
 pub(crate) use crate::core::entity::HasId;
 pub(crate) use crate::core::sync_metadata::{PersistentSyncState, SyncState, WithSync};
+pub(crate) use owner::{OtherOwner, OwnerGuard};
 pub(crate) use push_gate::{PushGate, PushPass};
 
+pub(crate) mod accounts;
 mod batch;
 #[cfg(test)]
 mod batch_tests;
+mod owner;
 mod push_gate;
 mod set_aside;
 mod tag_copies;
 mod trash_sweep;
+mod whose;
 
 // ---------------------------------------------------------------------------
 // Store — manages the on-disk JSON files
@@ -78,6 +82,8 @@ pub(crate) struct Store {
     /// The tasks a pull linked to a tag deleted here, by tag, kept for an
     /// undo once the delete reached the server and the tag's row is gone.
     unlinked: Mutex<HashMap<String, Vec<String>>>,
+    /// Whose data this is; asked before every read and write.
+    guard: OwnerGuard,
 }
 
 impl Store {
@@ -87,11 +93,31 @@ impl Store {
             .with_context(|| format!("Failed to create data dir: {}", data_dir.display()))?;
         Ok(Self {
             notices: Mutex::new(set_aside::Notices::left_over(&data_dir)),
+            guard: OwnerGuard::open(&data_dir),
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
             push_gate: PushGate::default(),
             unlinked: Mutex::default(),
         })
+    }
+
+    /// Tells whether the data here still belongs to the same account.
+    pub(crate) const fn guard(&self) -> &OwnerGuard {
+        &self.guard
+    }
+
+    /// See [`OwnerGuard::expect`].
+    pub(crate) fn expect_owner(&self, email: String) {
+        self.guard.expect(email);
+    }
+
+    /// An error unless the data here is this account's.
+    pub(crate) fn require_owner(&self, id: &str) -> Result<()> {
+        self.guard.check()?;
+        if self.guard.owner() == Some(id) {
+            return Ok(());
+        }
+        Err(OtherOwner.into())
     }
 
     /// Public accessor for the data directory path.
@@ -128,14 +154,11 @@ impl Store {
         self.data_dir.join(format!("{}.json", kind.as_store_name()))
     }
 
-    fn sync_state_path(&self) -> PathBuf {
-        self.data_dir.join("sync_state.json")
-    }
-
     // -- Generic load/save --------------------------------------------------
 
     /// Load `T`'s file. Returns an empty vec if the file doesn't exist.
     fn load<T: StoredEntity>(&self) -> Result<Vec<WithSync<T>>> {
+        self.guard.check()?;
         let path = self.entity_path(T::KIND);
         if !path.exists() {
             return Ok(Vec::new());
@@ -149,6 +172,7 @@ impl Store {
 
     /// Save `T`'s file using atomic write (write .tmp, rename).
     fn save<T: StoredEntity>(&self, entities: &[WithSync<T>]) -> Result<()> {
+        self.guard.check()?;
         atomic_write(&self.entity_path(T::KIND), entities)
     }
 
@@ -257,13 +281,8 @@ impl Store {
     /// Adopt a FULL payload's plans: the key's presence sets the capability
     /// gate (`cli-plans` D1); when present the snapshot is merged.
     pub(crate) fn adopt_plans_snapshot(&self, plans: Option<Vec<Plan>>) -> Result<()> {
-        // Unreadable state self-heals: the default has no cursor, so the
-        // next sync is a full one, and the epoch rule keeps unpushed rows.
-        // Say so, though — it was silent.
-        let mut state = self.load_sync_state().unwrap_or_else(|e| {
-            log::warn!("sync_state.json unreadable, resetting it (full resync): {e:#}");
-            PersistentSyncState::default()
-        });
+        // An unreadable state is never replaced: it may name an owner.
+        let mut state = self.load_sync_state()?;
         if state.plans_enabled != plans.is_some() {
             state.plans_enabled = plans.is_some();
             self.save_sync_state(&state)?;
@@ -282,17 +301,14 @@ impl Store {
     // -- Sync state persistence ---------------------------------------------
 
     pub(crate) fn load_sync_state(&self) -> Result<PersistentSyncState> {
-        let path = self.sync_state_path();
-        if !path.exists() {
-            return Ok(PersistentSyncState::default());
-        }
-        let data = fs::read_to_string(&path)?;
-        Ok(serde_json::from_str(&data)?)
+        Ok(owner::read_state(&self.data_dir)?.unwrap_or_default())
     }
 
+    /// The owner stays what it was: see [`OwnerGuard::stamped`].
     pub(crate) fn save_sync_state(&self, state: &PersistentSyncState) -> Result<()> {
-        let path = self.sync_state_path();
-        atomic_write_raw(&path, state)
+        self.guard.check()?;
+        let path = owner::state_path(&self.data_dir);
+        write_durably(&path, &self.guard.stamped(state)?)
     }
 
     // -- Entity operations --------------------------------------------------
@@ -741,9 +757,11 @@ fn atomic_write<T: Serialize>(path: &Path, data: &[T]) -> Result<()> {
     atomic_write_str(path, &json)
 }
 
-fn atomic_write_raw<T: Serialize>(path: &Path, data: &T) -> Result<()> {
+/// For the sync state: a damaged one stops the app, so it has to be on disk
+/// before it replaces the old one.
+fn write_durably<T: Serialize>(path: &Path, data: &T) -> Result<()> {
     let json = serde_json::to_string_pretty(data).context("Failed to serialize to JSON")?;
-    atomic_write_str(path, &json)
+    crate::fs_security::replace_private_file(path, json)
 }
 
 fn atomic_write_str(path: &Path, content: &str) -> Result<()> {

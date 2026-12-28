@@ -498,6 +498,7 @@ fn test_sync_state_persistence() {
         plans_enabled: false,
         data_generation: Some(3),
         store_shape: 1,
+        ..Default::default()
     };
     store.save_sync_state(&state).unwrap();
 
@@ -674,22 +675,22 @@ fn merge_collections_preserves_local_dirty_entries() {
 }
 
 #[test]
-fn adopt_plans_snapshot_resets_an_unreadable_sync_state() {
+fn an_unreadable_sync_state_is_never_replaced() {
     let (store, _tmp) = test_store();
-    std::fs::write(store.sync_state_path(), "{not json").unwrap();
-    assert!(store.load_sync_state().is_err());
+    let path = owner::state_path(&store.data_dir);
+    std::fs::write(&path, "{not json").unwrap();
 
-    store.adopt_plans_snapshot(Some(vec![])).unwrap();
+    let refused = [
+        store.load_sync_state().map(|_| ()),
+        store.save_sync_state(&PersistentSyncState::default()),
+        store.adopt_plans_snapshot(Some(vec![])),
+        store.merge_snapshot(vec![make_task("t1", "Server")]),
+        store.add_entity(make_task("t2", "Local")).map(|_| ()),
+    ];
 
-    let healed = store.load_sync_state().unwrap();
-    assert!(healed.plans_enabled);
-    assert_eq!(
-        serde_json::to_value(PersistentSyncState {
-            plans_enabled: true,
-            ..PersistentSyncState::default()
-        })
-        .unwrap(),
-        serde_json::to_value(&healed).unwrap(),
-        "fresh state: no cursor, so the next sync is a full one"
-    );
+    for result in refused {
+        let message = format!("{:#}", result.unwrap_err());
+        assert!(message.contains("sync_state.json"), "{message}");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
 }

@@ -77,6 +77,10 @@ fn paste_into_editor(state: &mut EditorState, handler: &EditorEventHandler, text
 impl App {
     /// Handle one bracketed paste. See the module docs.
     pub(crate) fn handle_paste(&mut self, raw: &str) {
+        self.with_forms_stopped(None, |app| app.insert_paste(raw));
+    }
+
+    fn insert_paste(&mut self, raw: &str) {
         // As any keypress does, clear a transient undo/redo status message.
         self.undo.feedback = None;
         let text = normalise_paste(raw);

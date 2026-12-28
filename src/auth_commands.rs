@@ -2,7 +2,7 @@
 //! client bootstrap the TUI shares with them: cached-token or credential
 //! login. Signing out is in `sign_out`.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use log::{info, warn};
 use std::io::{self, IsTerminal, Read, Write};
 
@@ -12,7 +12,11 @@ use crate::core::sanitize::sanitize_line;
 use crate::environment::Environment;
 use crate::profile::{self, ResolvedProfile};
 
+mod claims;
+mod own_data;
 mod sign_out;
+pub(crate) use claims::Asking;
+pub(crate) use own_data::{check_shown_data, expected_email, note_signs, settle_account};
 pub(crate) use sign_out::handle_logout;
 
 pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bool) -> Result<()> {
@@ -23,6 +27,11 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
             profile.display_name()
         );
     }
+    // A sign-in replaces what tells whose the data here is.
+    note_signs(profile).context(
+        "Not signed in: whose data this profile holds has to be written down first, and that \
+         failed. Fix what is named below, then run `irkless login` again",
+    )?;
     let (email, password) = if credential_stdin {
         let email = profile_username(profile)?.to_string();
         println!(
@@ -74,6 +83,20 @@ pub(crate) async fn handle_login(profile: &ResolvedProfile, credential_stdin: bo
                 profile::save_profile_config(&profile.root_dir, &config)?;
             }
             println!("\n✓ Login successful! Token saved.");
+            let asking = if credential_stdin {
+                Asking::Never
+            } else {
+                Asking::Again
+            };
+            match settle_account(profile, &client, asking).await {
+                Ok(settled) => {
+                    if let Some(notice) = settled.notice {
+                        println!("{notice}");
+                    }
+                }
+                // The next start or sync tries again, and does neither first.
+                Err(e) => eprintln!("! {}", sanitize_line(&format!("{e:#}"))),
+            }
             Ok(())
         }
         Err(e) => {

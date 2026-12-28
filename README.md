@@ -271,6 +271,50 @@ The price you join at stays yours for as long as you're subscribed.
   <a href="https://www.irkless.com/pricing/?utm_source=github&utm_medium=readme&utm_campaign=cli"><b>Start a free trial at irkless.com</b></a>
 </p>
 
+### More than one account
+
+Each account's data stays its own. When you sign in to a different account on the same
+profile, irkless moves the data that's there, unsynced changes included, to
+`~/.irkless/profiles/<profile>/other-accounts/prod/`, in a folder named after its email.
+Sign in to that account again and it comes back.
+
+Sometimes your account was the last to sign in, but none of the synced items in the data on
+this computer are in it. That's expected if you emptied the account, or restored it from a
+backup. It also happens with data from an older version, when someone else used irkless on
+this computer before you. irkless can't tell which, so it asks:
+
+- **Yes** adds what never left this computer to *your* account. Only say yes if nobody else's
+  data can be in there. Changes to synced items aren't added. A task whose project, area or
+  parent is gone goes to your Inbox, unless it's still in another list. All the data as it
+  was is first copied to `other-accounts/prod-copies/`; irkless never reads that copy again.
+  Changes the server refused earlier (`set_aside.jsonl`) stay only in that copy.
+- **No** moves the data to `other-accounts/prod/`, and `irkless login` asks again.
+
+If irkless couldn't tell whose data it was, the folder is called `unknown` and stays
+there. To look at it, quit irkless and swap the folders yourself:
+
+```bash
+cd ~/.irkless/profiles/default
+mv data/prod other-accounts/prod/mine       # your own data waits here
+mv other-accounts/prod/unknown data/prod
+mv data/prod/sync_state.json data/prod/sync_state.before
+irkless --offline                           # shows it, without syncing
+```
+
+To use it, start plain `irkless` next. Tasks that never synced are added to the account
+you're signed in to; if there's more than that, irkless asks first. Your own data comes
+back by itself at the start after that, if any of it still has to sync. (If not, your
+account has all of it, and `other-accounts/prod/mine` can go.)
+
+To put everything back as it was instead:
+
+```bash
+cd ~/.irkless/profiles/default
+mv -f data/prod/sync_state.before data/prod/sync_state.json
+mv data/prod other-accounts/prod/unknown
+mv other-accounts/prod/mine data/prod
+```
+
 ## Using it from scripts
 
 Every list can be read without opening the app:

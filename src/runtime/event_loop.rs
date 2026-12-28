@@ -75,6 +75,7 @@ async fn run_until_quit<W: io::Write>(
             last_full_redraw = std::time::Instant::now();
         }
 
+        app.sync.look_at_owner_again();
         // --- Check for sync events (non-blocking) ---
         // Before the draw: what an event says is on screen before a key can
         // quit the app.
@@ -218,7 +219,7 @@ pub(super) async fn reconcile_server_data_update(
         return StoreReloadOutcome::Deferred;
     }
 
-    let Some(store) = store else {
+    let Some(store) = store.filter(|_| app.sync.look_at_owner()) else {
         app.reorder.server_reload_pending = false;
         return StoreReloadOutcome::NoStore;
     };
