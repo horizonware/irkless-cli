@@ -1,7 +1,7 @@
 //! After a sign-in, and at every start: whose data the profile holds, and
 //! whose it should.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use log::warn;
 use std::collections::HashSet;
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::path::Path;
 use super::claims::{ASK_AGAIN, Asking, ask, settle_claims};
 use crate::api::token_store::load_auth_session_at;
 use crate::api::wire::SyncData;
-use crate::api::{Client, account_refusal};
+use crate::api::{Client, HttpStatusError, account_refusal};
 use crate::core::sanitize::sanitize_line;
 use crate::profile::ResolvedProfile;
 use crate::store::Store;
@@ -44,10 +44,13 @@ pub(crate) async fn settle_account(
     client: &Client,
     asking: Asking,
 ) -> Result<Settlement> {
-    let user = client.get_current_user().await.context(
-        "Couldn't check which account this is, so nothing was synced. \
-         `irkless --offline` opens the data on this computer if it is this account's",
-    )?;
+    let user = client.get_current_user().await.map_err(|e| {
+        refused_or(
+            e,
+            "Couldn't check which account this is, so nothing was synced. \
+             `irkless --offline` opens the data on this computer if it is this account's",
+        )
+    })?;
     let signed_in = client.signed_in_email();
     let email = signed_in.as_deref().unwrap_or(&user.email);
     let account = Account {
@@ -66,7 +69,8 @@ pub(crate) async fn settle_account(
                 None
             }
             Err(e) => {
-                return Err(e.context(
+                return Err(refused_or(
+                    e,
                     "Couldn't check whether the data on this computer is this account's, so \
                      nothing was synced or changed",
                 ));
@@ -85,6 +89,21 @@ pub(crate) async fn settle_account(
     Ok(Settlement {
         notice: notice(&settled, told, email),
         account_id: user.id,
+    })
+}
+
+/// `e` with what it means here: `otherwise`, unless the server refused the
+/// sign-in, which only signing in again gets past.
+fn refused_or(e: anyhow::Error, otherwise: &'static str) -> anyhow::Error {
+    let refused = e
+        .downcast_ref::<HttpStatusError>()
+        .is_some_and(|e| e.status == reqwest::StatusCode::UNAUTHORIZED);
+    e.context(if refused {
+        "The server doesn't accept this sign-in, so nothing was synced. Run `irkless login` to \
+         sign in again; `irkless --offline` opens the data on this computer if it is this \
+         account's"
+    } else {
+        otherwise
     })
 }
 
@@ -198,4 +217,48 @@ pub(super) fn with_unsynced(n: usize) -> String {
 
 pub(super) fn shown(path: &Path) -> String {
     sanitize_line(&path.to_string_lossy())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::test_server::{client_for, serve_once};
+    use crate::environment::Environment;
+    use crate::profile::{ProfileConfig, ProfileMode, profile_data_dir};
+
+    /// What starting up says when `/users/me` answers `status`.
+    async fn start_answered(status: &'static str) -> String {
+        let (base, server) = serve_once(status, r#"{"error":"no"}"#).await;
+        let (client, _auth) = client_for(base);
+        let root = tempfile::TempDir::new().unwrap();
+        let profile = ResolvedProfile {
+            config: ProfileConfig {
+                slug: "default".to_string(),
+                name: "Default".to_string(),
+                mode: ProfileMode::Online,
+                environment: Some(Environment::Qa),
+                username: None,
+            },
+            root_dir: root.path().to_path_buf(),
+            data_dir: profile_data_dir(root.path(), Environment::Qa),
+            environment: Environment::Qa,
+        };
+        let settled = settle_account(&profile, &client, Asking::Never).await;
+        server.await.unwrap();
+        format!("{:#}", settled.err().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_start_with_a_refused_sign_in_says_to_sign_in_again() {
+        let said = start_answered("401 Unauthorized").await;
+        assert!(said.contains("irkless login"), "{said}");
+        assert!(said.contains("irkless --offline"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_otherwise_does_not() {
+        let said = start_answered("503 Service Unavailable").await;
+        assert!(!said.contains("irkless login"), "{said}");
+        assert!(said.contains("irkless --offline"), "{said}");
+    }
 }
