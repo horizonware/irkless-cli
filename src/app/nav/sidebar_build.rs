@@ -169,7 +169,7 @@ impl App {
 
     pub(in crate::app) fn build_tags_sidebar(tags: &[Tag]) -> Vec<SidebarItem> {
         TagTree::new(tags)
-            .shown()
+            .tags()
             .map(|t| SidebarItem::Tag(t.id.clone()))
             .collect()
     }

@@ -282,6 +282,20 @@ mod tests {
     }
 
     #[test]
+    fn renaming_a_tag_with_a_missing_parent_keeps_its_parent() {
+        let tags = vec![tag("a", "Alpha", Some("gone"))];
+        let mut form = TagFormState::from_tag(&tags[0], &tags);
+        form.name = LineField::new("Beta".to_string());
+        let edit = crate::core::commands::FormEdit {
+            saved: form.to_patch(&tags).unwrap(),
+            opened: form.opened.clone(),
+        };
+        let written = edit.onto(Some(&tags[0]));
+        assert_eq!(written.name, "Beta");
+        assert_eq!(written.parent_id.as_deref(), Some("gone"));
+    }
+
+    #[test]
     fn parent_picker_skips_self_and_subtree_and_lists_top_level_first() {
         let all = tags();
         let form = TagFormState::from_tag(&all[0], &all);
