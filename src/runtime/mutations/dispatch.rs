@@ -7,6 +7,7 @@ use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::MutationOutcome;
 use crate::app::{App, PendingMutation, ReorderDrop};
 use crate::core::commands::{AreaReorderPatch, ProjectReorderPatch, TaskReorderPatch};
+use crate::core::entity::HasId;
 use crate::core::sanitize::sanitize_line;
 use crate::undo::Direction;
 use std::time::Instant;
@@ -350,7 +351,8 @@ pub(crate) async fn run_history(app: &mut App, handler: &dyn MutationHandler, di
     );
 }
 
-/// Hand a reorder drop to its handler as the matching rank patch.
+/// Hand a reorder drop to its handler as the matching rank patch, with the row
+/// as it was before it: so only what the drop changed counts as changed.
 async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: ReorderDrop) {
     match drop {
         ReorderDrop::Task {
@@ -361,11 +363,14 @@ async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: Re
             new_parent,
             restore_status,
             carried,
+            before,
         } => {
+            let mut ctx = app.mutation_context();
+            put_back(&mut ctx.workspace.tasks, before);
             app.apply_outcome(
                 handler
                     .handle_reorder_task(
-                        &app.mutation_context(),
+                        &ctx,
                         task_id,
                         TaskReorderPatch {
                             order: new_order,
@@ -383,11 +388,14 @@ async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: Re
             project_id,
             new_order,
             new_area_id,
+            before,
         } => {
+            let mut ctx = app.mutation_context();
+            put_back(&mut ctx.workspace.projects, before);
             app.apply_outcome(
                 handler
                     .handle_reorder_project(
-                        &app.mutation_context(),
+                        &ctx,
                         project_id,
                         ProjectReorderPatch {
                             order: new_order,
@@ -408,6 +416,14 @@ async fn dispatch_reorder(app: &mut App, handler: &dyn MutationHandler, drop: Re
                     .await,
             );
         }
+    }
+}
+
+fn put_back<T: HasId>(rows: &mut [T], before: Option<Box<T>>) {
+    if let Some(before) = before
+        && let Some(row) = rows.iter_mut().find(|row| row.id() == before.id())
+    {
+        *row = *before;
     }
 }
 

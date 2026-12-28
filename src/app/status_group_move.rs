@@ -334,6 +334,7 @@ mod tests {
                 new_parent,
                 restore_status,
                 carried,
+                ..
             })) => {
                 let patch = TaskReorderPatch {
                     order: new_order,

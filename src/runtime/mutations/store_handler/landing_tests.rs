@@ -1,9 +1,8 @@
 //! Two windows on one store: neither writes back its old copy of a row.
 
 use super::handler_tests::{harness, store_task};
-use super::landing::MOVED;
 use super::*;
-use crate::app::PendingMutation;
+use crate::app::{PendingMutation, ReorderDrop};
 use crate::runtime::process_next_mutation;
 use tempfile::TempDir;
 
@@ -42,7 +41,7 @@ async fn windows_that_change_other_fields_of_a_task_keep_both() {
 }
 
 #[tokio::test]
-async fn a_move_shown_before_it_is_saved_is_saved_over_the_other_windows_change() {
+async fn a_rank_shown_before_it_is_saved_is_saved_over_the_other_windows_change() {
     let (one, app_one, tmp, _rx) = harness();
     let (two, mut app_two) = another_window(&tmp, &app_one);
     one.handle_update_notes(&app_one.mutation_context(), "t1".into(), "read me".into())
@@ -102,24 +101,6 @@ async fn an_undo_puts_back_what_was_stored_before_the_change() {
     assert_eq!(stored.notes.as_deref(), Some("read me"));
 }
 
-#[test]
-fn the_fields_of_a_move_are_named_as_they_are_stored() {
-    let moved = Task {
-        id: "t".into(),
-        order: Some("0|k".into()),
-        parent_id: Some("p".into()),
-        project_id: Some("p".into()),
-        project_name: Some("P".into()),
-        area_id: Some("a".into()),
-        area_name: Some("A".into()),
-        ..Task::default()
-    };
-    let stored = serde_json::to_value(&moved).unwrap();
-    for field in MOVED {
-        assert!(stored.get(field).is_some(), "{field}");
-    }
-}
-
 #[tokio::test]
 async fn a_task_dropped_elsewhere_lands_there_whole() {
     let (one, app_one, tmp, _rx) = harness();
@@ -128,22 +109,23 @@ async fn a_task_dropped_elsewhere_lands_there_whole() {
         .await;
     let drop = async |app: &mut App, parent: Option<&str>, project: Option<&str>, today: bool| {
         let shown = &mut app.data.tasks[0];
+        let before = Some(Box::new(shown.clone()));
+        // As a drag does it.
         shown.order = Some("0|m".into());
         shown.project_id = project.map(Into::into);
         shown.parent_id = parent.map(Into::into);
         shown.is_in_today = today;
-        let patch = TaskReorderPatch {
-            order: "0|m".into(),
-            project_id: project.map(Into::into),
-            area_id: None,
-            parent: Some(parent.map(Into::into)),
+        app.enqueue_mutation(PendingMutation::ReorderDrop(ReorderDrop::Task {
+            task_id: "t1".into(),
+            new_order: "0|m".into(),
+            new_project_id: project.map(Into::into),
+            new_area_id: None,
+            new_parent: Some(parent.map(Into::into)),
             restore_status: today.then_some(crate::core::gtd::GtdStatus::Today),
             carried: vec![],
-        };
-        let outcome = two
-            .handle_reorder_task(&app.mutation_context(), "t1".into(), patch)
-            .await;
-        app.apply_outcome(outcome);
+            before,
+        }));
+        process_next_mutation(app, &two).await;
         store_task(&two).unwrap()
     };
     let nested = drop(&mut app_two, Some("p1"), None, false).await;
@@ -167,6 +149,33 @@ async fn words_of_success_do_not_hide_that_the_row_is_gone() {
         .await;
     let said = moved.feedback.unwrap().text();
     assert!(said.contains("deleted meanwhile"), "{said}");
+}
+
+#[tokio::test]
+async fn a_drop_from_a_stale_list_changes_only_the_order() {
+    let (one, app_one, tmp, _rx) = harness();
+    let (two, app_two) = another_window(&tmp, &app_one);
+    let store = one.store.lock().await;
+    let moved = store.update_entity::<Task>("t1", |t| {
+        t.is_in_someday_maybe = true;
+        t.project_id = Some("p9".into());
+    });
+    moved.unwrap();
+    drop(store);
+    let patch = TaskReorderPatch {
+        order: "0|k".into(),
+        project_id: None,
+        area_id: None,
+        parent: None,
+        restore_status: None,
+        carried: vec![],
+    };
+    two.handle_reorder_task(&app_two.mutation_context(), "t1".into(), patch)
+        .await;
+    let stored = store_task(&one).unwrap();
+    assert_eq!(stored.order.as_deref(), Some("0|k"));
+    assert!(stored.is_in_someday_maybe);
+    assert_eq!(stored.project_id.as_deref(), Some("p9"));
 }
 
 /// The row changes while the form is open, before (`reloaded`) and after this

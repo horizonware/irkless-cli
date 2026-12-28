@@ -24,23 +24,6 @@ use crate::runtime::mutations::commit::settle;
 use crate::store::{HasId, Store, StoredEntity};
 use crate::undo;
 
-/// The fields a move writes. `App` has them already by then, so comparing
-/// with it doesn't show them as changed.
-pub(super) const MOVED: [&str; 12] = [
-    "order",
-    "parentId",
-    "projectId",
-    "projectName",
-    "areaId",
-    "areaName",
-    "isInInbox",
-    "isInToday",
-    "isAnytime",
-    "isInSomedayMaybe",
-    "isWaitingFor",
-    "isDelegated",
-];
-
 /// What was written.
 struct Written {
     record: UndoRecord,
@@ -234,7 +217,9 @@ fn write_own(
         feedback = settle(&before.tasks, workspace, changes, &now).map(Feedback::Notice);
     }
 
-    let always: &[&str] = if commit.is_reorder { &MOVED } else { &[] };
+    // `App` has the new rank before the drop is queued (of the carried rows
+    // too), so comparing with it doesn't show the rank as changed.
+    let always: &[&str] = if commit.is_reorder { &["order"] } else { &[] };
     let mut gone = 0;
     macro_rules! own {
         ($updated:ident, $rows:ident) => {
