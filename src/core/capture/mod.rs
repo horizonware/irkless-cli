@@ -375,7 +375,11 @@ fn extract_tags(line: &str, tags: &[String], scan: &mut Scan) -> Vec<TagRef> {
             .iter()
             .position(|name| key(name) == wanted)
             .map_or_else(|| TagRef::New(body.replace('-', " ")), TagRef::Existing);
-        if !found.contains(&tag) {
+        let is_twin = |other: &TagRef| match (other, &tag) {
+            (TagRef::New(a), TagRef::New(b)) => key(a) == key(b),
+            (other, tag) => other == tag,
+        };
+        if !found.iter().any(is_twin) {
             found.push(tag);
         }
         scan.take(span, Piece::Tag);

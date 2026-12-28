@@ -177,3 +177,13 @@ fn a_rollback_removes_a_file_the_batch_created() {
     assert!(batch.commit().is_err());
     assert_eq!(file(&store, EntityKind::Tasks), None);
 }
+
+/// Killed between the two, a tag without its task is left, not the reverse.
+#[test]
+fn a_new_tag_is_swapped_in_before_its_task() {
+    let (store, _tmp) = test_store();
+    let mut batch = store.batch();
+    batch.add(make_task("t1", "One")).unwrap();
+    batch.add(crate::models::Tag::default()).unwrap();
+    assert_eq!(batch.swap_order(), [EntityKind::Tags, EntityKind::Tasks]);
+}

@@ -56,19 +56,30 @@ pub(crate) struct Tag {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// Typed along with a task and not saved yet (`commands::save_typed_tags`).
+    #[serde(skip)]
+    pub is_typed: bool,
 }
 
 impl Tag {
-    /// A tag minted on this client from a typed name: fresh id, the default
-    /// grey swatch with white text, no parent.
-    pub(crate) fn new_local(name: String) -> Self {
+    /// A new tag for a name typed along with a task: no colour, no parent.
+    pub(crate) fn typed(name: String) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             name,
-            custom_color: Some("#6b7280".to_string()),
-            text_color: Some("#ffffff".to_string()),
+            is_typed: true,
             ..Self::default()
         }
+    }
+
+    /// Whether this is the copy on a task of a tag that was never stored nor
+    /// sent. Up to 0.2.1 a tag typed along with a task was left like that, in
+    /// these colours. No other tag has them: the server writes the text
+    /// colour itself, in capitals.
+    pub(crate) fn was_never_stored(&self) -> bool {
+        self.custom_color.as_deref() == Some("#6b7280")
+            && self.text_color.as_deref() == Some("#ffffff")
+            && self.created_at.is_none()
     }
 
     /// The colour to draw this tag in: its `customColor`, else the hue of its

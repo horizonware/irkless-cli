@@ -128,3 +128,14 @@ fn a_row_may_name_what_is_in_the_account() {
     let kept = task(json!({"parentId": "in-account"})).unwrap();
     assert_eq!(kept.parent_id.as_deref(), Some("in-account"));
 }
+
+/// Versions up to 0.2.1 left it nowhere else.
+#[test]
+fn a_tag_that_is_only_on_a_task_goes_along() {
+    let tag = json!({"id": "typed", "name": "calls",
+        "customColor": "#6b7280", "textColor": "#ffffff"});
+    let (_dir, store) = cut(&[("it", json!({"tags": [tag]}))]);
+    let data = store.load_workspace().unwrap();
+    assert!(data.tags.iter().any(|t| t.id == "typed"));
+    assert_eq!(data.tasks[0].tags[0].id, "typed");
+}

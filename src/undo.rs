@@ -10,6 +10,9 @@
 
 use std::collections::HashMap;
 
+mod replayed_tags;
+pub(crate) use replayed_tags::{ReplayedTags, remade_ids};
+
 use crate::core::entity::EntityKind;
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
 use crate::models::{Area, Plan, Project, Tag, Task};
@@ -105,6 +108,9 @@ pub(crate) struct UndoHistory {
     stacks: HashMap<String, Stacks>,
     max_per_view: usize,
     seq: u64,
+    /// The tags an undo took away with the entry that made them, as they were
+    /// then. Only these may be made again by another entry that has them.
+    undone_tags: Vec<Tag>,
 }
 
 impl Default for UndoHistory {
@@ -120,6 +126,7 @@ impl UndoHistory {
             stacks: HashMap::new(),
             max_per_view: max.clamp(MIN_MAX_STEPS, MAX_MAX_STEPS),
             seq: 0,
+            undone_tags: Vec::new(),
         }
     }
 
@@ -213,6 +220,20 @@ impl UndoHistory {
 
     pub(crate) fn peek_redo(&self, view: &str) -> Option<&UndoEntry> {
         self.stacks.get(view).and_then(|s| s.redo.last())
+    }
+
+    pub(crate) fn undone_tags(&self) -> &[Tag] {
+        &self.undone_tags
+    }
+
+    pub(crate) fn note_undone_tags(&mut self, tags: Vec<Tag>) {
+        self.undone_tags.extend(tags);
+    }
+
+    /// Those there are again: what becomes of them now is not undo's doing.
+    pub(crate) fn forget_undone_tags(&mut self, there: &[Tag]) {
+        self.undone_tags
+            .retain(|tag| there.iter().all(|t| t.id != tag.id));
     }
 
     /// Pop the top undo entry for `view` and move it onto that view's redo
@@ -477,29 +498,85 @@ fn ws_remove(ws: &mut WorkspaceData, snap: &EntitySnapshot) {
     }
 }
 
+/// Whether a tag is on a task or has tags under it. Undoing its creation
+/// keeps it then: the tasks and tags the entry made are gone by that time, so
+/// something else has come to use it.
+pub(crate) fn is_tag_in_use(ws: &WorkspaceData, id: &str) -> bool {
+    let is_carried = |task: &Task| task.tags.iter().any(|tag| tag.id == id);
+    let is_under = |tag: &Tag| tag.parent_id.as_deref() == Some(id);
+    ws.tasks.iter().any(is_carried) || ws.tags.iter().any(is_under)
+}
+
+/// The tag that `op` made.
+pub(crate) const fn created_tag(op: &UndoOp) -> Option<&Tag> {
+    match op {
+        UndoOp::Create {
+            after: EntitySnapshot::Tag(tag),
+        } => Some(tag),
+        _ => None,
+    }
+}
+
+/// What there is to say about a replay, and to remember.
+#[derive(Debug, Default)]
+pub(crate) struct ReplayNotes {
+    /// Follow-ups an undo kept, since they were edited after their creation.
+    pub(crate) kept: usize,
+    /// A created tag stays, since something else uses it by now.
+    pub(crate) kept_tag: bool,
+    /// A task came back without a tag that is gone.
+    pub(crate) lost_tag: bool,
+    /// The tags taken away with the entry that made them.
+    pub(crate) undone_tags: Vec<Tag>,
+}
+
 /// Apply one entry's ops to an in-memory workspace. Undo reverses op order so
 /// cascades restore parents before children; redo keeps original order.
-pub(crate) fn apply_to_workspace(ws: &mut WorkspaceData, entry: &UndoEntry, dir: Direction) {
+/// `undone`: [`UndoHistory::undone_tags`].
+pub(crate) fn apply_to_workspace(
+    ws: &mut WorkspaceData,
+    entry: &UndoEntry,
+    dir: Direction,
+    undone: &[Tag],
+) -> ReplayNotes {
+    let mut notes = ReplayNotes::default();
+    let mut tags = ReplayedTags::new(ws.tags.clone(), undone);
+    if dir == Direction::Redo {
+        for tag in entry.ops.iter().filter_map(created_tag) {
+            ws.tags.extend(tags.make_again(&tag.id));
+        }
+    }
+    let mut put = |ws: &mut WorkspaceData, snap: &EntitySnapshot| {
+        let (snap, made) = tags.settle(snap);
+        ws.tags.extend(made);
+        ws_put(ws, &snap);
+        if let EntitySnapshot::Tag(tag) = &snap {
+            tags.put(tag);
+        }
+    };
     let mut ops: Vec<&UndoOp> = entry.ops.iter().collect();
     if dir == Direction::Undo {
         ops.reverse();
     }
     for op in ops {
+        if created_tag(op).is_some() {
+            continue;
+        }
         match (op, dir) {
             (UndoOp::Create { after }, Direction::Undo) => ws_remove(ws, after),
-            (UndoOp::Create { after }, Direction::Redo) => ws_put(ws, after),
-            (UndoOp::Update { before, .. }, Direction::Undo) => ws_put(ws, before),
-            (UndoOp::Update { after, .. }, Direction::Redo) => ws_put(ws, after),
-            (UndoOp::Delete { before }, Direction::Undo) => ws_put(ws, before),
+            (UndoOp::Create { after }, Direction::Redo) => put(ws, after),
+            (UndoOp::Update { before, .. }, Direction::Undo) => put(ws, before),
+            (UndoOp::Update { after, .. }, Direction::Redo) => put(ws, after),
+            (UndoOp::Delete { before }, Direction::Undo) => put(ws, before),
             (UndoOp::Delete { before }, Direction::Redo) => ws_remove(ws, before),
             (UndoOp::Reorder { before, .. }, Direction::Undo) => {
                 for s in before {
-                    ws_put(ws, s);
+                    put(ws, s);
                 }
             }
             (UndoOp::Reorder { after, .. }, Direction::Redo) => {
                 for s in after {
-                    ws_put(ws, s);
+                    put(ws, s);
                 }
             }
             (UndoOp::TagLinks { tag, task_ids }, Direction::Undo) => {
@@ -516,6 +593,19 @@ pub(crate) fn apply_to_workspace(ws: &mut WorkspaceData, entry: &UndoEntry, dir:
             }
         }
     }
+    if dir == Direction::Undo {
+        for tag in entry.ops.iter().filter_map(created_tag) {
+            if is_tag_in_use(ws, &tag.id) {
+                notes.kept_tag = true;
+            } else {
+                notes
+                    .undone_tags
+                    .extend(ws.tags.extract_if(.., |t| t.id == tag.id));
+            }
+        }
+    }
+    notes.lost_tag = tags.has_lost_one;
+    notes
 }
 
 /// Entity ids referenced by an entry, for the sync-race guard.

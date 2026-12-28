@@ -24,6 +24,7 @@ impl Store {
     /// though they never left this computer.
     pub(super) fn keep_only_never_sent(&self, server: &HashSet<String>) -> Result<usize> {
         let _held = self.hold()?;
+        self.store_forgotten_tags()?;
         let [mut areas, mut projects, mut tags] = [server.clone(), server.clone(), server.clone()];
         areas.extend(self.never_sent::<Area>()?.into_iter().map(|r| r.entity.id));
         projects.extend(

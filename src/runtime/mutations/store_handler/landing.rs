@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use super::StoreHandler;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{Landed, MutationContext, MutationOutcome, UndoRecord};
-use crate::core::commands::{ChangeSet, follow_parents};
+use crate::core::commands::{self, ChangeSet, follow_parents};
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
 use crate::models::{Area, Plan, Project, Tag, Task};
 use crate::own_changes;
@@ -177,8 +177,10 @@ fn write_own(
     let _held = store.hold()?;
     // The completion mirror and on-complete read every task.
     let needed = undo::preimage_kinds(&commit.changes);
+    let typed = commands::typed_tag_ids(&commit.changes);
     let kinds = WorkspaceKinds {
         tasks: mirror || needed.tasks,
+        tags: needed.tags || !typed.is_empty(),
         plans: needed.plans || !commit.changes.added_plans.is_empty(),
         ..needed
     };
@@ -207,7 +209,10 @@ fn write_own(
     own!(updated_tags, tags);
     own!(updated_plans, plans);
     one_active_plan(&before.plans, workspace, changes);
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = chrono::Utc::now();
+    commands::save_typed_tags(changes, &typed, &before.tags, &mut workspace.tags, now);
+    commit.rebuild_sidebar |= !typed.is_empty();
+    let now = now.to_rfc3339();
     // With this change in them.
     let mut stored = before.tasks.clone();
     put_in(&mut stored, changes);

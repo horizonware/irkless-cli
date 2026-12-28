@@ -14,11 +14,13 @@ mod accounts;
 mod cut_off;
 mod data_generation;
 mod failing_kinds;
+mod new_tags;
 mod outages;
 mod push_gate;
 mod quitting;
 mod recovery;
 mod refused;
+mod replayed_tags;
 mod session;
 mod store_current;
 mod store_shape;
@@ -80,6 +82,25 @@ struct MockRemote {
     /// What `GET /users/me/billing` reports; `None` = no standing in it.
     billing: StdMutex<Option<crate::core::account::AccountStanding>>,
     billing_reads: StdMutex<usize>,
+}
+
+impl MockRemote {
+    /// Whether a task carries a tag the server was never sent and never sent
+    /// itself; it refuses the task then.
+    fn names_unknown_tag(&self, data: &UpsertPayload) -> bool {
+        let UpsertPayload::Task(task) = data else {
+            return false;
+        };
+        let sent = self.upserts.lock().unwrap();
+        let has = |id: &String| {
+            sent.iter()
+                .any(|(kind, sent, _)| *kind == EntityKind::Tags && sent == id)
+                || [&self.full_snapshot, &self.sync_data]
+                    .iter()
+                    .any(|pulled| pulled.lock().unwrap().tags.iter().any(|t| t.id == *id))
+        };
+        !task.tag_ids.iter().all(has)
+    }
 }
 
 fn payment_required(operation: &str, body: &str) -> anyhow::Error {
@@ -186,6 +207,14 @@ impl RemoteSyncApi for MockRemote {
                 operation: format!("upsert {}/{id}", kind.as_api_path()),
                 status: reqwest::StatusCode::BAD_REQUEST,
                 body: "Referenced taskIds not found".to_string(),
+            }));
+        }
+        if self.names_unknown_tag(&data) {
+            *self.rejected_attempts.lock().unwrap() += 1;
+            return Err(anyhow::Error::new(crate::api::HttpStatusError {
+                operation: format!("upsert {}/{id}", kind.as_api_path()),
+                status: reqwest::StatusCode::BAD_REQUEST,
+                body: r#"{"detail":"Referenced tagIds not found"}"#.to_string(),
             }));
         }
         let status = self.upsert_statuses.lock().unwrap().get(id).copied();
