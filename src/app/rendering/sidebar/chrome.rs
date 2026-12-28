@@ -7,7 +7,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState},
+    widgets::{Block, Borders, List, ListItem},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -77,9 +77,7 @@ impl App {
                 .bg(self.current_theme.bg_selected),
         );
 
-        // We need a state for the list widget to render correctly, even though we manage index manually
-        let mut state = ListState::default();
-        state.select(Some(self.sidebar.index));
+        let mut state = self.sidebar_list_state();
         // Blank every cell in the sidebar area to prevent wide-emoji ghost chars
         // (ratatui miscalculates cell widths for regional indicator sequences)
         {

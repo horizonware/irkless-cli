@@ -4,10 +4,12 @@
 //! that injects faded context-parent rows for view-matching subtasks whose
 //! parent is outside the view.
 
+use std::collections::HashMap;
+
 use super::super::{App, DisplayItem};
 use super::subtask_membership::{Membership, ParentState};
 use crate::core::rank::compare_by_rank;
-use crate::core::subtasks::{is_subtask, subtasks_of};
+use crate::core::subtasks::{is_subtask, subtasks_by_parent};
 use crate::models::Task;
 
 impl App {
@@ -20,7 +22,12 @@ impl App {
     /// directly beneath it, ordered by LexoRank within the sibling set.
     /// Headers and existing subtasks never gain children of their own
     /// (one level of nesting only — D1).
-    fn append_task_row(&self, items: &mut Vec<DisplayItem>, task: &Task) {
+    fn append_task_row(
+        &self,
+        items: &mut Vec<DisplayItem>,
+        task: &Task,
+        families: &HashMap<&str, Vec<&Task>>,
+    ) {
         items.push(DisplayItem::Task(Box::new(task.clone())));
         // Only top-level, non-header tasks host children. Collapsed
         // groups (Enter toggle) keep their children out of the list.
@@ -43,8 +50,8 @@ impl App {
             }
             return;
         }
-        for child in subtasks_of(&self.data.tasks, &task.id) {
-            items.push(DisplayItem::Task(Box::new(child.clone())));
+        for child in families.get(task.id.as_str()).into_iter().flatten() {
+            items.push(DisplayItem::Task(Box::new((*child).clone())));
         }
     }
 
@@ -70,19 +77,19 @@ impl App {
         let mut parents: Vec<Task> = Vec::new();
         let mut standalone: Vec<Task> = Vec::new();
         for t in &self.data.tasks {
-            if !is_subtask(t)
-                || !self.subtask_admissible(t, kind)
-                || !view_predicate(&self.placement_probe(t, kind))
-                || !self.subtask_passes_filter(t)
-                || !self.matches_filter_input(t)
-            {
-                continue;
-            }
             let Some(pid) = t.parent_id.as_deref() else {
                 continue;
             };
             if in_view_ids.contains(pid) {
                 continue; // parent matches the view itself
+            }
+            // What has to look up the parent comes last.
+            if !self.subtask_passes_filter(t)
+                || !self.matches_filter_input(t)
+                || !self.subtask_admissible(t, kind)
+                || !view_predicate(&self.placement_probe(t, kind))
+            {
+                continue;
             }
             if let Some(p) = parents.iter_mut().find(|p| p.id == pid) {
                 p.subtasks.push(t.id.clone());
@@ -111,8 +118,12 @@ impl App {
     }
 
     pub(super) fn append_tasks(&self, items: &mut Vec<DisplayItem>, tasks: &[&Task]) {
+        if tasks.is_empty() {
+            return;
+        }
+        let families = subtasks_by_parent(&self.data.tasks);
         for task in tasks {
-            self.append_task_row(items, task);
+            self.append_task_row(items, task, &families);
         }
     }
 
@@ -151,11 +162,12 @@ impl App {
         items: &mut Vec<DisplayItem>,
         tasks: &[&Task],
     ) {
+        let families = subtasks_by_parent(&self.data.tasks);
         for (i, task) in tasks.iter().enumerate() {
             if task.is_header() && i > 0 {
                 items.push(DisplayItem::Spacer);
             }
-            self.append_task_row(items, task);
+            self.append_task_row(items, task, &families);
         }
     }
 }

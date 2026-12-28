@@ -96,7 +96,7 @@ KEY BINDINGS
 
   Inside the TUI, press  ?  for the full keybinding reference. Highlights:
     j/k                navigate           Tab          switch column
-    Space              toggle complete    a            add task
+    Space              toggle complete    n            add task
     J/K                reorder            Backspace    delete (confirms for Project/Area)
     Ctrl+Z             undo               Ctrl+Y       redo
     T                  theme picker       ; xx         leap-jump to a 2-char target
@@ -105,7 +105,7 @@ KEY BINDINGS
 LEARN MORE
 
   On first launch the TUI shows a one-time welcome overlay covering concepts
-  and keybindings. Re-run it any time with `irkless healthcheck`.")]
+  and keybindings. `irkless healthcheck` repeats its checks; `?` lists the keys.")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,

@@ -61,7 +61,8 @@ impl InfoSections<'_> {
 }
 
 impl App {
-    pub(crate) fn render_info(&mut self, f: &mut Frame, area: Rect) {
+    /// `items`: the rows of the task list, as drawn beside it.
+    pub(crate) fn render_info(&mut self, f: &mut Frame, area: Rect, items: &[DisplayItem]) {
         self.rects.info_attachments = RowHit::default();
         self.rects.info_attachments_project = None;
         if self.render_project_info(f, area) || self.render_area_info(f, area) {
@@ -72,7 +73,6 @@ impl App {
             return;
         };
 
-        let items = self.get_display_tasks();
         let Some(DisplayItem::Task(task)) = items.get(task_idx) else {
             self.render_empty_info(f, area);
             return;

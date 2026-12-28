@@ -4,8 +4,8 @@
 //! false. Explains what Irkless is, the core concepts, how to sign in or run
 //! offline, keybindings, and runs the healthcheck inline with a visual glyph
 //! self-check. Dismiss with Enter or Esc — sets `first_run_completed = true`
-//! so it won't reappear. The user can always see it again via
-//! `irkless healthcheck`.
+//! so it won't reappear. `irkless healthcheck` prints the checks again, and
+//! `?` lists the keys.
 
 use std::io::Stdout;
 use std::path::Path;
@@ -273,7 +273,7 @@ fn render_footer(f: &mut ratatui::Frame, area: Rect) {
         Span::styled("Esc", key),
         Span::styled(" dismiss   ", dim),
         Span::styled(
-            "(shown once — run `irkless healthcheck` to see again)",
+            "(shown once — `irkless healthcheck` repeats the checks)",
             dim.italic(),
         ),
     ]);
@@ -317,7 +317,7 @@ fn welcome_copy() -> Vec<Line<'static>> {
         plain("works offline, and is keyboard-driven from top to bottom."),
         blank(),
         header("This overlay only appears on first launch."),
-        plain("You can see it again any time with:  irkless healthcheck"),
+        plain("To repeat its checks later:  irkless healthcheck    For the keys:  ?"),
         blank(),
         plain("Flip through the pages with Tab, or press 1-5 to jump. When you're ready,"),
         plain("hit Enter or Esc to enter the app."),
@@ -372,8 +372,8 @@ fn account_copy() -> Vec<Line<'static>> {
         plain("  irkless mock                       Launch with bundled fake data"),
         blank(),
         header("Non-interactive queries"),
-        plain("  irkless query <entity> [--filter …] [--format json|table|plain]"),
-        dim("  See `irkless query --help` for the full filter/sort/output surface."),
+        plain("  irkless tasks [--filter …] [--format json|table|plain]"),
+        dim("  See `irkless --help` for the others: projects, today, inbox, forecast, …"),
     ]
 }
 
@@ -382,15 +382,15 @@ fn keybindings_copy() -> Vec<Line<'static>> {
         blank(),
         header("Navigation"),
         plain("  j / k or ↓ / ↑      Move within a list"),
-        plain("  Tab / Shift-Tab     Switch column (Sidebar → Tasks → Info)"),
+        plain("  Tab                 Switch column (Sidebar → Tasks → Info)"),
         plain("  gg / G              Jump to top / bottom"),
         plain("  ; xx                Leap — type 2 chars to jump to any visible match"),
         plain("  /                   Search across everything"),
         blank(),
         header("Task actions"),
         plain("  Space               Toggle completion"),
-        plain("  a                   Add a task"),
-        plain("  Enter               Edit the selected task"),
+        plain("  n                   Add a task"),
+        plain("  e                   Edit the selected task"),
         plain("  Backspace           Delete  (prompts for Projects and Areas)"),
         plain("  J / K               Move the selected item up / down"),
         plain("  f                   Toggle flag"),

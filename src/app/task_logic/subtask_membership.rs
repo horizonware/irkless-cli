@@ -73,13 +73,12 @@ impl App {
         if !is_subtask(t) {
             return true;
         }
-        if matches!(self.subtask_parent_state(t), ParentState::Guarded) {
-            return false;
-        }
-        match kind {
+        let placed = match kind {
             Membership::GtdList => gtd::has_own_placement(t),
             Membership::Container | Membership::Attribute => true,
-        }
+        };
+        // The parent last: finding it goes through every task.
+        placed && !matches!(self.subtask_parent_state(t), ParentState::Guarded)
     }
 
     /// The task a view predicate of `kind` should look at: container views

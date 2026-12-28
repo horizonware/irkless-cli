@@ -27,10 +27,12 @@ use ratatui::{
 };
 
 use self::rows::RowCtx;
-use super::super::App;
+use super::super::{App, DisplayItem};
+use super::on_screen::OnScreen;
 
 impl App {
-    pub(crate) fn render_tasks(&mut self, f: &mut Frame, area: Rect) {
+    /// Draw the list, and return its rows for the panes that go with it.
+    pub(crate) fn render_tasks(&mut self, f: &mut Frame, area: Rect) -> Vec<DisplayItem> {
         let items = self.get_display_tasks();
 
         let drag_task_id = self
@@ -54,10 +56,14 @@ impl App {
                 )
             );
         let flat_context = self.is_flat_grouped_view();
+        let on_screen = OnScreen::of(&self.task_list.state, items.len(), area);
         let list_items: Vec<ListItem> = items
             .iter()
             .enumerate()
             .map(|(idx, item)| {
+                if !on_screen.may_show(idx) {
+                    return ListItem::new("");
+                }
                 self.render_row(
                     item,
                     &RowCtx {
@@ -139,6 +145,7 @@ impl App {
             self.fill_blank(f, area);
             f.render_stateful_widget(list, area, &mut self.task_list.state);
         }
+        items
     }
 
     /// Paint every cell of `rect` with the app background, clearing stale

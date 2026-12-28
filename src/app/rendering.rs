@@ -16,10 +16,13 @@
 
 mod info;
 mod modals;
+mod on_screen;
 mod overlays;
 mod sidebar;
 mod status_bar;
 mod tasks;
+#[cfg(test)]
+mod tiny_window_tests;
 
 use super::{App, InputMode, MoveTarget, completion_to_circle};
 use crate::core::sanitize::strip_bidi_overrides;
@@ -216,8 +219,8 @@ impl App {
         self.rects.info = main_chunks[2];
 
         self.render_sidebar(f, main_chunks[0]);
-        self.render_tasks(f, main_chunks[1]);
-        self.render_info(f, main_chunks[2]);
+        let rows = self.render_tasks(f, main_chunks[1]);
+        self.render_info(f, main_chunks[2], &rows);
         // Inside the border, above the pane's status bar.
         let mut inner = main_chunks[2].inner(Margin::new(1, 1));
         inner.height = inner.height.saturating_sub(1);
