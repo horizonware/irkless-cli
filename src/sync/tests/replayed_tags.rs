@@ -1,7 +1,7 @@
 //! Undo and redo put a task back as it was, but not with a tag that is gone:
 //! the server would refuse the task, each time it is sent.
 
-use super::new_tags::{act, capture, push, stored, ui};
+use super::new_tags::{THEIRS, act, capture, push, server_tag, stored, ui};
 use super::*;
 use crate::app::{App, PendingMutation};
 use crate::core::workspace::WorkspaceData;
@@ -126,4 +126,29 @@ async fn redo_waits_while_the_tag_it_makes_again_may_be_sent() {
     act(&mut app, &handler, PendingMutation::Redo).await;
     let data = stored(&service);
     assert_eq!((data.tasks.len(), data.tags.len()), (1, 1));
+}
+
+/// Another device had the name first, so its tag took the new one's place
+/// after the snapshot was taken.
+#[tokio::test]
+async fn undoing_a_later_edit_keeps_the_tag_that_took_over() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let (handler, mut app) = ui(&service);
+    capture(&mut app, &handler, "Call Sam #calls").await;
+    let data = stored(&service);
+    let (task, tag) = (data.tasks[0].id.clone(), data.tags[0].id.clone());
+    act(&mut app, &handler, PendingMutation::ToggleFlag(task)).await;
+    remote.upsert_rejects.lock().unwrap().push(tag);
+    remote.full_snapshot.lock().unwrap().tags = vec![server_tag(THEIRS, "Calls")];
+    push(&service).await;
+    remote.rejected_attempts.lock().unwrap().clone_from(&0);
+
+    act(&mut app, &handler, PendingMutation::Undo).await;
+
+    let data = stored(&service);
+    assert!(!data.tasks[0].is_flagged);
+    assert_eq!(data.tasks[0].tags[0].id, THEIRS);
+    assert_eq!(data.tags.len(), 1);
+    sent_all(&service, &remote).await;
 }
