@@ -117,10 +117,21 @@ pub(crate) fn check_shown_data(profile: &ResolvedProfile) -> Result<()> {
         Shown::BelongsTo(owner) => format!("belongs to {}", sanitize_line(&owner)),
         Shown::Unclear => "may be another account's".to_string(),
     };
+    let email = sanitize_line(&email);
+    let way_out = if profile.data_dir.is_symlink() {
+        format!(
+            "{} is a link, so irkless can't set the data aside. Make a separate profile for \
+             {email} with `irkless --new-profile <name>`, and sign in here with the account the \
+             data belongs to (`irkless login`)",
+            shown(&profile.data_dir)
+        )
+    } else {
+        "Run `irkless` once with a connection: it sorts out whose it is, and sets it aside if it \
+         isn't yours"
+            .to_string()
+    };
     anyhow::bail!(
-        "The data on this computer {whose}, but the profile is signed in as {}. Run `irkless` \
-         once with a connection: it sorts out whose it is, and sets it aside if it isn't yours",
-        sanitize_line(&email)
+        "The data on this computer {whose}, but the profile is signed in as {email}. {way_out}"
     )
 }
 

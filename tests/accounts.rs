@@ -497,3 +497,24 @@ fn data_that_only_the_user_can_place_is_set_aside_with_a_way_back() {
     assert!(pc.login("ann").ok);
     assert_eq!(pc.titles(&[]), ["ann on the server"]);
 }
+
+#[test]
+fn a_linked_data_folder_names_a_way_that_works() {
+    let pc = Computer::new();
+    pc.login("ann");
+    pc.titles(&["--sync"]);
+    let real = pc.home.path().join("real");
+    std::fs::rename(pc.data(), &real).unwrap();
+    std::os::unix::fs::symlink(&real, pc.data()).unwrap();
+    pc.login("bob");
+
+    let tasks = pc.run(&["tasks"]);
+
+    assert!(!tasks.ok);
+    for part in ["is a link", "--new-profile", "belongs to ann@example.com"] {
+        assert!(tasks.said.contains(part), "{part}: {}", tasks.said);
+    }
+    pc.run(&["--new-profile", "work", "tasks"]);
+    pc.login("ann");
+    assert_eq!(pc.titles(&[]), ["ann on the server"]);
+}
