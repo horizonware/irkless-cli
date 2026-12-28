@@ -178,6 +178,32 @@ async fn a_drop_from_a_stale_list_changes_only_the_order() {
     assert_eq!(stored.project_id.as_deref(), Some("p9"));
 }
 
+#[tokio::test]
+async fn windows_that_complete_the_last_two_subtasks_complete_the_parent() {
+    let (one, mut app_one, tmp, _rx) = harness();
+    let kids = ["k1", "k2"].map(|id| Task {
+        id: id.into(),
+        title: id.into(),
+        parent_id: Some("t1".into()),
+        ..Task::default()
+    });
+    let store = one.store.lock().await;
+    for kid in &kids {
+        store.add_entity(kid.clone()).unwrap();
+    }
+    drop(store);
+    app_one.data.tasks.extend(kids);
+    let (two, app_two) = another_window(&tmp, &app_one);
+    one.handle_toggle_completion(&app_one.mutation_context(), "k1".into())
+        .await;
+    let last = two
+        .handle_toggle_completion(&app_two.mutation_context(), "k2".into())
+        .await;
+    assert!(store_task(&one).unwrap().is_completed);
+    let shown = last.landed.unwrap().workspace.tasks;
+    assert!(shown.iter().find(|t| t.id == "t1").unwrap().is_completed);
+}
+
 /// The row changes while the form is open, before (`reloaded`) and after this
 /// window took that over; then the form is saved with a new title.
 #[tokio::test]

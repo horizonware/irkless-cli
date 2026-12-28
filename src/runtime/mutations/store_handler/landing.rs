@@ -211,12 +211,6 @@ fn write_own(
         .load_workspace_kinds(kinds)
         .context("Failed to load workspace before persisting mutation")?;
     let (workspace, changes) = (&mut commit.workspace, &mut commit.changes);
-    let mut feedback = None;
-    if mirror {
-        let now = chrono::Utc::now().to_rfc3339();
-        feedback = settle(&before.tasks, workspace, changes, &now).map(Feedback::Notice);
-    }
-
     // `App` has the new rank before the drop is queued (of the carried rows
     // too), so comparing with it doesn't show the rank as changed.
     let always: &[&str] = if commit.is_reorder { &["order"] } else { &[] };
@@ -237,6 +231,18 @@ fn write_own(
     own!(updated_areas, areas);
     own!(updated_tags, tags);
     own!(updated_plans, plans);
+    let mut feedback = None;
+    if mirror {
+        // Judged by the tasks as they are stored with this change in them:
+        // the last open subtask may have been completed elsewhere just now.
+        let mut stored = before.tasks.clone();
+        put_in(&mut stored, changes);
+        let mut shown = std::mem::replace(&mut workspace.tasks, stored);
+        let now = chrono::Utc::now().to_rfc3339();
+        feedback = settle(&before.tasks, workspace, changes, &now).map(Feedback::Notice);
+        put_in(&mut shown, changes);
+        workspace.tasks = shown;
+    }
     if gone > 0 {
         let what = match gone {
             1 => "1 item was".to_string(),
@@ -256,6 +262,21 @@ fn write_own(
         },
         feedback,
     })
+}
+
+/// Make the `changes` to tasks in `tasks`.
+fn put_in(tasks: &mut Vec<Task>, changes: &ChangeSet) {
+    let all = || changes.updated_tasks.iter().chain(&changes.added_tasks);
+    let mut written: HashMap<&str, &Task> = all().map(|t| (t.id(), t)).collect();
+    for task in tasks.iter_mut() {
+        if let Some(written) = written.remove(task.id()) {
+            task.clone_from(written);
+        }
+    }
+    tasks.extend(all().filter(|t| written.contains_key(t.id())).cloned());
+    if !changes.deleted_task_ids.is_empty() {
+        tasks.retain(|task| !changes.deleted_task_ids.contains(&task.id));
+    }
 }
 
 /// Turn each of the `updated` rows into the `stored` one with this window's
