@@ -2,14 +2,15 @@
 
 use super::Client;
 use crate::environment::Environment;
+use crate::file_lock::{Linked, Turn};
 use crate::fs_security::{ensure_private_dir, remove_leftover_temps, replace_private_file};
 use anyhow::{Context, Result};
 use log::warn;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AuthSession {
@@ -133,6 +134,16 @@ impl TokenStore {
         Ok(stored)
     }
 
+    /// Fails if a session could not be stored because of a [`Linked`] lock
+    /// file. To be asked before the server hands one out: it may retire the
+    /// old one, and the user would be left with neither.
+    pub(crate) fn check_can_store(&self, env: &Environment) -> Result<()> {
+        if let Some(token_dir) = self.token_dir()? {
+            Linked::check(&lock_path(&token_dir, env))?;
+        }
+        Ok(())
+    }
+
     /// Sign out on this device: read the stored session, then delete the file
     /// whether or not it could be read. A refresh in another process waits
     /// for the lock and then finds the file gone. Holding out for the lock is
@@ -144,10 +155,8 @@ impl TokenStore {
                 removed: Ok(()),
             });
         };
-        let _lock = lock_auth(&token_dir, env).unwrap_or_else(|e| {
-            warn!("Signing out without the lock: {e:#}");
-            None
-        });
+        let _lock = lock_auth(&token_dir, env)
+            .inspect_err(|e| warn!("Signing out without the lock: {e:#}"));
         Ok(Taken {
             session: load_auth_session_at(&token_dir, env),
             removed: delete_auth_session_at(&token_dir, env),
@@ -178,45 +187,23 @@ impl TokenStore {
 /// only ever locked for a read and a write, never across a network call.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 
-/// Take the lock that makes a check of the auth file and the change that
-/// depends on it one step across processes. Released when the returned file
-/// is dropped. The lock file itself is never deleted: a second one would be a
-/// second lock. `None`: the file can't be opened or this filesystem has no
-/// file locks. Going on is better than refusing to sign in or refresh: all it
-/// risks is overwriting a change another process makes in the instant between
-/// the check and the write.
-fn lock_auth(token_dir: &Path, env: &Environment) -> Result<Option<File>> {
-    let path = token_dir.join(format!("auth.{}.lock", env.label()));
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = match options.open(&path) {
-        Ok(file) => file,
-        Err(e) => {
-            warn!("Going on without the lock {}: {e}", path.display());
-            return Ok(None);
-        }
-    };
-    let deadline = Instant::now() + LOCK_WAIT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(TryLockError::WouldBlock) => {
-                anyhow::bail!(
-                    "another irkless process is holding this profile's sign-in ({}); try again",
-                    path.display()
-                );
-            }
-            Err(TryLockError::Error(e)) => {
-                warn!("No file lock on {}: {e}", path.display());
-                return Ok(None);
-            }
-        }
-    }
+/// The lock that makes a check of the auth file and the change that depends on
+/// it one step across processes. If the file system has no locks this goes on
+/// without: better than refusing to sign in or refresh, all it risks is
+/// overwriting a change another process makes in the instant between the check
+/// and the write.
+fn lock_auth(token_dir: &Path, env: &Environment) -> Result<Turn> {
+    let path = lock_path(token_dir, env);
+    Turn::wait(&path, LOCK_WAIT)?.with_context(|| {
+        format!(
+            "another irkless process is holding this profile's sign-in ({}); try again",
+            path.display()
+        )
+    })
+}
+
+fn lock_path(token_dir: &Path, env: &Environment) -> PathBuf {
+    token_dir.join(format!("auth.{}.lock", env.label()))
 }
 
 fn compare_at(token_dir: &Path, env: &Environment, ours: &AuthSession) -> Result<Stored> {
@@ -424,7 +411,6 @@ mod tests {
         let ours = session("me@example.com", "ours");
         store.save_auth_session(&env, &ours).unwrap();
         let held = lock_auth(dir.path(), &env).unwrap();
-        assert!(held.is_some());
 
         let next = session("me@example.com", "next");
         let err = store.replace_if_current(&env, &ours, &next).unwrap_err();

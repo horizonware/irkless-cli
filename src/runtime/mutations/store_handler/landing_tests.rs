@@ -2,7 +2,7 @@
 
 use super::handler_tests::{harness, store_task};
 use super::*;
-use crate::app::{PendingMutation, ReorderDrop};
+use crate::app::{MoveTarget, PendingMutation, ReorderDrop};
 use crate::core::plans;
 use crate::core::workspace::WorkspaceKinds;
 use crate::runtime::process_next_mutation;
@@ -363,5 +363,142 @@ async fn a_change_from_an_old_row_leaves_the_repeat_rule_alone() {
         assert_eq!(stored.template_id, None);
         let kept = stored.recurrence.map(|r| r.rrule_string);
         assert_eq!(kept.as_deref(), (!stopped).then_some("FREQ=WEEKLY"));
+    }
+}
+
+/// p1 with c in A, p2 in B; c is under p1, or alone.
+fn two_families(c_under: Option<&str>) -> Vec<Task> {
+    let row = |id: &str, order: &str, project: &str| Task {
+        id: id.into(),
+        title: id.into(),
+        order: Some(order.into()),
+        project_id: Some(project.into()),
+        is_anytime: true,
+        ..Task::default()
+    };
+    let child = Task {
+        parent_id: c_under.map(Into::into),
+        ..row("c", "0|c", "a")
+    };
+    vec![row("p1", "0|b", "a"), child, row("p2", "0|m", "b")]
+}
+
+/// `first` in one window, then `second` in another that hasn't seen it. Every
+/// subtask must then be in the project of its parent, where it is shown too.
+async fn in_two_windows(c_under: Option<&str>, first: Step, second: Step) -> Vec<Task> {
+    let (one, mut app_one, tmp, _rx) = harness();
+    let store = one.store.lock().await;
+    store.merge_snapshot(two_families(c_under)).unwrap();
+    drop(store);
+    app_one.data.tasks = two_families(c_under);
+    let projects = ["a", "b", "x"].map(|id| Project {
+        id: id.into(),
+        name: id.into(),
+        ..Project::default()
+    });
+    app_one.data.projects = projects.to_vec();
+    let (two, mut app_two) = another_window(&tmp, &app_one);
+    app_two.data.projects = projects.to_vec();
+    first.run(&one, &mut app_one).await;
+    second.run(&two, &mut app_two).await;
+
+    let tasks = one.store.lock().await.load_workspace().unwrap().tasks;
+    for task in &tasks {
+        let Some(parent) = &task.parent_id else {
+            continue;
+        };
+        let parent = tasks.iter().find(|t| &t.id == parent).unwrap();
+        let what = format!("{first:?}, then {second:?}: {}", task.id);
+        assert_eq!(task.project_id, parent.project_id, "{what}");
+        let shown = app_two.data.tasks.iter().find(|t| t.id == task.id);
+        assert_eq!(shown.unwrap().project_id, task.project_id, "{what}");
+        assert!(!task.is_in_inbox, "{what}");
+    }
+    tasks
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// A drag: under this parent, in the project of it.
+    Nest(&'static str, &'static str),
+    /// A drag out of its parent, into this project.
+    Detach(&'static str),
+    Inbox,
+    Move(&'static str, &'static str),
+}
+
+impl Step {
+    async fn run(self, handler: &StoreHandler, app: &mut App) {
+        let ctx = app.mutation_context();
+        let drag = |parent: Option<&str>, project: &str| TaskReorderPatch {
+            order: "0|p".into(),
+            project_id: Some(project.into()),
+            area_id: None,
+            parent: Some(parent.map(Into::into)),
+            restore_status: None,
+            carried: vec![],
+        };
+        let outcome = match self {
+            Self::Nest(parent, project) => {
+                let patch = drag(Some(parent), project);
+                handler.handle_reorder_task(&ctx, "c".into(), patch).await
+            }
+            Self::Detach(project) => {
+                let patch = drag(None, project);
+                handler.handle_reorder_task(&ctx, "c".into(), patch).await
+            }
+            Self::Inbox => {
+                let to = MoveTarget::Inbox;
+                handler.handle_move_task(&ctx, "c".into(), to).await
+            }
+            Self::Move(id, project) => {
+                let to = MoveTarget::Project(project.into(), project.into(), None);
+                handler.handle_move_task(&ctx, id.into(), to).await
+            }
+        };
+        assert!(outcome.landed.is_some(), "{self:?}");
+        app.apply_outcome(outcome);
+    }
+}
+
+#[tokio::test]
+async fn a_subtask_stays_in_the_project_of_its_parent_whatever_two_windows_do() {
+    let project = |tasks: &[Task], id: &str| {
+        let task = tasks.iter().find(|t| t.id == id).unwrap();
+        (task.parent_id.clone(), task.project_id.clone())
+    };
+    let is = |parent: Option<&str>, id: &str| (parent.map(String::from), Some(id.to_string()));
+    let (nest, detach) = (Step::Nest("p2", "b"), Step::Detach("a"));
+    let (old, new) = (Step::Move("p1", "x"), Step::Move("p2", "x"));
+
+    // From one parent to another, while either of them moves.
+    for (first, second, at) in [(nest, old, "b"), (old, nest, "b"), (nest, new, "x")] {
+        let tasks = in_two_windows(Some("p1"), first, second).await;
+        assert_eq!(project(&tasks, "c"), is(Some("p2"), at));
+    }
+    let tasks = in_two_windows(Some("p1"), new, nest).await;
+    assert_eq!(project(&tasks, "c"), is(Some("p2"), "x"));
+
+    // Out of its parent while that moves; to the Inbox too.
+    let tasks = in_two_windows(Some("p1"), old, detach).await;
+    assert_eq!(project(&tasks, "c").0, None);
+    let tasks = in_two_windows(Some("p1"), detach, old).await;
+    assert_eq!(project(&tasks, "c").0, None);
+    for (first, second) in [(old, Step::Inbox), (Step::Inbox, old)] {
+        let tasks = in_two_windows(Some("p1"), first, second).await;
+        let c = tasks.iter().find(|t| t.id == "c").unwrap();
+        assert!(c.parent_id.is_none());
+        assert_ne!(c.is_in_inbox, c.project_id.is_some(), "{c:?}");
+    }
+
+    // A task of its own put under a parent that moves, or moved itself.
+    for (first, second) in [(nest, new), (new, nest)] {
+        let tasks = in_two_windows(None, first, second).await;
+        assert_eq!(project(&tasks, "c"), is(Some("p2"), "x"));
+    }
+    let own = Step::Move("c", "x");
+    for (first, second) in [(nest, own), (own, nest)] {
+        let tasks = in_two_windows(None, first, second).await;
+        assert_eq!(project(&tasks, "c"), is(Some("p2"), "b"));
     }
 }

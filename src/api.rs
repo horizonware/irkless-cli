@@ -188,6 +188,7 @@ impl Client {
         password: &str,
         env: &Environment,
     ) -> Result<()> {
+        self.token_store.check_can_store(env)?;
         let cognito_resp = self.request_login(email, password).await?;
 
         // Cognito doesn't always hand back a refresh token. When it does,

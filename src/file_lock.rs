@@ -67,6 +67,22 @@ impl std::error::Error for Busy {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Linked(PathBuf);
 
+impl Linked {
+    /// For who must know before there is something to save.
+    pub(crate) fn check(path: &Path) -> Result<(), Self> {
+        if is_link(path) {
+            return Err(Self(path.to_path_buf()));
+        }
+        Ok(())
+    }
+
+    /// Whether this is the lock of the sign-in.
+    pub(crate) fn is_sign_in(&self) -> bool {
+        let name = self.0.file_name().unwrap_or_default();
+        name.to_string_lossy().starts_with("auth.")
+    }
+}
+
 impl std::fmt::Display for Linked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let path = self.0.display();
@@ -307,6 +323,21 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
+    /// [`Self::take`], trying for up to `wait`. `None`: another process kept it.
+    pub(crate) fn wait(path: &Path, wait: Duration) -> Result<Option<Self>, Linked> {
+        let latest = Instant::now() + wait;
+        loop {
+            Linked::check(path)?;
+            if let Some(turn) = Self::take(path) {
+                return Ok(Some(turn));
+            }
+            if Instant::now() >= latest {
+                return Ok(None);
+            }
+            std::thread::sleep(STEP);
+        }
+    }
+
     /// `None`: another process has it, or it is [`Linked`].
     pub(crate) fn take(path: &Path) -> Option<Self> {
         match open_and_lock(path) {
@@ -350,10 +381,11 @@ enum Opened {
     Linked,
 }
 
+fn is_link(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_symlink())
+}
+
 fn open_and_lock(path: &Path) -> io::Result<Opened> {
-    fn is_link(path: &Path) -> bool {
-        path.symlink_metadata().is_ok_and(|meta| meta.is_symlink())
-    }
     if is_link(path) {
         return Ok(Opened::Linked);
     }
