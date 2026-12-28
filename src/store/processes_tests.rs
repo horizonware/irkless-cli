@@ -67,6 +67,7 @@ fn a_child() {
             }
         }
         "account" => use_as(&root, &name),
+        "window" => use_window(&root, &name),
         "hold" => {
             let _held = open(&root).hold().unwrap();
             fs::write(root.join("holding"), "").unwrap();
@@ -155,4 +156,67 @@ fn a_process_that_dies_leaves_no_lock_and_one_that_hangs_is_not_waited_for_long(
     holder.kill().unwrap();
     holder.wait().unwrap();
     assert!(store.add_entity(row("a".to_string())).unwrap());
+}
+
+/// A window that never reloads: it changes one field of the row, and one of
+/// its view settings, over and over.
+fn use_window(root: &Path, field: &str) {
+    use crate::app::mutation_outcome::MutationContext;
+    use crate::config::{WorkspaceState, save_workspace, update_config};
+    use crate::runtime::MutationHandler;
+
+    let handler = crate::runtime::StoreHandler {
+        store: std::sync::Arc::new(tokio::sync::Mutex::new(open(root))),
+        sync_cmd_tx: tokio::sync::mpsc::channel(1).0,
+        client: None,
+    };
+    let old = MutationContext {
+        workspace: WorkspaceData {
+            tasks: vec![row("t".to_string())],
+            ..WorkspaceData::default()
+        },
+        ..MutationContext::default()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = root.join("data/dev");
+    let mut saved = WorkspaceState::default();
+    for n in 1..=ROWS {
+        let (id, value) = ("t".to_string(), n.to_string());
+        let mut state = saved.clone();
+        let outcome = if field == "notes" {
+            state.focus_area_id = Some(value.clone());
+            update_config(&dir, |c| c.undo_max_steps = n).unwrap();
+            runtime.block_on(handler.handle_update_notes(&old, id, value))
+        } else {
+            state.collapsed_areas = vec![value.clone()];
+            update_config(&dir, |c| c.theme_id = value).unwrap();
+            runtime.block_on(handler.handle_toggle_flag(&old, id))
+        };
+        assert!(!outcome.is_failure());
+        save_workspace(&dir, &saved, &state).unwrap();
+        saved = state;
+    }
+}
+
+#[test]
+fn windows_that_change_other_things_at_once_keep_both() {
+    let root = tempfile::TempDir::new().unwrap();
+    let store = open(root.path());
+    store.add_entity(row("t".to_string())).unwrap();
+    all_succeed(vec![
+        child("window", root.path(), "notes"),
+        child("window", root.path(), "flag"),
+    ]);
+    let last = ROWS.to_string();
+    let task = &store.load_workspace().unwrap().tasks[0];
+    assert_eq!(task.notes.as_ref(), Some(&last));
+    assert!(task.is_flagged);
+    let dir = root.path().join("data/dev");
+    let state = crate::config::load_workspace(&dir);
+    assert_eq!(state.focus_area_id.as_ref(), Some(&last));
+    assert_eq!(state.collapsed_areas, [last.clone()]);
+    let config = crate::config::load_config(&dir);
+    assert_eq!((config.undo_max_steps, config.theme_id), (ROWS, last));
 }

@@ -168,9 +168,25 @@ impl OwnerGuard {
         Err(OtherOwner.into())
     }
 
+    fn looks_ours(&self) -> bool {
+        !self.0.lost.load(Ordering::Relaxed)
+            && read_state(&self.0.data_dir).is_ok_and(|state| {
+                match (self.owner(), state.and_then(|state| state.owner)) {
+                    (Some(ours), Some(owner)) => owner == ours,
+                    (ours, None) => ours.is_none(),
+                    (None, Some(_)) => false,
+                }
+            })
+    }
+
     /// Never waits for another process: while one uses the files, this is what
     /// the last look said.
     pub(crate) fn is_lost(&self) -> bool {
+        // Usually a look without the lock will do. An idle window looks every
+        // two seconds, and each time the lock is taken, its file is dated.
+        if self.looks_ours() {
+            return false;
+        }
         let Ok(Some(_held)) = self.0.files.hold_now() else {
             return self.0.lost.load(Ordering::Relaxed);
         };

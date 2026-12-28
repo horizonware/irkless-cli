@@ -280,8 +280,8 @@ them. A change made in one shows up in the others after a moment. If two windows
 different things about a task, both changes stay; if they change the same thing, the later
 one counts. Undoing a change puts the whole task back as it was before that change.
 
-Versions up to 0.2.1 don't know that others are there, so while one of those is open a
-change can still get lost now and then. Update and restart all of them.
+Older versions of irkless don't know that others are there, so while one of those is open a
+change can still get lost now and then. After an update, restart all your windows.
 
 If a window says that another one doesn't let go of the files, that one hangs: close it and
 try again.

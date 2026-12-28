@@ -13,10 +13,18 @@ fn another(tmp: &TempDir, remote: &Arc<MockRemote>) -> SyncService {
     SyncService::new(Arc::new(Mutex::new(store)), remote.clone())
 }
 
-/// Give `work` time to get to a request that hangs.
-async fn start(work: std::pin::Pin<&mut impl Future>) {
-    let begun = tokio::time::timeout(Duration::from_millis(100), work).await;
-    assert!(begun.is_err(), "the server doesn't answer");
+/// Run `work` until it waits for a request that hangs.
+async fn start(remote: &MockRemote, work: std::pin::Pin<&mut impl Future>) {
+    let hangs = async {
+        while *remote.upsert_hung.lock().unwrap() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        _ = work => panic!("the server doesn't answer"),
+        () = hangs => {}
+        () = tokio::time::sleep(Duration::from_secs(20)) => panic!("sent nothing"),
+    }
 }
 
 #[tokio::test]
@@ -33,7 +41,7 @@ async fn one_process_at_a_time_syncs_and_sends_the_changes_of_both() {
     *remote.upsert_hangs.lock().unwrap() = true;
     {
         let mut cycle = std::pin::pin!(one.sync_cycle(&tx));
-        start(cycle.as_mut()).await;
+        start(&remote, cycle.as_mut()).await;
         add(&two, OTHER_ID).await;
         let sent = remote.attempts.lock().unwrap().len();
         two.sync_cycle(&tx).await;
@@ -76,11 +84,11 @@ async fn the_last_push_waits_for_the_turn_but_not_for_ever() {
         .unwrap();
     let turn = one.turn().await.unwrap();
     let (tx, _rx) = mpsc::channel(8);
-    let soon = || tokio::time::Instant::now() + Duration::from_millis(150);
-    two.final_push(&tx, soon()).await;
+    let within = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+    two.final_push(&tx, within(150)).await;
     assert_eq!(two.store.lock().await.count_needing_sync(), 1, "kept");
     drop(turn);
-    two.final_push(&tx, soon()).await;
+    two.final_push(&tx, within(20_000)).await;
     assert_eq!(two.store.lock().await.count_needing_sync(), 0);
 }
 
@@ -111,7 +119,7 @@ async fn an_undo_waits_for_another_process_that_is_sending_the_row() {
     *remote.upsert_hangs.lock().unwrap() = true;
     {
         let mut push = std::pin::pin!(one.push_changes(&tx));
-        start(push.as_mut()).await;
+        start(&remote, push.as_mut()).await;
         act(&mut app, PendingMutation::Undo).await;
         assert!(app.data.tasks[0].is_flagged, "put off");
         assert!(app.has_pending_mutations(), "tried again later");

@@ -128,6 +128,13 @@ impl MutationOutcome {
         }
     }
 
+    /// Say how it went, unless there is something the user must know instead.
+    pub(crate) fn say(&mut self, feedback: Feedback) {
+        if !matches!(self.feedback, Some(Feedback::Gone(_))) {
+            self.feedback = Some(feedback);
+        }
+    }
+
     /// Whether a local write failed (callers skip their success feedback).
     pub(crate) fn is_failure(&self) -> bool {
         matches!(

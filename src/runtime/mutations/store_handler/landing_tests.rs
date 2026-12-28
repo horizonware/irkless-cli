@@ -1,6 +1,7 @@
 //! Two windows on one store: neither writes back its old copy of a row.
 
 use super::handler_tests::{harness, store_task};
+use super::landing::MOVED;
 use super::*;
 use tempfile::TempDir;
 
@@ -97,4 +98,71 @@ async fn an_undo_puts_back_what_was_stored_before_the_change() {
     let stored = store_task(&one).unwrap();
     assert!(!stored.is_flagged);
     assert_eq!(stored.notes.as_deref(), Some("read me"));
+}
+
+#[test]
+fn the_fields_of_a_move_are_named_as_they_are_stored() {
+    let moved = Task {
+        id: "t".into(),
+        order: Some("0|k".into()),
+        parent_id: Some("p".into()),
+        project_id: Some("p".into()),
+        project_name: Some("P".into()),
+        area_id: Some("a".into()),
+        area_name: Some("A".into()),
+        ..Task::default()
+    };
+    let stored = serde_json::to_value(&moved).unwrap();
+    for field in MOVED {
+        assert!(stored.get(field).is_some(), "{field}");
+    }
+}
+
+#[tokio::test]
+async fn a_task_dropped_elsewhere_lands_there_whole() {
+    let (one, app_one, tmp, _rx) = harness();
+    let (two, mut app_two) = another_window(&tmp, &app_one);
+    one.handle_update_notes(&app_one.mutation_context(), "t1".into(), "read me".into())
+        .await;
+    let drop = async |app: &mut App, parent: Option<&str>, project: Option<&str>, today: bool| {
+        let shown = &mut app.data.tasks[0];
+        shown.order = Some("0|m".into());
+        shown.project_id = project.map(Into::into);
+        shown.parent_id = parent.map(Into::into);
+        shown.is_in_today = today;
+        let patch = TaskReorderPatch {
+            order: "0|m".into(),
+            project_id: project.map(Into::into),
+            area_id: None,
+            parent: Some(parent.map(Into::into)),
+            restore_status: today.then_some(crate::core::gtd::GtdStatus::Today),
+            carried: vec![],
+        };
+        let outcome = two
+            .handle_reorder_task(&app.mutation_context(), "t1".into(), patch)
+            .await;
+        app.apply_outcome(outcome);
+        store_task(&two).unwrap()
+    };
+    let nested = drop(&mut app_two, Some("p1"), None, false).await;
+    assert_eq!(nested.parent_id.as_deref(), Some("p1"));
+    let detached = drop(&mut app_two, None, Some("x"), true).await;
+    assert_eq!(detached.parent_id, None);
+    assert_eq!(detached.project_id.as_deref(), Some("x"));
+    assert!(detached.is_in_today);
+    assert_eq!(detached.notes.as_deref(), Some("read me"));
+}
+
+#[tokio::test]
+async fn words_of_success_do_not_hide_that_the_row_is_gone() {
+    let (one, app_one, tmp, _rx) = harness();
+    let (two, _) = another_window(&tmp, &app_one);
+    let store = one.store.lock().await;
+    store.remove_entity::<Task>("t1").unwrap();
+    drop(store);
+    let moved = two
+        .handle_trash_task(&app_one.mutation_context(), "t1".into())
+        .await;
+    let said = moved.feedback.unwrap().text();
+    assert!(said.contains("deleted meanwhile"), "{said}");
 }

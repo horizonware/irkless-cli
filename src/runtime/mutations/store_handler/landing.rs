@@ -26,7 +26,7 @@ use crate::undo;
 
 /// The fields a move writes. `App` has them already by then, so comparing
 /// with it doesn't show them as changed.
-const MOVED: [&str; 12] = [
+pub(super) const MOVED: [&str; 12] = [
     "order",
     "parentId",
     "projectId",
@@ -45,7 +45,7 @@ const MOVED: [&str; 12] = [
 struct Written {
     record: UndoRecord,
     /// What to tell the user besides.
-    notes: Vec<String>,
+    feedback: Option<Feedback>,
 }
 
 impl StoreHandler {
@@ -80,7 +80,7 @@ impl StoreHandler {
             let store = self.store.lock().await;
             write_own(&store, &ctx.workspace, &mut commit, mirror)
         };
-        let Written { record, notes } = match written {
+        let Written { record, feedback } = match written {
             Ok(written) => written,
             Err(e) => return MutationOutcome::save_failed(&e),
         };
@@ -91,7 +91,7 @@ impl StoreHandler {
                 rebuild_sidebar: commit.rebuild_sidebar,
             }),
             undo: (commit.record_undo && !record.ops.is_empty()).then_some(record),
-            feedback: (!notes.is_empty()).then(|| Feedback::Notice(notes.join(" · "))),
+            feedback,
             ..MutationOutcome::default()
         }
     }
@@ -228,10 +228,10 @@ fn write_own(
         .load_workspace_kinds(kinds)
         .context("Failed to load workspace before persisting mutation")?;
     let (workspace, changes) = (&mut commit.workspace, &mut commit.changes);
-    let mut notes = Vec::new();
+    let mut feedback = None;
     if mirror {
         let now = chrono::Utc::now().to_rfc3339();
-        notes.extend(settle(&before.tasks, workspace, changes, &now));
+        feedback = settle(&before.tasks, workspace, changes, &now).map(Feedback::Notice);
     }
 
     let always: &[&str] = if commit.is_reorder { &MOVED } else { &[] };
@@ -257,9 +257,9 @@ fn write_own(
             1 => "1 item was".to_string(),
             n => format!("{n} items were"),
         };
-        notes.push(format!(
+        feedback = Some(Feedback::Gone(format!(
             "{what} deleted meanwhile in another window or on another device, so not changed"
-        ));
+        )));
     }
 
     let ops = undo::ops_from_changeset(&before, changes, commit.is_reorder);
@@ -269,7 +269,7 @@ fn write_own(
             label: commit.label.to_string(),
             ops,
         },
-        notes,
+        feedback,
     })
 }
 

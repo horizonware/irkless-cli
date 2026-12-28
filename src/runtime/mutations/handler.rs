@@ -302,7 +302,7 @@ pub(crate) trait MutationHandler {
             .await;
         if !outcome.is_failure() {
             outcome.effects.push(UiEffect::SelectTask(id));
-            outcome.feedback = Some(feedback);
+            outcome.say(feedback);
         }
         outcome
     }
@@ -598,7 +598,7 @@ pub(crate) trait MutationHandler {
 /// (then the save-failed words stay).
 fn with_success(mut outcome: MutationOutcome, feedback: Feedback) -> MutationOutcome {
     if !outcome.is_failure() {
-        outcome.feedback = Some(feedback);
+        outcome.say(feedback);
     }
     outcome
 }
@@ -642,10 +642,9 @@ pub(super) async fn write_plans<H: MutationHandler + ?Sized>(
     };
     // The write's own words only when it landed (a failure says so).
     if !outcome.is_failure()
-        && outcome.feedback.is_none()
         && let Some(text) = write.feedback
     {
-        outcome.feedback = Some(Feedback::Notice(text));
+        outcome.say(Feedback::Notice(text));
     }
     outcome
 }
