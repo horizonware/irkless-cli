@@ -11,11 +11,12 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::{Modifier, Style},
-    widgets::ListItem,
+    widgets::{ListItem, ListState},
 };
 use unicode_width::UnicodeWidthStr;
 
 use super::super::{App, SidebarItem, SidebarView};
+use super::on_screen::OnScreen;
 use crate::core::tag_tree::TagTree;
 use crate::models::Tag;
 
@@ -26,14 +27,29 @@ impl App {
             _ => &[],
         };
         let tree = TagTree::new(tags);
+        // The Forecast's calendar is one row of many lines, so every row counts
+        // there; its list is short.
+        let one_line_rows = self.sidebar.view != SidebarView::Forecast;
+        let state = self.sidebar_list_state();
+        let on_screen = OnScreen::of(&state, self.sidebar.items.len(), area);
         let items: Vec<ListItem> = self
             .sidebar
             .items
             .iter()
             .enumerate()
-            .map(|(i, item)| self.sidebar_row(i, item, area.width, &tree))
+            .map(|(i, item)| {
+                if one_line_rows && !on_screen.may_show(i) {
+                    return ListItem::new("");
+                }
+                self.sidebar_row(i, item, area.width, &tree)
+            })
             .collect();
         self.draw_sidebar_chrome(f, area, items);
+    }
+
+    /// The list widget's own state, new each frame: the index is ours.
+    fn sidebar_list_state(&self) -> ListState {
+        ListState::default().with_selected(Some(self.sidebar.index))
     }
 
     /// One row: the special layouts get first refusal, in the order they were
