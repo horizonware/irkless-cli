@@ -21,6 +21,10 @@ pub(crate) struct SyncData {
     /// push. `Some(_)`, even empty, enables plans.
     pub plans: Option<Vec<Plan>>,
     pub server_time: Option<String>,
+    /// A delta cut off at the server's cap: the rest is asked for from
+    /// `next_since`.
+    pub truncated: bool,
+    pub next_since: Option<String>,
     /// The keys every full snapshot carries that this payload didn't.
     pub missing: Vec<&'static str>,
 }
@@ -43,6 +47,10 @@ struct RawSyncData {
     plans: Option<Vec<Plan>>,
     #[serde(default)]
     server_time: Option<String>,
+    #[serde(default)]
+    truncated: bool,
+    #[serde(default)]
+    next_since: Option<String>,
 }
 
 /// A key that is there must hold a list: `null` is an error, not "absent".
@@ -74,6 +82,8 @@ impl From<RawSyncData> for SyncData {
             collections: raw.collections,
             plans: raw.plans,
             server_time: raw.server_time,
+            truncated: raw.truncated,
+            next_since: raw.next_since,
             missing,
         }
     }
@@ -215,6 +225,18 @@ mod tests {
             assert!(err.contains(key), "{err}");
         }
         assert!(parse(&serde_json::json!({})).require_full().is_err());
+    }
+
+    #[test]
+    fn a_cut_off_delta_says_where_to_go_on() {
+        let cut: SyncData = serde_json::from_value(serde_json::json!({
+            "tasks": [], "truncated": true, "nextSince": "2026-01-01T00:00:00+00:00"
+        }))
+        .unwrap();
+        assert!(cut.truncated);
+        assert_eq!(cut.next_since.as_deref(), Some("2026-01-01T00:00:00+00:00"));
+        let whole: SyncData = serde_json::from_value(serde_json::json!({"tasks": []})).unwrap();
+        assert!(!whole.truncated && whole.next_since.is_none());
     }
 
     #[test]
