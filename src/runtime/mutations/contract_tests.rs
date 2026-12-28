@@ -224,6 +224,7 @@ async fn undo_agrees() {
     let mut after = ctx.clone();
     after.workspace = flagged.landed.expect("landed").workspace;
     let request = || HistoryRequest {
+        may_wait_elsewhere: true,
         dir: Direction::Undo,
         view: "inbox".to_string(),
         entry: UndoEntry {

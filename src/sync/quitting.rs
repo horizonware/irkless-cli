@@ -9,9 +9,11 @@ use super::{SyncCommand, SyncEvent, SyncService, until};
 /// How long the sync may go on once the app has stopped taking input: the
 /// cycle that is running, if any, and the final push together, and the rest of
 /// a sign-in renewal at most. What isn't sent by then goes the next time.
-/// Before that, the app waits for its queued changes. Each wait for a push is
-/// bounded (`PushGate`), but there can be several: up to a request's time limit
-/// for roughly every 20 entries queued, as a pass holds off for two seconds only.
+/// Before that, the app waits for its queued changes. Each wait for a push of
+/// this process is bounded (`PushGate`), but there can be several: up to a
+/// request's time limit for roughly every 20 entries queued, as a pass holds
+/// off for two seconds only. A push of another process may never end, when
+/// that is stopped: an undo gives up waiting for it (`WaitElsewhere`).
 pub(super) const QUIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How a cycle that listened for commands ended.

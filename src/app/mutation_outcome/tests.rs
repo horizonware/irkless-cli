@@ -169,6 +169,7 @@ fn a_deferred_undo_cools_down_and_requeues_without_touching_history() {
 
     app.apply_outcome(MutationOutcome {
         deferred: Some(Deferred {
+            elsewhere: false,
             retry_after: std::time::Duration::from_millis(300),
             dir: Direction::Undo,
         }),

@@ -317,7 +317,9 @@ impl MutationHandler for MockHandler {
         ctx: &MutationContext,
         request: HistoryRequest,
     ) -> MutationOutcome {
-        let HistoryRequest { dir, view, entry } = request;
+        let HistoryRequest {
+            dir, view, entry, ..
+        } = request;
         let mut workspace = ctx.workspace.clone();
         crate::undo::apply_to_workspace(&mut workspace, &entry, dir);
         let feedback = match dir {
