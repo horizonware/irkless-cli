@@ -553,6 +553,7 @@ async fn save_collection_creates_dirty_store_entry_and_updates_app() {
             &app.mutation_context(),
             app::CollectionSaveData {
                 editing_id: None,
+                opened: None,
                 name: "Focus".to_string(),
                 match_logic: "any".to_string(),
                 filter_rules: serde_json::json!({"rules": [
@@ -600,6 +601,7 @@ async fn save_collection_edit_updates_store_and_preserves_icon_and_order() {
             &app.mutation_context(),
             app::CollectionSaveData {
                 editing_id: Some("c1".to_string()),
+                opened: None,
                 name: "New name".to_string(),
                 match_logic: "any".to_string(),
                 filter_rules: serde_json::json!({"rules": [

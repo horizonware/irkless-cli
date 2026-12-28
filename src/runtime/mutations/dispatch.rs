@@ -141,23 +141,35 @@ pub(crate) async fn process_next_mutation_in(
                     .await,
             );
         }
-        PendingMutation::EditProject(id, patch) => {
+        PendingMutation::EditProject(id, edit) => {
+            let patch = edit.onto(app.data.projects.iter().find(|row| row.id == id));
             app.apply_outcome(
                 handler
                     .handle_edit_project(&app.mutation_context(), id, patch)
                     .await,
             );
         }
-        PendingMutation::EditArea(id, patch) => app.apply_outcome(
-            handler
-                .handle_edit_area(&app.mutation_context(), id, patch)
-                .await,
-        ),
-        PendingMutation::SaveTag(id, patch) => app.apply_outcome(
-            handler
-                .handle_save_tag(&app.mutation_context(), id, patch)
-                .await,
-        ),
+        PendingMutation::EditArea(id, edit) => {
+            let patch = edit.onto(app.data.areas.iter().find(|row| row.id == id));
+            app.apply_outcome(
+                handler
+                    .handle_edit_area(&app.mutation_context(), id, patch)
+                    .await,
+            );
+        }
+        PendingMutation::SaveTag(id, edit) => {
+            let row = app
+                .data
+                .tags
+                .iter()
+                .find(|row| Some(&row.id) == id.as_ref());
+            let patch = edit.onto(row);
+            app.apply_outcome(
+                handler
+                    .handle_save_tag(&app.mutation_context(), id, patch)
+                    .await,
+            );
+        }
         PendingMutation::DeleteTag(id) => {
             app.apply_outcome(handler.handle_delete_tag(&app.mutation_context(), id).await)
         }

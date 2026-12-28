@@ -48,6 +48,7 @@ impl App {
             location_filtered: (0..self.move_modal.items.len()).collect(),
             location_selected: 0,
             editing_task_id: None,
+            opened: None,
             sibling_of: None,
             completion_independent: None,
             follow_up: Some(crate::app::forms::follow_up::FollowUpState::for_task(None)),

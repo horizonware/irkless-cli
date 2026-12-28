@@ -19,6 +19,8 @@ pub(crate) enum AreaFormField {
 #[derive(Clone)]
 pub(crate) struct AreaFormState {
     pub area_id: String,
+    /// What it held when it was opened.
+    pub opened: Option<AreaEditPatch>,
     pub field: AreaFormField,
     pub name: LineField,
     pub notes_state: EditorState,
@@ -29,8 +31,9 @@ pub(crate) struct AreaFormState {
 
 impl AreaFormState {
     pub(crate) fn from_area(area: &Area) -> Self {
-        Self {
+        let mut form = Self {
             area_id: area.id.clone(),
+            opened: None,
             field: AreaFormField::Name,
             name: LineField::new(area.name.clone()),
             notes_state: EditorState::new(edtui::Lines::from(
@@ -38,7 +41,9 @@ impl AreaFormState {
             )),
             notes_handler: EditorEventHandler::default(),
             error: None,
-        }
+        };
+        form.opened = form.to_patch().ok();
+        form
     }
 
     /// Two fields, so next and previous are the same move.

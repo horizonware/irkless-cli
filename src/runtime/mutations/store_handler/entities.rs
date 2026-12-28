@@ -125,9 +125,16 @@ impl StoreHandler {
             let updated = Self::log_store_result(
                 "update collection locally",
                 store.update_entity::<Collection>(id, |c| {
-                    c.name = data.name.clone();
-                    c.match_logic = Some(data.match_logic.clone());
-                    c.filter_rules = Some(data.filter_rules.clone());
+                    let opened = data.opened.as_deref();
+                    if opened.is_none_or(|opened| opened.name != data.name) {
+                        c.name = data.name.clone();
+                    }
+                    if opened.is_none_or(|opened| opened.match_logic != data.match_logic) {
+                        c.match_logic = Some(data.match_logic.clone());
+                    }
+                    if opened.is_none_or(|opened| opened.filter_rules != data.filter_rules) {
+                        c.filter_rules = Some(data.filter_rules.clone());
+                    }
                     c.updated_at = Some(now.clone());
                 }),
             );

@@ -6,6 +6,7 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 
 use super::ChangeSet;
+use super::form_edit::{FormPatch, keep_untouched};
 use crate::core::month::is_storable;
 use crate::models::{Area, Project};
 
@@ -18,8 +19,31 @@ pub(crate) struct ProjectEditPatch {
     pub is_someday_maybe: bool,
     pub start_date: Option<String>,
     pub due_date: Option<String>,
-    pub review_interval: i32,
+    /// `None`: never set, and stays so.
+    pub review_interval: Option<i32>,
     pub area_id: Option<String>,
+}
+
+impl FormPatch for ProjectEditPatch {
+    type Row = Project;
+
+    fn of(project: &Project) -> Self {
+        Self {
+            name: project.name.clone(),
+            notes: project.notes.clone(),
+            is_flagged: project.is_flagged,
+            is_someday_maybe: project.is_someday_maybe,
+            start_date: date_part(project.start_date.as_deref()),
+            due_date: date_part(project.due_date.as_deref()),
+            review_interval: project.review_interval,
+            area_id: project.area_id.clone(),
+        }
+    }
+
+    fn keep_untouched(&mut self, opened: &Self, now: Self) {
+        keep_untouched!(self, opened, now: name, notes, is_flagged, is_someday_maybe, start_date,
+            due_date, review_interval, area_id);
+    }
 }
 
 /// Applies the form to the project. An unchanged form writes nothing.
@@ -54,13 +78,15 @@ pub(crate) fn edit_project(
     if date_part(project.due_date.as_deref()) != patch.due_date {
         project.due_date = patch.due_date;
     }
-    if project.review_interval != Some(patch.review_interval) {
-        project.review_interval = Some(patch.review_interval);
+    if let Some(interval) = patch.review_interval
+        && project.review_interval != Some(interval)
+    {
+        project.review_interval = Some(interval);
         project.next_review_date = project
             .last_reviewed_at
             .as_deref()
             .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-            .and_then(|at| next_review_date(at, patch.review_interval));
+            .and_then(|at| next_review_date(at, interval));
     }
     if project.area_id != patch.area_id {
         // Area changes never write rank (lexorank rule 8).
@@ -88,6 +114,21 @@ pub(crate) fn edit_project(
 pub(crate) struct AreaEditPatch {
     pub name: String,
     pub notes: Option<String>,
+}
+
+impl FormPatch for AreaEditPatch {
+    type Row = Area;
+
+    fn of(area: &Area) -> Self {
+        Self {
+            name: area.name.clone(),
+            notes: area.notes.clone(),
+        }
+    }
+
+    fn keep_untouched(&mut self, opened: &Self, now: Self) {
+        keep_untouched!(self, opened, now: name, notes);
+    }
 }
 
 /// Applies the area form. A blank name or an unchanged form writes nothing.
@@ -185,7 +226,7 @@ mod tests {
             is_someday_maybe: p.is_someday_maybe,
             start_date: date_part(p.start_date.as_deref()),
             due_date: date_part(p.due_date.as_deref()),
-            review_interval: p.review_interval.unwrap_or(14),
+            review_interval: p.review_interval.or(Some(14)),
             area_id: p.area_id.clone(),
         }
     }
@@ -343,7 +384,7 @@ mod tests {
             ..web_project()
         }];
         let mut patch = patch_of(&projects[0]);
-        patch.review_interval = 30;
+        patch.review_interval = Some(30);
         let changes = edit_project(&mut projects, &[], "p1", patch, now());
         let edited = &changes.updated_projects[0];
         assert_eq!(edited.review_interval, Some(30));
@@ -365,7 +406,7 @@ mod tests {
         for days in [i32::MAX, i32::MIN, 4_000_000] {
             let mut projects = vec![reviewed.clone()];
             let mut patch = patch_of(&projects[0]);
-            patch.review_interval = days;
+            patch.review_interval = Some(days);
             edit_project(&mut projects, &[], "p1", patch, now());
             assert_eq!(projects[0].next_review_date, None, "{days}");
 

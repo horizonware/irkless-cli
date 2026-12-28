@@ -5,6 +5,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::nav::list_nav::next_row;
 use crate::app::{App, InputMode, PendingMutation};
+use crate::core::commands::same_changes;
 use crate::models::Tag;
 
 /// The tags whose name contains `search`, case-insensitively: the picker's
@@ -42,10 +43,15 @@ impl App {
                     ));
                 }
             }
-            None => self.enqueue_mutation(PendingMutation::UpdateTaskTags(
-                picker.task_id,
-                picker.current_tags,
-            )),
+            None => {
+                // The task may have been given other tags meanwhile.
+                let task = self.data.tasks.iter().find(|t| t.id == picker.task_id);
+                let now = task.map_or(&picker.opened_tags, |task| &task.tags);
+                let id = |tag: &crate::models::Tag| tag.id.clone();
+                let tags = same_changes(&picker.opened_tags, &picker.current_tags, now, id);
+                let tags = tags.unwrap_or_else(|| now.clone());
+                self.enqueue_mutation(PendingMutation::UpdateTaskTags(picker.task_id, tags));
+            }
         }
     }
 
@@ -140,6 +146,7 @@ mod tests {
             filtered_tags: app.data.tags.clone(),
             selected_index: 0,
             current_tags: vec![],
+            opened_tags: Vec::new(),
         });
         app
     }

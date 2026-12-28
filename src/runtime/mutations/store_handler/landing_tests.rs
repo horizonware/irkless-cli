@@ -3,6 +3,8 @@
 use super::handler_tests::{harness, store_task};
 use super::landing::MOVED;
 use super::*;
+use crate::app::PendingMutation;
+use crate::runtime::process_next_mutation;
 use tempfile::TempDir;
 
 /// Another window on the store in `dir`, showing what `app` shows.
@@ -165,4 +167,32 @@ async fn words_of_success_do_not_hide_that_the_row_is_gone() {
         .await;
     let said = moved.feedback.unwrap().text();
     assert!(said.contains("deleted meanwhile"), "{said}");
+}
+
+/// The row changes while the form is open, before (`reloaded`) and after this
+/// window took that over; then the form is saved with a new title.
+#[tokio::test]
+async fn a_form_saves_only_what_was_changed_in_it() {
+    let (one, app_one, tmp, _rx) = harness();
+    let (two, mut app_two) = another_window(&tmp, &app_one);
+    for reloaded in [false, true] {
+        let mut form = app::TaskFormState::to_edit(&app_two.data.tasks[0], vec![], 0);
+        form.title = format!("Renamed {reloaded}");
+        let store = one.store.lock().await;
+        let changed = store.update_entity::<Task>("t1", |t| {
+            t.is_flagged = !reloaded;
+            t.notes = Some(format!("read {reloaded}"));
+        });
+        changed.unwrap();
+        drop(store);
+        if reloaded {
+            app_two.data.tasks = vec![store_task(&one).unwrap()];
+        }
+        app_two.enqueue_mutation(PendingMutation::EditTask(form));
+        process_next_mutation(&mut app_two, &two).await;
+        let stored = store_task(&one).unwrap();
+        assert_eq!(stored.title, format!("Renamed {reloaded}"));
+        assert_eq!(stored.is_flagged, !reloaded);
+        assert_eq!(stored.notes, Some(format!("read {reloaded}")));
+    }
 }

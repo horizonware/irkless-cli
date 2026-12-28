@@ -14,6 +14,7 @@ use crate::models::{Area, Project, Tag, Task};
 mod bulk;
 mod completion;
 mod conversion;
+mod form_edit;
 mod headers;
 mod hierarchy;
 mod logbook;
@@ -30,6 +31,7 @@ pub(crate) use completion::{
 pub(crate) use conversion::{
     ConversionIds, demote_project, demote_refusal, promote_refusal, promote_task,
 };
+pub(crate) use form_edit::{FormEdit, same_changes};
 pub(crate) use headers::delete_header;
 pub(crate) use hierarchy::{edit_task, move_task, set_gtd_flag};
 pub(crate) use logbook::{

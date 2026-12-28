@@ -84,6 +84,8 @@ impl LineField {
 #[derive(Clone)]
 pub(crate) struct ProjectFormState {
     pub project_id: String,
+    /// What it held when it was opened.
+    pub opened: Option<ProjectEditPatch>,
     pub field: ProjectFormField,
     pub name: LineField,
     pub notes_state: EditorState,
@@ -108,8 +110,9 @@ impl ProjectFormState {
             .iter()
             .position(|(id, _)| *id == project.area_id)
             .unwrap_or(0);
-        Self {
+        let mut form = Self {
             project_id: project.id.clone(),
+            opened: None,
             field: ProjectFormField::Name,
             name: LineField::new(project.name.clone()),
             notes_state: EditorState::new(edtui::Lines::from(
@@ -126,7 +129,10 @@ impl ProjectFormState {
             areas: options,
             area_index,
             error: None,
-        }
+        };
+        // The dates are absolute here, so any day will do.
+        form.opened = form.to_patch(NaiveDate::default()).ok();
+        form
     }
 
     pub(crate) fn next_field(&mut self) {
@@ -218,7 +224,7 @@ impl ProjectFormState {
             is_someday_maybe: self.someday,
             start_date,
             due_date,
-            review_interval,
+            review_interval: Some(review_interval),
             area_id: self
                 .areas
                 .get(self.area_index)
@@ -306,7 +312,7 @@ mod tests {
         assert_eq!(patch.name, "Website");
         assert_eq!(patch.due_date.as_deref(), Some("2026-11-07"));
         assert_eq!(patch.start_date, None);
-        assert_eq!(patch.review_interval, 7);
+        assert_eq!(patch.review_interval, Some(7));
         assert_eq!(patch.area_id.as_deref(), Some("a2"));
     }
 

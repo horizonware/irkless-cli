@@ -21,14 +21,12 @@ impl App {
                 if let Some(task_idx) = self.task_list.state.selected() {
                     let items = self.get_grouped_tasks();
                     if let Some(DisplayItem::Task(task)) = items.get(task_idx) {
-                        let notes: String = self
-                            .info
-                            .notes_state
-                            .lines
-                            .flatten(&Some('\n'))
-                            .iter()
-                            .collect();
-                        self.enqueue_mutation(PendingMutation::UpdateNotes(task.id.clone(), notes));
+                        let notes = self.info.notes_text();
+                        // Unchanged, they may still have been changed elsewhere.
+                        if self.info.notes_opened.take().as_ref() != Some(&notes) {
+                            let id = task.id.clone();
+                            self.enqueue_mutation(PendingMutation::UpdateNotes(id, notes));
+                        }
                     }
                 }
                 self.input_mode = InputMode::Normal;
@@ -98,6 +96,14 @@ mod tests {
         assert!(matches!(app.input_mode, InputMode::Normal));
         let m = app.take_next_mutation().expect("UpdateNotes queued");
         assert!(matches!(m, PendingMutation::UpdateNotes(ref id, _) if id == "t1"));
+    }
+
+    #[test]
+    fn notes_left_as_they_were_are_not_saved() {
+        let mut app = notes_app();
+        app.info.notes_opened = Some(app.info.notes_text());
+        app.handle_editing_notes_key(key(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(app.take_next_mutation().is_none());
     }
 
     #[test]

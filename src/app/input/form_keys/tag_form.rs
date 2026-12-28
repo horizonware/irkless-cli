@@ -7,6 +7,7 @@ use crate::app::{
     App, ConfirmDeleteState, DeleteTarget, InputMode, PendingMutation, SidebarItem, SidebarView,
     TagFormField, TagFormState,
 };
+use crate::core::commands::FormEdit;
 
 impl App {
     /// Opens the form for an existing tag.
@@ -89,10 +90,11 @@ impl App {
             return;
         };
         match form.to_patch(&self.data.tags) {
-            Ok(patch) => {
+            Ok(saved) => {
                 let id = form.tag_id.clone();
+                let opened = form.opened.take();
                 self.close_tag_form();
-                self.enqueue_mutation(PendingMutation::SaveTag(id, patch));
+                self.enqueue_mutation(PendingMutation::SaveTag(id, FormEdit { saved, opened }));
             }
             Err((field, reason)) => {
                 form.field = field;
@@ -171,9 +173,10 @@ mod tests {
         type_text(&mut app, "Casa");
         app.handle_key(key(KeyCode::Enter));
         assert!(matches!(app.input_mode, InputMode::Normal));
-        let Some(PendingMutation::SaveTag(Some(id), patch)) = app.take_next_mutation() else {
+        let Some(PendingMutation::SaveTag(Some(id), edit)) = app.take_next_mutation() else {
             panic!("one SaveTag");
         };
+        let patch = edit.saved;
         assert!(!app.has_pending_mutations());
         assert_eq!((id.as_str(), patch.name.as_str()), ("home", "Casa"));
     }
@@ -190,9 +193,10 @@ mod tests {
         app.handle_key(key(KeyCode::Tab)); // parent
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
-        let Some(PendingMutation::SaveTag(_, patch)) = app.take_next_mutation() else {
+        let Some(PendingMutation::SaveTag(_, edit)) = app.take_next_mutation() else {
             panic!("one SaveTag");
         };
+        let patch = edit.saved;
         assert_eq!(patch.custom_color.as_deref(), Some("#3B82F6"));
         assert_eq!(patch.parent_id.as_deref(), Some("work"));
     }
@@ -246,9 +250,10 @@ mod tests {
         assert_eq!(form.parents[form.parent_index].0.as_deref(), Some("home"));
         type_text(&mut app, "Kitchen");
         app.handle_key(key(KeyCode::Enter));
-        let Some(PendingMutation::SaveTag(None, patch)) = app.take_next_mutation() else {
+        let Some(PendingMutation::SaveTag(None, edit)) = app.take_next_mutation() else {
             panic!("one create");
         };
+        let patch = edit.saved;
         assert_eq!(patch.name, "Kitchen");
         assert_eq!(patch.parent_id.as_deref(), Some("home"));
     }

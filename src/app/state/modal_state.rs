@@ -210,6 +210,8 @@ pub(crate) struct InlineTagPickerState {
     pub filtered_tags: Vec<Tag>,
     pub selected_index: usize,
     pub current_tags: Vec<Tag>, // tags already on the task
+    /// Those it had when the picker opened.
+    pub opened_tags: Vec<Tag>,
     /// Marked tasks being tagged together, and the tags they all carried when
     /// the picker opened (`current_tags` starts as those).
     pub bulk: Option<(Vec<String>, Vec<Tag>)>,

@@ -178,6 +178,7 @@ impl App {
                             self.info.notes_state =
                                 EditorState::new(edtui::Lines::from(notes.as_str()));
                             self.info.notes_handler = EditorEventHandler::default();
+                            self.info.notes_opened = Some(self.info.notes_text());
                         }
                     }
                 }

@@ -1,9 +1,7 @@
 //! The `MutationHandler` trait: one method per `PendingMutation`, with a
 //! real (`StoreHandler`) and an in-memory (`MockHandler`) implementation.
 
-use super::{
-    Commit, HistoryRequest, QuickAddRequest, bulk_label, conversion_ids, task_edit_patch_from_form,
-};
+use super::{Commit, HistoryRequest, QuickAddRequest, bulk_label, conversion_ids};
 use std::sync::Arc;
 
 use crate::api::Client;
@@ -14,7 +12,7 @@ use crate::core::attachments::AttachParent;
 use crate::core::commands::LocationTarget;
 use crate::core::commands::{
     self, AreaEditPatch, AreaReorderPatch, BulkAction, ChangeSet, DeleteAreaMode,
-    DeleteProjectMode, GtdFlag, ParentCompletion, ProjectCompletion, ProjectEditPatch,
+    DeleteProjectMode, FormEdit, GtdFlag, ParentCompletion, ProjectCompletion, ProjectEditPatch,
     ProjectReorderPatch, TagEditPatch, TaskReorderPatch, TrashEntity,
 };
 use crate::core::entity::EntityKind;
@@ -225,13 +223,17 @@ pub(crate) trait MutationHandler {
     async fn handle_edit_task(
         &self,
         ctx: &MutationContext,
-        form: app::TaskFormState,
+        mut form: app::TaskFormState,
     ) -> MutationOutcome {
+        let edit = FormEdit {
+            saved: form.to_patch(),
+            opened: form.opened.take().map(|opened| *opened),
+        };
         let Some(task_id) = &form.editing_task_id else {
             return MutationOutcome::default();
         };
         let now = chrono::Utc::now().to_rfc3339();
-        let patch = task_edit_patch_from_form(&form);
+        let patch = edit.onto(ctx.workspace.tasks.iter().find(|t| &t.id == task_id));
         let mut workspace = ctx.workspace.clone();
         let changes = commands::edit_task(&mut workspace.tasks, task_id, patch, &now);
         self.commit(ctx, Commit::new("Edit task", workspace, changes))

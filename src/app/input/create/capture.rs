@@ -335,6 +335,7 @@ impl App {
             location_filtered: (0..self.move_modal.items.len()).collect(),
             location_selected: 0,
             editing_task_id: None,
+            opened: None,
             // An explicit `@` sends the task where it names, not beside the
             // focused subtask.
             sibling_of: state

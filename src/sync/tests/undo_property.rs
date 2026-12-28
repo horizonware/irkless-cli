@@ -11,7 +11,8 @@
 use super::*;
 use crate::app::{App, PendingCreateEntity, PendingMutation, PlanWrite};
 use crate::core::commands::{
-    AreaEditPatch, ChangeSet, DeleteAreaMode, DeleteProjectMode, TagEditPatch, TaskReorderPatch,
+    AreaEditPatch, ChangeSet, DeleteAreaMode, DeleteProjectMode, FormEdit, TagEditPatch,
+    TaskReorderPatch,
 };
 use crate::core::entity::HasId;
 use crate::models::{Area, Project};
@@ -603,7 +604,14 @@ impl Case {
                     custom_color: None,
                     parent_id: None,
                 };
-                self.act(PendingMutation::SaveTag(id.clone(), patch)).await;
+                self.act(PendingMutation::SaveTag(
+                    id.clone(),
+                    FormEdit {
+                        saved: patch,
+                        opened: None,
+                    },
+                ))
+                .await;
                 // Only the app knows the id of a new one.
                 let named = |t: &&Tag| t.name == name;
                 let made = self.app.data.tags.iter().find(named).map(|t| t.id.clone());
@@ -678,9 +686,12 @@ impl Case {
             18 => self.ids(EntityKind::Areas).map(|id| {
                 PendingMutation::EditArea(
                     id,
-                    AreaEditPatch {
-                        name,
-                        notes: Some("notes".to_string()),
+                    FormEdit {
+                        opened: None,
+                        saved: AreaEditPatch {
+                            name,
+                            notes: Some("notes".to_string()),
+                        },
                     },
                 )
             }),

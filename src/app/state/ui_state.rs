@@ -86,12 +86,21 @@ pub(crate) struct InfoPaneUi {
     pub items: Vec<InfoItem>,
     pub state: ListState,
     pub notes_state: EditorState,
+    /// The text the notes editor was opened with.
+    pub notes_opened: Option<String>,
     pub notes_handler: EditorEventHandler,
     /// Scroll offset of the rendered notes block, in rows.
     pub notes_scroll: u16,
     /// Largest scroll the last draw allowed (`None` before the first draw):
     /// past it, moving down leaves the notes for the rows below.
     pub notes_max_scroll: Option<u16>,
+}
+
+impl InfoPaneUi {
+    /// The text in the notes editor.
+    pub(crate) fn notes_text(&self) -> String {
+        self.notes_state.lines.flatten(&Some('\n')).iter().collect()
+    }
 }
 
 /// Screen rectangles captured during the last draw, kept for mouse hit

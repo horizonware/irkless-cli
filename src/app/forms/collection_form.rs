@@ -89,10 +89,15 @@ pub(crate) struct CollectionSaveData {
     pub match_logic: String,
     /// The full `{"rules": [...]}` envelope.
     pub filter_rules: Value,
+    /// The same as it was when the form was opened: what is no different is
+    /// not written.
+    pub opened: Option<Box<Self>>,
 }
 
 pub(crate) struct CollectionFormState {
     pub editing_id: Option<String>,
+    /// What it held when it was opened to edit a collection.
+    pub opened: Option<Box<CollectionSaveData>>,
     pub name: String,
     pub name_cursor: usize,
     /// true = match "all" rules, false = "any".
@@ -108,6 +113,7 @@ impl CollectionFormState {
     pub(crate) fn new_create() -> Self {
         Self {
             editing_id: None,
+            opened: None,
             name: String::new(),
             name_cursor: 0,
             match_all: true,
@@ -123,8 +129,9 @@ impl CollectionFormState {
     /// rules the web UI understands.
     pub(crate) fn from_collection(collection: &Collection) -> anyhow::Result<Self> {
         let rules = parse_filter_rules(collection.filter_rules.as_ref())?;
-        Ok(Self {
+        let mut form = Self {
             editing_id: Some(collection.id.clone()),
+            opened: None,
             name_cursor: collection.name.len(),
             name: collection.name.clone(),
             match_all: collection.match_logic.as_deref() != Some("any"),
@@ -132,7 +139,9 @@ impl CollectionFormState {
             focus: CollectionFormFocus::Name,
             picker: None,
             error: None,
-        })
+        };
+        form.opened = Some(Box::new(form.save_data()));
+        Ok(form)
     }
 
     // -- Focus cycle ---------------------------------------------------------
@@ -492,12 +501,17 @@ impl CollectionFormState {
             self.focus = CollectionFormFocus::Name;
             return None;
         }
-        Some(CollectionSaveData {
+        Some(self.save_data())
+    }
+
+    fn save_data(&self) -> CollectionSaveData {
+        CollectionSaveData {
             editing_id: self.editing_id.clone(),
             name: self.name.trim().to_string(),
             match_logic: if self.match_all { "all" } else { "any" }.to_string(),
             filter_rules: rules_to_filter_rules_json(&self.rules),
-        })
+            opened: self.opened.clone(),
+        }
     }
 }
 

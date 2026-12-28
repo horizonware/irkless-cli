@@ -15,6 +15,7 @@
 
 use chrono::{DateTime, Local};
 
+use super::form_edit::{FormPatch, keep_untouched, same_changes};
 use super::{
     ChangeSet, GtdFlag, LocationTarget, TaskEditLocation, TaskEditPatch, resolve_location,
 };
@@ -218,6 +219,32 @@ fn derived_location(task: &Task) -> TaskEditLocation {
         TaskEditLocation::Delegated
     } else {
         TaskEditLocation::Inbox
+    }
+}
+
+impl FormPatch for TaskEditPatch {
+    type Row = Task;
+
+    fn of(task: &Task) -> Self {
+        Self {
+            title: task.title.clone(),
+            notes: task.notes.clone(),
+            start_date: task.start_date.clone(),
+            due_date: task.due_date.clone(),
+            is_flagged: task.is_flagged,
+            is_in_today: task.is_in_today,
+            location: derived_location(task),
+            tags: task.tags.clone(),
+            completion_independent: None,
+            on_complete: None,
+        }
+    }
+
+    fn keep_untouched(&mut self, opened: &Self, now: Self) {
+        keep_untouched!(self, opened, now: title, notes, start_date, due_date, is_flagged,
+            is_in_today, location, completion_independent, on_complete);
+        self.tags = same_changes(&opened.tags, &self.tags, &now.tags, |tag| tag.id.clone())
+            .unwrap_or(now.tags);
     }
 }
 

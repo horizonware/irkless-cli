@@ -611,6 +611,7 @@ fn cases() -> Vec<Case> {
                     filtered_tags: app.data.tags.clone(),
                     selected_index: 0,
                     current_tags: Vec::new(),
+                    opened_tags: Vec::new(),
                     bulk: None,
                 });
                 app.input_mode = InputMode::InlineTagPicker;
