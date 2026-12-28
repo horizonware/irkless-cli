@@ -44,6 +44,10 @@ const fn status_of(flag: GtdFlag) -> GtdStatus {
 
 /// Record a task in the change set, replacing an earlier entry for it.
 fn record(changes: &mut ChangeSet, task: &Task) {
+    if let Some(slot) = changes.added_tasks.iter_mut().find(|t| t.id == task.id) {
+        slot.clone_from(task);
+        return;
+    }
     if let Some(slot) = changes.updated_tasks.iter_mut().find(|t| t.id == task.id) {
         slot.clone_from(task);
     } else {
@@ -150,6 +154,33 @@ pub(super) fn propagate_container(
         child.is_in_inbox = false;
         child.updated_at = Some(now.to_string());
         record(changes, child);
+    }
+}
+
+/// Make every subtask that `changes` put somewhere, or whose parent they did,
+/// follow its parent, for rows changed from a copy that was out of date: the
+/// steps above only saw the children and the place the copy had. `before`: the
+/// rows without `changes`; `tasks`: with them.
+pub(crate) fn follow_parents(
+    before: &[Task],
+    tasks: &mut [Task],
+    changes: &mut ChangeSet,
+    now: &str,
+) {
+    let place = |t: &Task| (t.parent_id.clone(), t.project_id.clone(), t.area_id.clone());
+    let mut roots: Vec<String> = Vec::new();
+    for task in changes.updated_tasks.iter().chain(&changes.added_tasks) {
+        let was = before.iter().find(|t| t.id == task.id);
+        if was.is_some_and(|was| place(was) == place(task)) {
+            continue;
+        }
+        let root = container_root(tasks, &task.id);
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    for root in roots {
+        propagate_container(tasks, &root, now, changes);
     }
 }
 

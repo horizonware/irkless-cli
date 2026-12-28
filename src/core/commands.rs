@@ -33,7 +33,7 @@ pub(crate) use conversion::{
 };
 pub(crate) use form_edit::{FormEdit, same_changes};
 pub(crate) use headers::delete_header;
-pub(crate) use hierarchy::{edit_task, move_task, set_gtd_flag};
+pub(crate) use hierarchy::{edit_task, follow_parents, move_task, set_gtd_flag};
 pub(crate) use logbook::{
     AUTO_LOGBOOK_DEFAULT_DAYS, has_stale_completions, normalize_auto_logbook_days, sweep_logbook,
     sweep_stale_logbook, uncomplete_logbook,

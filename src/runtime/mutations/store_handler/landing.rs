@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use super::StoreHandler;
 use crate::app::feedback::Feedback;
 use crate::app::mutation_outcome::{Landed, MutationContext, MutationOutcome, UndoRecord};
-use crate::core::commands::ChangeSet;
+use crate::core::commands::{ChangeSet, follow_parents};
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
 use crate::models::{Area, Plan, Project, Tag, Task};
 use crate::own_changes;
@@ -207,14 +207,17 @@ fn write_own(
     own!(updated_tags, tags);
     own!(updated_plans, plans);
     one_active_plan(&before.plans, workspace, changes);
+    let now = chrono::Utc::now().to_rfc3339();
+    // With this change in them.
+    let mut stored = before.tasks.clone();
+    put_in(&mut stored, changes);
+    follow_parents(&before.tasks, &mut stored, changes, &now);
+    put_in(&mut workspace.tasks, changes);
     let mut feedback = None;
     if mirror {
-        // Judged by the tasks as they are stored with this change in them:
-        // the last open subtask may have been completed elsewhere just now.
-        let mut stored = before.tasks.clone();
-        put_in(&mut stored, changes);
+        // Judged by the tasks as they are stored: the last open subtask may
+        // have been completed elsewhere just now.
         let mut shown = std::mem::replace(&mut workspace.tasks, stored);
-        let now = chrono::Utc::now().to_rfc3339();
         feedback = settle(&before.tasks, workspace, changes, &now).map(Feedback::Notice);
         put_in(&mut shown, changes);
         workspace.tasks = shown;
