@@ -473,3 +473,27 @@ fn an_unreadable_sync_state_stops_the_sync_and_is_kept() {
     assert!(all_text(&pc.data()).contains("ann on the server"));
     assert_eq!(pc.username(), "bob@example.com");
 }
+
+/// Both signs say it is Ann's, and no row of it is in her account.
+#[test]
+fn data_that_only_the_user_can_place_is_set_aside_with_a_way_back() {
+    let pc = Computer::new();
+    pc.signed_in_before("ann", Some("ann@example.com"));
+    pc.old_cache(Synced::Others, true);
+
+    let sync = pc.run(&["tasks", "--sync"]);
+
+    assert!(sync.ok, "{}", sync.said);
+    for part in [
+        "last used by ann@example.com, with 1 unsynced change",
+        "none of its synced items are in your account now",
+        "other-accounts/dev/ann@example.com",
+        "`irkless login` asks",
+    ] {
+        assert!(sync.said.contains(part), "{part}: {}", sync.said);
+    }
+    assert_eq!(pc.titles(&["--sync"]), ["ann on the server"]);
+    // Nobody is there to answer.
+    assert!(pc.login("ann").ok);
+    assert_eq!(pc.titles(&[]), ["ann on the server"]);
+}

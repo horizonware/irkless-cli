@@ -3,24 +3,24 @@ use crate::models::Task;
 use serde_json::json;
 use std::cell::RefCell;
 
-const ANN: Account<'static> = Account {
+pub(super) const ANN: Account<'static> = Account {
     id: "ann-id",
     email: "ann@example.com",
     also: "ann@work.example",
 };
-const BOB: Account<'static> = Account {
+pub(super) const BOB: Account<'static> = Account {
     id: "bob-id",
     email: "bob@example.com",
     also: "bob@example.com",
 };
 
-struct Profile {
-    dir: tempfile::TempDir,
-    username: RefCell<Option<String>>,
+pub(super) struct Profile {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) username: RefCell<Option<String>>,
 }
 
 impl Profile {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let this = Self {
             dir: tempfile::TempDir::new().unwrap(),
             username: RefCell::new(None),
@@ -29,7 +29,7 @@ impl Profile {
         this
     }
 
-    fn data(&self) -> AccountData {
+    pub(super) fn data(&self) -> AccountData {
         AccountData {
             live: self.dir.path().join("data/prod"),
             shelf: self.dir.path().join("other-accounts/prod"),
@@ -37,15 +37,15 @@ impl Profile {
         }
     }
 
-    fn settle(&self, account: &Account<'_>) -> Settled {
+    pub(super) fn settle(&self, account: &Account<'_>) -> Settled {
         self.data().settle(account, None).unwrap()
     }
 
-    fn store(&self) -> Store {
+    pub(super) fn store(&self) -> Store {
         Store::new_at(self.data().live).unwrap()
     }
 
-    fn add(&self, id: &str) {
+    pub(super) fn add(&self, id: &str) {
         let task = Task {
             id: id.to_string(),
             title: id.to_string(),
@@ -54,7 +54,7 @@ impl Profile {
         self.store().add_entity(task).unwrap();
     }
 
-    fn ids(&self) -> Vec<String> {
+    pub(super) fn ids(&self) -> Vec<String> {
         let tasks = self.store().load_workspace().unwrap().tasks;
         tasks.into_iter().map(|t| t.id).collect()
     }
@@ -68,12 +68,12 @@ impl Profile {
     }
 
     /// Replace the sync state by one with just these fields.
-    fn save_state(&self, fields: &serde_json::Value) {
+    pub(super) fn save_state(&self, fields: &serde_json::Value) {
         let state = serde_json::from_value(fields.clone()).unwrap();
         write_state(&self.data().live, &state).unwrap();
     }
 
-    fn shelf(&self) -> Vec<String> {
+    pub(super) fn shelf(&self) -> Vec<String> {
         let Ok(entries) = fs::read_dir(self.data().shelf) else {
             return vec![];
         };
@@ -234,19 +234,25 @@ fn wrongly_filed_data_comes_back_by_its_ids() {
 
 /// The ids say it isn't hers, whatever the sign-in says: nothing promises it
 /// to her, and a locked account, whose ids can't be had, doesn't get it back.
+/// The signs stay with it.
 #[test]
-fn a_sign_that_proved_wrong_is_dropped() {
+fn a_sign_the_ids_contradict_is_kept_but_brings_nothing_back() {
     for session in [Some(ANN.email.to_string()), None] {
         let p = Profile::new();
         *p.username.borrow_mut() = Some(ANN.email.to_string());
         p.add("not-anns");
         p.store().mark_synced::<Task>("not-anns").unwrap();
-        p.data().note_signs(session).unwrap();
+        p.data().note_signs(session.clone()).unwrap();
 
         let settled = p.data().settle(&ANN, Some(&HashSet::new())).unwrap();
 
         assert_eq!(settled.put_away.unwrap().email, None);
-        assert_eq!(p.shelf(), ["unknown"]);
+        assert_eq!(p.shelf(), [ANN.email]);
+        let kept = read_state(&p.data().shelf.join(ANN.email))
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.owner_email, Some(session.unwrap_or_default()));
+        assert_eq!(kept.last_username.as_deref(), Some(ANN.email));
         assert_eq!(p.settle(&ANN), Settled::default());
         let ids = HashSet::from(["not-anns".to_string()]);
         let back = p.data().settle(&BOB, Some(&ids)).unwrap();

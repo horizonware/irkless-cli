@@ -18,6 +18,10 @@
 //!   sent without an answer. Only one that never left this computer doesn't; a
 //!   cache with nothing but those goes on to line 3. An older version may have signed another account in without
 //!   touching the cache, so this comes before the email.
+//! * An account whose snapshot had none of the rows is remembered
+//!   (`mismatched`), and the signs are kept. Until a snapshot does match, no
+//!   sign gives it the data. Only its user can, if both signs name the
+//!   account: see [`AccountData::claims`](super::accounts::AccountData::claims).
 //! * If the snapshot can't be had, line 3 decides when the account is locked,
 //!   but line 4 doesn't: all environments share the username, and a sign-in
 //!   to any of them replaces it. Otherwise it stays undecided, and nothing is
@@ -122,6 +126,11 @@ impl Rows {
         }
     }
 
+    /// Line 2 has something to compare.
+    pub(super) fn can_compare(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
     /// Nothing of anybody's.
     pub(super) const fn is_empty(&self) -> bool {
         !self.any && !self.set_aside
@@ -145,8 +154,12 @@ pub(super) fn judge(
     if let Some(owner) = &state.owner {
         return verdict(owner == account.id);
     }
-    let by_email = known(state.owner_email.as_ref()).map(|email| account.is_called(email));
-    if !rows.sent.is_empty() {
+    let by_email = if state.mismatched.iter().any(|id| id == account.id) {
+        Some(false)
+    } else {
+        known(state.owner_email.as_ref()).map(|email| account.is_called(email))
+    };
+    if rows.can_compare() {
         return server.map_or(Verdict::Ask(by_email), |server| {
             verdict(!rows.sent.is_disjoint(server))
         });

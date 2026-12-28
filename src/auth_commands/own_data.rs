@@ -6,6 +6,7 @@ use log::warn;
 use std::collections::HashSet;
 use std::path::Path;
 
+use super::claims::{ASK_AGAIN, Asking, ask, settle_claims};
 use crate::api::token_store::load_auth_session_at;
 use crate::api::wire::SyncData;
 use crate::api::{Client, account_refusal};
@@ -44,9 +45,11 @@ pub(crate) fn expected_email(profile: &ResolvedProfile) -> Option<String> {
 /// Ask the server which account `client` is signed in to, and make the
 /// profile hold that account's data. On an error nothing may be pushed or
 /// merged: the data can be another account's. [`note_signs`] comes first.
+/// `asking`: whether the user can decide what the evidence leaves open.
 pub(crate) async fn settle_account(
     profile: &ResolvedProfile,
     client: &Client,
+    asking: Asking,
 ) -> Result<Settlement> {
     let user = client.get_current_user().await.context(
         "Couldn't check which account this is, so nothing was synced. \
@@ -77,9 +80,10 @@ pub(crate) async fn settle_account(
             }
         },
     };
-    let settled = data.settle(&account, snapshot.as_ref().map(row_ids).as_ref())?;
+    let ids = snapshot.as_ref().map(row_ids);
+    let (settled, told) = settle_claims(&data, &account, ids.as_ref(), asking.at_terminal(), ask)?;
     Ok(Settlement {
-        notice: notice(&settled, email),
+        notice: notice(&settled, told, email),
         account_id: user.id,
         snapshot,
     })
@@ -120,8 +124,7 @@ pub(crate) fn check_shown_data(profile: &ResolvedProfile) -> Result<()> {
     )
 }
 
-fn notice(settled: &Settled, email: &str) -> Option<String> {
-    let mut parts = Vec::new();
+fn notice(settled: &Settled, mut parts: Vec<String>, email: &str) -> Option<String> {
     if let Some(away) = &settled.put_away {
         parts.push(put_away_words(away));
     }
@@ -140,8 +143,15 @@ fn put_away_words(away: &PutAway) -> String {
         path,
         email,
         unsynced,
+        claimable,
     } = away;
     let (unsynced, path) = (with_unsynced(*unsynced), shown(path));
+    if let Some(last) = claimable.as_deref().map(sanitize_line) {
+        return format!(
+            "This profile held data last used by {last}{unsynced}, but none of its synced items \
+             are in your account now. It was set aside unchanged in {path}. {ASK_AGAIN}."
+        );
+    }
     match email.as_deref().map(sanitize_line) {
         Some(email) => format!(
             "This profile held the data of {email}{unsynced}. It was set aside unchanged in \
@@ -154,7 +164,7 @@ fn put_away_words(away: &PutAway) -> String {
     }
 }
 
-fn with_unsynced(n: usize) -> String {
+pub(super) fn with_unsynced(n: usize) -> String {
     match n {
         0 => String::new(),
         1 => ", with 1 unsynced change".to_string(),
@@ -162,6 +172,6 @@ fn with_unsynced(n: usize) -> String {
     }
 }
 
-fn shown(path: &Path) -> String {
+pub(super) fn shown(path: &Path) -> String {
     sanitize_line(&path.to_string_lossy())
 }

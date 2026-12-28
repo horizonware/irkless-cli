@@ -174,9 +174,14 @@ pub(crate) struct PersistentSyncState {
     /// proves nothing about this data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_email: Option<String>,
-    /// If that is empty: the profile's username then, a weak sign.
+    /// The profile's username then: a weak sign, for when that is empty, and
+    /// a second one when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_username: Option<String>,
+    /// Accounts (ids) whose snapshot had none of the rows here, whatever the
+    /// two signs above say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mismatched: Vec<String>,
 }
 
 /// The shape of the rows this build keeps. A sync state with rows pulled in

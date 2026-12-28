@@ -371,7 +371,8 @@ pub(crate) async fn maybe_sync(profile: &ResolvedProfile, do_sync: bool) -> Resu
     }
 
     crate::auth_commands::note_signs(profile)?;
-    let settled = crate::auth_commands::settle_account(profile, &client).await?;
+    let never = crate::auth_commands::Asking::Never;
+    let settled = crate::auth_commands::settle_account(profile, &client, never).await?;
     if let Some(notice) = settled.notice {
         eprintln!("{notice}");
     }

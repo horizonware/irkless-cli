@@ -25,6 +25,9 @@ use crate::core::sync_metadata::PersistentSyncState;
 use crate::fs_security::{ensure_private_dir, set_private_file_permissions};
 use crate::profile::ResolvedProfile;
 
+mod claims;
+pub(crate) use claims::Claim;
+
 const SHELF: &str = "other-accounts";
 
 /// Preferences of this computer (theme, start view), none of an account.
@@ -51,9 +54,12 @@ pub(crate) enum Shown {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PutAway {
     pub path: PathBuf,
-    /// `None`: nothing says whose it is.
+    /// Whom it comes back to by itself. `None`: nothing says whose it is, or
+    /// the row ids contradict what does.
     pub email: Option<String>,
     pub unsynced: usize,
+    /// The signed-in account may claim it; the email it was last used with.
+    pub claimable: Option<String>,
 }
 
 /// Whether [`AccountData::settle`] needs the ids in the account's snapshot.
@@ -97,11 +103,8 @@ impl AccountData {
     }
 
     fn add_signs(&self, state: &mut PersistentSyncState, session_email: Option<String>) {
-        let email = session_email.unwrap_or_default();
-        if email.trim().is_empty() {
-            state.last_username.clone_from(&self.username);
-        }
-        state.owner_email = Some(email);
+        state.owner_email = Some(session_email.unwrap_or_default());
+        state.last_username.clone_from(&self.username);
     }
 
     /// What [`Self::settle`] needs to know before it can decide.
@@ -150,6 +153,8 @@ impl AccountData {
                     self.live.display()
                 )
             })?;
+        // Told apart by the row ids alone, which the signs may contradict.
+        let mismatch = state.owner.is_none() && server.is_some() && rows.can_compare();
         let mut mine = self.shelved(account, server);
         if ours {
             stamp(&self.live, state, account)?;
@@ -177,7 +182,7 @@ impl AccountData {
         let away = if fs::remove_dir(&self.live).is_ok() {
             None
         } else {
-            Some(self.put_away((!ours && !blank).then_some(account))?)
+            Some(self.put_away((!ours && mismatch).then_some(account))?)
         };
         let returned = if let Some(mine) = mine {
             move_dir(&mine.path, &self.live)?;
@@ -220,21 +225,15 @@ impl AccountData {
         Ok(if open { Shown::Unclear } else { Shown::Yes })
     }
 
-    /// Move the data here to the shelf. It isn't `not_of`'s: a sign that says
-    /// so was wrong, and would bring it back to them.
+    /// Move the data here to the shelf. None of it is in `not_of`'s snapshot:
+    /// signs that name them are kept, but don't bring it back to them.
     fn put_away(&self, not_of: Option<&Account<'_>>) -> Result<PutAway> {
         let mut state = read_state(&self.live)?.unwrap_or_default();
         if state.owner.is_none() && state.owner_email.is_none() {
             self.add_signs(&mut state, None);
         }
-        if state.owner.is_none()
-            && let Some(account) = not_of
-        {
-            let wrong = |email: &String| account.is_called(email);
-            if state.owner_email.as_ref().is_some_and(wrong) {
-                state.owner_email = Some(String::new());
-            }
-            state.last_username.take_if(|name| wrong(name));
+        if let Some(account) = not_of {
+            note_mismatch(&mut state, account);
         }
         // Also dates it: of two, the latest is preferred.
         write_state(&self.live, &state)?;
@@ -246,13 +245,18 @@ impl AccountData {
             ensure_private_dir(dir)?;
         }
         let unsynced = unsynced(&self.live);
+        let contradicted = |email: &str| not_of.is_some_and(|a| a.is_called(email));
+        let claimable = not_of
+            .filter(|a| unsynced > 0 && claims::both_signs_name(&state, a))
+            .and(state.owner_email.clone());
         let path = self.free_name(email);
         move_dir(&self.live, &path)?;
         info!("Another account's data was moved to {}", path.display());
         Ok(PutAway {
             path,
-            email: email.map(str::to_string),
+            email: email.filter(|e| !contradicted(e)).map(str::to_string),
             unsynced,
+            claimable,
         })
     }
 
@@ -281,12 +285,21 @@ impl AccountData {
     /// The data of `account` on the shelf. Of several, the one with unsynced
     /// changes, then one with changes the server refused, then the latest.
     fn shelved(&self, account: &Account<'_>, server: Option<&HashSet<String>>) -> Option<Shelved> {
-        let found = self.on_shelf().into_iter().filter_map(|(path, state)| {
+        let found = self.on_shelf().into_iter().filter_map(|(path, mut state)| {
             let rows = Rows::of(&path);
             if state.owner.is_none() && rows.is_empty() {
                 return None;
             }
             let ours = judge(&state, &rows, account, server).settled() == Some(true);
+            if !ours
+                && state.owner.is_none()
+                && server.is_some()
+                && rows.can_compare()
+                && note_mismatch(&mut state, account)
+                && let Err(e) = write_state(&path, &state)
+            {
+                warn!("That the ids don't match wasn't noted: {e:#}");
+            }
             ours.then(|| Shelved {
                 unsynced: unsynced(&path),
                 refused: path.join(set_aside::FILE_NAME).exists(),
@@ -335,12 +348,22 @@ fn write_state(dir: &Path, state: &PersistentSyncState) -> Result<()> {
     super::write_durably(&state_path(dir), state)
 }
 
+/// Whether that is news.
+fn note_mismatch(state: &mut PersistentSyncState, account: &Account<'_>) -> bool {
+    let known = state.mismatched.iter().any(|id| id == account.id);
+    if !known {
+        state.mismatched.push(account.id.to_string());
+    }
+    !known
+}
+
 fn stamp(dir: &Path, mut state: PersistentSyncState, account: &Account<'_>) -> Result<()> {
     let named = (Some(account.id), Some(account.email));
     if (state.owner.as_deref(), state.owner_email.as_deref()) == named {
         return Ok(());
     }
     state.last_username = None;
+    state.mismatched.clear();
     state.owner = Some(account.id.to_string());
     state.owner_email = Some(account.email.to_string());
     write_state(dir, &state)

@@ -10,7 +10,7 @@ use crate::api::wire::SyncData;
 use crate::api::{Client, MockData};
 use crate::app::{AccountMode, App, ProfileUiState, SyncStatus};
 use crate::auth_commands::{
-    authenticate_client, check_shown_data, expected_email, note_signs, settle_account,
+    Asking, authenticate_client, check_shown_data, expected_email, note_signs, settle_account,
 };
 use crate::core::account::AccountStanding;
 use crate::core::workspace::WorkspaceData;
@@ -40,7 +40,12 @@ pub(crate) async fn run_tui(
     note_signs(profile)?;
     let client = Arc::new(authenticate_client(profile, credential_stdin).await?);
     // Before the store is opened: this may put other data in its place.
-    let mut settled = settle_account(profile, &client).await?;
+    let asking = if credential_stdin {
+        Asking::Never
+    } else {
+        Asking::Once
+    };
+    let mut settled = settle_account(profile, &client, asking).await?;
     if let Some(notice) = &settled.notice {
         // Stays readable in the shell after the app has closed.
         eprintln!("{notice}");

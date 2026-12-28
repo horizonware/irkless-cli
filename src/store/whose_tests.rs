@@ -50,6 +50,8 @@ struct Case {
     username: Sign,
     unsynced: bool,
     synced_before: bool,
+    /// A snapshot of hers had none of the rows, some time ago.
+    mismatched: bool,
 }
 
 const SENT: [&str; 4] = ["synced", "updated", "deleted", "may-have"];
@@ -67,7 +69,7 @@ fn all_cases() -> Vec<Case> {
         for (sent, how) in sent_rows() {
             for email in SIGNS {
                 for username in SIGNS {
-                    for flags in 0..4 {
+                    for flags in 0..8 {
                         cases.push(Case {
                             owner,
                             sent,
@@ -76,6 +78,7 @@ fn all_cases() -> Vec<Case> {
                             username,
                             unsynced: flags & 1 == 1,
                             synced_before: flags & 2 == 2,
+                            mismatched: flags & 4 == 4,
                         });
                     }
                 }
@@ -91,6 +94,11 @@ impl Case {
             owner: self.owner.pick("ann-id", "bob-id"),
             owner_email: self.email.pick("ANN@example.com", "bob@example.com"),
             last_username: self.username.pick("ann@work.example", "bob@example.com"),
+            mismatched: if self.mismatched {
+                vec!["bob-id".to_string(), "ann-id".to_string()]
+            } else {
+                vec!["bob-id".to_string()]
+            },
             last_sync_time: self.synced_before.then(|| "2026-12-01".to_string()),
             ..PersistentSyncState::default()
         }
@@ -120,6 +128,7 @@ fn the_first_line_that_applies_decides() {
         let decided = case
             .owner
             .or(case.sent)
+            .or(if case.mismatched { Others } else { Missing })
             .or(case.email)
             .or(case.username)
             .or(last);
@@ -138,7 +147,11 @@ fn the_first_line_that_applies_decides() {
         // stands in for it.
         let without = judge(&state, &rows, &ANN, None);
         if case.owner == Missing && case.sent != Missing {
-            let by_email = (case.email != Missing).then_some(case.email == Hers);
+            let by_email = if case.mismatched {
+                Some(false)
+            } else {
+                (case.email != Missing).then_some(case.email == Hers)
+            };
             assert_eq!(without, Verdict::Ask(by_email));
         } else {
             assert_eq!(without, expected);
