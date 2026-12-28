@@ -1,0 +1,24 @@
+# Monthly. Pull requests go to the release branch, where all fixes land first:
+# update the branch name when a new release line starts.
+# The actions only release.yml uses are left out: dist generates that file, and
+# they are pinned in dist-workspace.toml.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: release/0.2
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: release/0.2
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: actions/upload-artifact
+      - dependency-name: actions/download-artifact
+      - dependency-name: actions/attest
