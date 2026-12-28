@@ -86,10 +86,16 @@ impl StoreHandler {
             let store = self.store.lock().await;
             let removed = Self::log_store_result("empty trash locally", store.remove_all_trashed())
                 .unwrap_or(gone.len());
-            (removed, store.load_workspace().unwrap_or_default())
+            {
+                let reloaded = store.load_workspace();
+                (
+                    removed,
+                    Self::log_store_result("reload the trash", reloaded),
+                )
+            }
         };
         MutationOutcome {
-            landed: Some(Landed {
+            landed: workspace.map(|workspace| Landed {
                 workspace,
                 rebuild_sidebar: true,
             }),

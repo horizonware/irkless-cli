@@ -151,6 +151,11 @@ impl Client {
         self.refreshing.load(Ordering::Relaxed) > 0
     }
 
+    /// The email this client signed in with.
+    pub(crate) fn signed_in_email(&self) -> Option<String> {
+        Some(self.loaded_session()?.email)
+    }
+
     /// Run `call`, a request through this client, until it is done or `stop`
     /// is. `None`: stopped, and `call` was dropped, but not before a refresh
     /// it needed was saved.

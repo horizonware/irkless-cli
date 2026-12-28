@@ -9,14 +9,16 @@ use tokio::sync::{Mutex, mpsc};
 use crate::api::wire::SyncData;
 use crate::api::{Client, MockData};
 use crate::app::{AccountMode, App, ProfileUiState, SyncStatus};
-use crate::auth_commands::authenticate_client;
+use crate::auth_commands::{
+    Asking, authenticate_client, check_shown_data, expected_email, note_signs, settle_account,
+};
 use crate::core::account::AccountStanding;
 use crate::core::workspace::WorkspaceData;
 use crate::environment::Environment;
 use crate::models::Collection;
 use crate::profile::{ProfileMode, ResolvedProfile};
 use crate::runtime::{MockHandler, StoreHandler, finish_tui, run_event_loop, setup_terminal};
-use crate::store::Store;
+use crate::store::{OtherOwner, Store};
 use crate::{config, emoji, sync, welcome};
 
 /// Boot the TUI: offline straight from the local store, otherwise
@@ -27,29 +29,57 @@ pub(crate) async fn run_tui(
     credential_stdin: bool,
     simulate_first_run: bool,
 ) -> Result<()> {
-    let offline = offline_override || profile.is_offline();
-    let mut store = Store::new_at(profile.data_dir.clone())?;
-    // Trash retention: server header (from a previous probe) → config → 30.
-    let cfg = config::load_config(&profile.data_dir);
-    store.resolve_trash_retention_days(cfg.trash_retention_days)?;
-    let store = Arc::new(Mutex::new(store));
-
-    if offline {
+    if offline_override || profile.is_offline() {
+        check_shown_data(profile)?;
+        let store = open_store(profile)?;
+        if let Some(email) = expected_email(profile) {
+            store.lock().await.expect_owner(email);
+        }
         return run_tui_offline(profile, &store, offline_override, simulate_first_run).await;
     }
-    // Before any network work: the full fetch merges into these files.
-    load_cache(&*store.lock().await)?;
-
+    note_signs(profile)?;
     let client = Arc::new(authenticate_client(profile, credential_stdin).await?);
-    let account = match fetch_and_cache_workspace(profile, &store, &client).await? {
+    // Before the store is opened: this may put other data in its place.
+    let asking = if credential_stdin {
+        Asking::Never
+    } else {
+        Asking::Once
+    };
+    let mut settled = settle_account(profile, &client, asking).await?;
+    if let Some(notice) = &settled.notice {
+        // Stays readable in the shell after the app has closed.
+        eprintln!("{notice}");
+    }
+    let store = open_store(profile)?;
+    {
+        let store = store.lock().await;
+        store.require_owner(&settled.account_id)?;
+        // Before the full fetch, which merges into these files.
+        load_cache(&store)?;
+    }
+    let snapshot = settled.snapshot.take();
+    let account = match fetch_and_cache_workspace(profile, &store, &client, snapshot).await? {
         // The 402 gate refused the startup fetch: boot from the cache.
         Some(refused) => refused,
         None => initial_account_standing(&client).await,
     };
-    let ran = run_tui_online(profile, &store, client, simulate_first_run, account).await;
+    let notices = [settled.notice, account.notice()];
+    let ran = run_tui_online(
+        profile,
+        &store,
+        client,
+        simulate_first_run,
+        (account, notices),
+    )
+    .await;
     // Whatever the TUI didn't get to show: set aside by the final push, or
     // while it was already closing, or it never came up.
     let store = store.lock().await;
+    if store.guard().is_lost() {
+        // Its unsynced changes went with its data; the sign-in said where.
+        eprintln!("{OtherOwner}. This window saved nothing since.");
+        return ran;
+    }
     if let Some(notice) = store.take_set_aside_notice() {
         eprintln!("{notice}");
     }
@@ -57,6 +87,14 @@ pub(crate) async fn run_tui(
         eprintln!("{notice}");
     }
     ran
+}
+
+fn open_store(profile: &ResolvedProfile) -> Result<Arc<Mutex<Store>>> {
+    let mut store = Store::new_at(profile.data_dir.clone())?;
+    // Trash retention: server header (from a previous probe) → config → 30.
+    let cfg = config::load_config(&profile.data_dir);
+    store.resolve_trash_retention_days(cfg.trash_retention_days)?;
+    Ok(Arc::new(Mutex::new(store)))
 }
 
 /// What to say on exit about changes that are still only here. No promise to
@@ -142,6 +180,7 @@ async fn run_tui_offline(
     let plans_enabled = store.lock().await.plans_enabled();
     app.set_plans_enabled(plans_enabled);
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
+    app.sync.store_guard = Some(store.lock().await.guard().clone());
 
     let looped = run_event_loop(
         &mut app,
@@ -179,10 +218,15 @@ async fn fetch_and_cache_workspace(
     profile: &ResolvedProfile,
     store: &Arc<Mutex<Store>>,
     client: &Client,
+    fetched: Option<SyncData>,
 ) -> Result<Option<AccountStanding>> {
     let env = &profile.environment;
     info!("Fetching data from API...");
-    let sync_data = match sync::RemoteSyncApi::fetch_full_snapshot(client).await {
+    let answer = match fetched {
+        Some(sync_data) => Ok(sync_data),
+        None => sync::RemoteSyncApi::fetch_full_snapshot(client).await,
+    };
+    let sync_data = match answer {
         Ok(sync_data) => sync_data,
         Err(e) => {
             if let Some(standing) = crate::api::account_refusal(&e, true) {
@@ -199,7 +243,7 @@ async fn fetch_and_cache_workspace(
     };
 
     // Write fetched data to local JSON store (preserving any local modifications)
-    cache_full_snapshot(&*store.lock().await, sync_data);
+    cache_full_snapshot(&*store.lock().await, sync_data)?;
     Ok(None)
 }
 
@@ -208,11 +252,13 @@ async fn fetch_and_cache_workspace(
 /// (`STORE_SHAPE`), so the first poll needs no second snapshot. After a
 /// failed one the old cursor stays, so no later delta skips the changes that
 /// didn't land, and the cleared marker makes the poll take a full snapshot.
-fn cache_full_snapshot(s: &Store, sync_data: SyncData) {
+/// An error: the sync state can't be read, and nothing was merged.
+fn cache_full_snapshot(s: &Store, sync_data: SyncData) -> Result<()> {
+    s.load_sync_state()?;
     let server_time = sync_data.server_time.clone();
     let merged = merge_full_snapshot(s, sync_data);
 
-    let mut sync_state = s.load_sync_state().unwrap_or_default();
+    let mut sync_state = s.load_sync_state()?;
     match merged {
         Ok(()) => {
             sync_state.last_sync_time = server_time;
@@ -227,6 +273,7 @@ fn cache_full_snapshot(s: &Store, sync_data: SyncData) {
     if let Err(e) = s.save_sync_state(&sync_state) {
         warn!("Failed to save sync state after full fetch: {e}");
     }
+    Ok(())
 }
 
 /// Merge every kind (locally edited rows are kept). Each is tried even after
@@ -256,7 +303,7 @@ async fn run_tui_online(
     store: &Arc<Mutex<Store>>,
     client: Arc<Client>,
     simulate_first_run: bool,
-    account: AccountStanding,
+    (account, notices): (AccountStanding, [Option<String>; 2]),
 ) -> Result<()> {
     let env = &profile.environment;
     // Load from store (filters deleted, strips sync metadata)
@@ -317,8 +364,10 @@ async fn run_tui_online(
     app.set_plans_enabled(plans_enabled);
     app.sync.trash_retention_days = store.lock().await.trash_retention_days();
     app.sync.rank_gate = rank_gate;
+    app.sync.store_guard = Some(store.lock().await.guard().clone());
+    let [settled, standing] = notices;
     let set_aside = store.lock().await.take_set_aside_notice();
-    if let Some(notice) = launch_notice(account.notice(), set_aside) {
+    if let Some(notice) = launch_notice([settled, standing, set_aside]) {
         app.tell(notice);
     }
     app.sync.account = account;
@@ -389,13 +438,11 @@ async fn wait_for_sync(
     }
 }
 
-/// The first status line: the account's standing and anything the start-up
-/// merge had to set aside.
-fn launch_notice(account: Option<String>, set_aside: Option<String>) -> Option<String> {
-    match (account, set_aside) {
-        (Some(account), Some(set_aside)) => Some(format!("{account} · {set_aside}")),
-        (account, set_aside) => account.or(set_aside),
-    }
+/// The first status line: whose data was set aside or came back, the
+/// account's standing, and the changes the start-up merge had to set aside.
+fn launch_notice(parts: [Option<String>; 3]) -> Option<String> {
+    let said: Vec<String> = parts.into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join(" · "))
 }
 
 /// Run TUI with mock data (no API connection needed)
@@ -613,7 +660,7 @@ mod tests {
             ..Default::default()
         };
 
-        cache_full_snapshot(&store, snapshot());
+        cache_full_snapshot(&store, snapshot()).unwrap();
         let state = store.load_sync_state().unwrap();
         assert_eq!(state.store_shape, STORE_SHAPE);
         assert_eq!(
@@ -625,7 +672,7 @@ mod tests {
         // the cursor where it was.
         store.save_sync_state(&old).unwrap();
         std::fs::write(tmp.path().join("tasks.json"), "{not valid json").unwrap();
-        cache_full_snapshot(&store, snapshot());
+        cache_full_snapshot(&store, snapshot()).unwrap();
         let state = store.load_sync_state().unwrap();
         assert_eq!(state.store_shape, 0);
         assert_eq!(state.last_sync_time, old.last_sync_time);
@@ -654,7 +701,8 @@ mod tests {
                     server_time: Some("2026-12-27T00:00:00Z".to_string()),
                     ..Default::default()
                 },
-            );
+            )
+            .unwrap();
 
             let state = store.load_sync_state().unwrap();
             assert_eq!(state.last_sync_time, old.last_sync_time, "{file}");
@@ -665,10 +713,9 @@ mod tests {
     #[test]
     fn the_launch_notice_joins_the_account_and_the_set_aside_words() {
         let some = |s: &str| Some(s.to_string());
-        assert_eq!(launch_notice(None, None), None);
-        assert_eq!(launch_notice(some("a"), None), some("a"));
-        assert_eq!(launch_notice(None, some("b")), some("b"));
-        assert_eq!(launch_notice(some("a"), some("b")), some("a · b"));
+        assert_eq!(launch_notice([None, None, None]), None);
+        assert_eq!(launch_notice([None, some("a"), None]), some("a"));
+        assert_eq!(launch_notice([some("a"), None, some("b")]), some("a · b"));
     }
 
     /// Quitting says what it waits for, once, and only if it takes a while.

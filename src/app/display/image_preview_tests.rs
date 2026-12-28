@@ -532,3 +532,56 @@ fn the_editor_and_the_mouse_agree_with_scrolled_notes() {
         assert_eq!(app.info.items[at], InfoItem::AttachFile, "{size:?}");
     }
 }
+
+/// Another account signed in on the profile, before the download began or
+/// while it ran: what comes with the old sign-in is neither shown nor kept.
+#[tokio::test]
+async fn a_window_replaced_by_another_account_takes_no_image() {
+    for switched_while_loading in [false, true] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let owned_by = |owner: &str| {
+            let text = serde_json::json!({"owner": owner}).to_string();
+            std::fs::write(dir.path().join("sync_state.json"), text).unwrap();
+        };
+        owned_by("ann");
+        let store = crate::store::Store::new_at(dir.path().to_path_buf()).unwrap();
+        let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        response.extend_from_slice(JPEG);
+        let (base, _server) = serve_raw(response).await;
+        let (client, _tokens) = client_for(base);
+        let client = Arc::new(client);
+        let mut app = app(vec![attachment("a1", Some("a.jpg"), None)]);
+        app.sync.store_guard = Some(store.guard().clone());
+        draw(&mut app);
+        // Not drawn again: the notice of a stopped window leaves no room.
+        let poll = |app: &mut App| {
+            assert!(
+                app.poll_image_preview(Instant::now(), Some(&client), || CELL)
+                    .is_none()
+            );
+        };
+        poll(&mut app);
+        while switched_while_loading
+            && !matches!(app.image_preview.progress.stage, Stage::Loading(_))
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            poll(&mut app);
+        }
+        owned_by("bob");
+        if !switched_while_loading {
+            app.sync.look_at_owner();
+        }
+
+        let started = Instant::now();
+        while !matches!(app.image_preview.progress.stage, Stage::Failed(None)) {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            assert!(!matches!(app.image_preview.progress.stage, Stage::Decoding));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            poll(&mut app);
+            let loading = matches!(app.image_preview.progress.stage, Stage::Loading(_));
+            assert!(switched_while_loading || !loading, "nothing is asked for");
+        }
+        assert!(app.sync.is_stopped());
+        assert!(!app.image_preview.cache.contains_key("attachment_a1"));
+    }
+}

@@ -164,6 +164,24 @@ pub(crate) struct PersistentSyncState {
     /// (0) on a state written before the marker existed.
     #[serde(default)]
     pub store_shape: u32,
+    /// The id of the account this data belongs to. Every save through the
+    /// store keeps it, whatever the caller put here (`store::owner`).
+    /// Versions before it existed ignore it, and drop it when they save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The email that account signed in with: to name it, and for data that
+    /// has no `owner` yet. Empty: it wasn't known, and a sign-in since then
+    /// proves nothing about this data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_email: Option<String>,
+    /// The profile's username then: a weak sign, for when that is empty, and
+    /// a second one when it isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_username: Option<String>,
+    /// Accounts (ids) whose snapshot had none of the rows here, whatever the
+    /// two signs above say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mismatched: Vec<String>,
 }
 
 /// The shape of the rows this build keeps. A sync state with rows pulled in

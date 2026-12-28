@@ -15,6 +15,15 @@ pub(crate) enum EntityKind {
 
 impl EntityKind {
     /// Local JSON bucket name used by the CLI store.
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Tasks,
+        Self::Projects,
+        Self::Areas,
+        Self::Tags,
+        Self::Collections,
+        Self::Plans,
+    ];
+
     pub(crate) const fn as_store_name(self) -> &'static str {
         match self {
             Self::Tasks => "tasks",

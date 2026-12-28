@@ -22,6 +22,8 @@ mod normal;
 mod paste;
 mod pick;
 mod selection;
+mod stopped;
+pub(crate) use stopped::STOPPED;
 
 use super::{
     App, DisplayItem, GtdFlag, InputMode, MoveTarget, PendingMutation, SidebarItem, TaskFormField,
@@ -210,7 +212,7 @@ impl App {
         let mark_context = self.mark_context();
         let nav_before = self.nav_key();
 
-        self.dispatch_key(key);
+        self.with_forms_stopped(Some(&key), |app| app.dispatch_key(key));
         self.note_navigation(&nav_before);
         self.refresh_marks_after_key(&mark_context);
 

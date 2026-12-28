@@ -120,6 +120,8 @@ impl App {
                 self.load_image(&target, &parent, &attachment, client)
             }
             Stage::Loading(download) => match download.poll()? {
+                // Looked at now, not at the next interval.
+                Ok(_) if !self.sync.look_at_owner() => Stage::Failed(None),
                 Ok(bytes) => {
                     let key = preview_cache_key(&target.id);
                     self.image_preview.cache.insert(key, bytes.clone());
@@ -160,7 +162,9 @@ impl App {
         if size.is_some_and(|n| n > MAX_PREVIEW_IMAGE_BYTES) {
             return Stage::Failed(Some(TOO_LARGE));
         }
-        // Without a server there is nothing to say: the row looks as always.
+        // Without a server, or a sign-in to use there, there is nothing to say:
+        // the row looks as always.
+        let client = client.filter(|_| !self.sync.is_stopped());
         client.map_or(Stage::Failed(None), |client| {
             Stage::Loading(PreviewDownload::start(
                 Arc::clone(client),

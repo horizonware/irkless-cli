@@ -7,6 +7,7 @@ mod foreground;
 mod handler;
 mod mock_handler;
 mod recurrence;
+mod refusals;
 mod save_attachment;
 mod store_handler;
 

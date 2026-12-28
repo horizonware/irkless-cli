@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 
 mod account;
+mod accounts;
 mod data_generation;
 mod failing_kinds;
 mod outages;

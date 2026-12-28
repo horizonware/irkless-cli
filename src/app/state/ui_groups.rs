@@ -11,6 +11,7 @@ use super::preview_cache::PreviewCache;
 use crate::app::display::image_decode::PreviewDecoder;
 use crate::app::display::image_preview::PreviewProgress;
 use crate::app::{AccountMode, DragState, ForecastInterval, ForecastMode, SyncStatus};
+use crate::core::account::SessionLoss;
 use crate::core::keymap::Mod as KeyMod;
 use crate::graphics::Protocol;
 
@@ -187,12 +188,51 @@ pub(crate) struct SyncUi {
     pub account: crate::core::account::AccountStanding,
     /// Set while the session is lost: nothing syncs, and the status bar says
     /// so until it is back.
-    pub session_loss: Option<crate::core::account::SessionLoss>,
+    pub session_loss: Option<SessionLoss>,
+    /// Tells whether the store still holds this account's data.
+    pub store_guard: Option<crate::store::OwnerGuard>,
+    pub last_owner_look: Option<Instant>,
     /// Auto-move to Logbook: the preference and its poll-driven run state.
     pub auto_logbook: crate::app::auto_logbook::AutoLogbookUi,
 }
 
 impl SyncUi {
+    /// The session was lost, or is back. A window that has met another
+    /// account stays stopped: what it shows may be out of date by the time
+    /// its own account returns.
+    pub(crate) fn note_session(&mut self, loss: Option<SessionLoss>) {
+        if !self.is_stopped() {
+            self.session_loss = loss;
+        }
+    }
+
+    /// Notice that the store holds another account's data now. `false`: what
+    /// is in it isn't this window's to show or change.
+    pub(crate) fn look_at_owner(&mut self) -> bool {
+        if !self.store_is_ours() {
+            self.session_loss = Some(SessionLoss::OtherAccount);
+        }
+        !self.is_stopped()
+    }
+
+    /// The same for a window nobody is using, every two seconds.
+    pub(crate) fn look_at_owner_again(&mut self) {
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+        if self.last_owner_look.is_none_or(|t| t.elapsed() >= INTERVAL) {
+            self.last_owner_look = Some(Instant::now());
+            self.look_at_owner();
+        }
+    }
+
+    pub(crate) fn store_is_ours(&self) -> bool {
+        self.store_guard.as_ref().is_none_or(|g| !g.is_lost())
+    }
+
+    /// Another account has taken this window's place: it writes nothing more.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.session_loss == Some(SessionLoss::OtherAccount)
+    }
+
     /// The status once nothing is moving.
     pub(crate) const fn settled_status(&self) -> SyncStatus {
         if self.unsynced > 0 {

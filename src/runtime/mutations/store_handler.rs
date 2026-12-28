@@ -65,6 +65,8 @@ mod quick_add_batch;
 #[cfg(test)]
 mod recurrence_tests;
 mod replay;
+#[cfg(test)]
+mod stopped_tests;
 mod tag_edits;
 mod trash;
 #[cfg(test)]
@@ -76,6 +78,7 @@ pub(crate) struct StoreHandler {
     pub(crate) store: Arc<Mutex<Store>>,
     pub(crate) sync_cmd_tx: mpsc::Sender<sync::SyncCommand>,
     /// Remote client for operations that cannot be satisfied from local JSON.
+    /// The sync service's too: one sign-in for the whole window.
     pub(crate) client: Option<Arc<Client>>,
 }
 
@@ -344,7 +347,7 @@ impl StoreHandler {
         store.push_gate().thank();
         let replay = Self::replay(&store, &entry, dir);
         // A partial replay changed the store too: show what landed.
-        let workspace = store.load_workspace().unwrap_or_default();
+        let workspace = Self::log_store_result("reload after undo", store.load_workspace());
         drop(store);
         let feedback = match (dir, replay.ok) {
             (Direction::Undo, true) => Feedback::Undone {
@@ -357,7 +360,7 @@ impl StoreHandler {
         };
         self.signal_change();
         MutationOutcome {
-            landed: Some(Landed {
+            landed: workspace.map(|workspace| Landed {
                 workspace,
                 rebuild_sidebar: true,
             }),
@@ -524,10 +527,10 @@ impl MutationHandler for StoreHandler {
         parent: AttachParent,
         attachment: Attachment,
     ) -> MutationOutcome {
-        let Some(client) = &self.client else {
+        let Some(client) = self.client.as_deref() else {
             return MutationOutcome::default();
         };
-        self.reconcile_missing_attachment_with(client.as_ref(), parent, attachment)
+        self.reconcile_missing_attachment_with(client, parent, attachment)
             .await
     }
 

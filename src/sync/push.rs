@@ -204,6 +204,12 @@ impl SyncService {
     }
 
     async fn run_pass(&self, pass: &PushPass, event_tx: &mpsc::Sender<SyncEvent>) -> PushTally {
+        if !self.store_is_ours().await {
+            return PushTally {
+                failed: 1,
+                ..PushTally::default()
+            };
+        }
         // A lapsed account's writes answer 402: send nothing, keep every row
         // (counted as failed so a resync never snapshots over them).
         if !self.account.allows_writes() {
