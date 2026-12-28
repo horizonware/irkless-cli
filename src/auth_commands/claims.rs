@@ -4,8 +4,11 @@
 use anyhow::Result;
 use chrono::{DateTime, Local, NaiveDate};
 use log::warn;
+use ratatui::crossterm::event;
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
+use std::time::{Duration, Instant};
 
 use super::own_data::{shown, with_unsynced};
 use crate::core::sanitize::sanitize_line;
@@ -101,8 +104,39 @@ fn day(time: &str) -> Option<String> {
     Some(day.format("%-d %B %Y").to_string())
 }
 
-/// No answer is a no.
+/// [`ask_at_terminal`], if what was typed before the question can be told from
+/// an answer to it. If not, that's a no.
 pub(super) fn ask(question: &str) -> bool {
+    match discard_typed() {
+        Ok(()) => ask_at_terminal(question),
+        Err(e) => {
+            warn!("Didn't ask about the data on this computer: {e}");
+            false
+        }
+    }
+}
+
+/// Forget what was typed so far. Raw mode also hands over a line that wasn't
+/// finished with Enter, which would otherwise begin the answer.
+fn discard_typed() -> io::Result<()> {
+    enable_raw_mode()?;
+    let discarded = read_typed(Instant::now() + Duration::from_secs(2));
+    disable_raw_mode()?;
+    discarded
+}
+
+fn read_typed(latest: Instant) -> io::Result<()> {
+    while event::poll(Duration::from_millis(50))? {
+        event::read()?;
+        if Instant::now() > latest {
+            return Err(io::Error::other("the typing didn't stop"));
+        }
+    }
+    Ok(())
+}
+
+/// No answer is a no.
+fn ask_at_terminal(question: &str) -> bool {
     print!("{question}");
     let mut answer = String::new();
     let read = io::stdout()
