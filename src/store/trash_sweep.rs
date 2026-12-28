@@ -63,6 +63,7 @@ impl Store {
     /// queueing a `DELETE` for any of them — the Empty Trash follow-up once
     /// the server has already removed them. Returns the number removed.
     pub(crate) fn remove_all_trashed(&self) -> Result<usize> {
+        let _held = self.hold()?;
         let tasks = self.sweep_kind::<Task>(|e| e.entity.is_trashed)?;
         let projects = self.sweep_kind::<Project>(|e| e.entity.is_trashed)?;
         Ok(tasks + projects)
@@ -78,6 +79,7 @@ impl Store {
         &self,
         doomed: impl Fn(&WithSync<T>) -> bool,
     ) -> Result<(Vec<WithSync<T>>, usize)> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let before = entities.len();
         entities.retain(|e| !doomed(e));

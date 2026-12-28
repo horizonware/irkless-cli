@@ -13,6 +13,7 @@ use super::{
     stamp, unsynced,
 };
 use crate::core::sync_metadata::SyncState;
+use crate::file_lock::FileLock;
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 use crate::store::StoredEntity;
 use crate::store::whose::Verdict;
@@ -48,6 +49,7 @@ impl AccountData {
         server: &HashSet<String>,
         again: bool,
     ) -> Result<Vec<Claim>> {
+        let _held = self.hold()?;
         let live = read_state(&self.live)?.unwrap_or_default();
         let shelf = self.on_shelf();
         let shelf = shelf
@@ -72,8 +74,21 @@ impl AccountData {
     /// The user says it is theirs: make it so. [`Self::settle`] then puts it
     /// in use, once nothing else waits there to be synced. Should this stop
     /// half-way, nothing is lost and the signs still name the account.
-    /// Returns how many changes are left to sync.
+    /// Returns how many changes are left to sync. The question was asked
+    /// without the lock, so another process may have dealt with it since.
     pub(crate) fn adopt(claim: &Claim, account: &Account<'_>) -> Result<usize> {
+        let _held = FileLock::of_data(&claim.path).hold()?;
+        let state = read_state(&claim.path)?.unwrap_or_default();
+        if state.owner.as_deref() == Some(account.id) {
+            return Ok(unsynced(&claim.path));
+        }
+        if state.owner.is_some() || !both_signs_name(&state, account) {
+            anyhow::bail!(
+                "Another irkless window or command has changed the data in {} meanwhile. Nothing \
+                 was changed; try again",
+                claim.path.display()
+            );
+        }
         let store = Store::new_at(claim.path.clone())?;
         store.keep_only_never_sent::<Area>()?;
         store.keep_only_never_sent::<Project>()?;
@@ -95,6 +110,7 @@ impl AccountData {
 
 impl Store {
     fn keep_only_never_sent<T: StoredEntity>(&self) -> Result<()> {
+        let _held = self.hold()?;
         let (kept, sent): (Vec<_>, Vec<_>) = self
             .load::<T>()?
             .into_iter()

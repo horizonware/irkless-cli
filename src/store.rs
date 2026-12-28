@@ -2,6 +2,12 @@
 //!
 //! Manages a profile's `data/{env}/` with one JSON file per entity type.
 //! Each entity is wrapped with `_sync` metadata tracking sync state.
+//!
+//! Other irkless processes may use the same files. Every step that reads and
+//! writes them holds the data lock ([`crate::file_lock`]) from the first read
+//! to the last write, so it works on what is there now and changes nothing
+//! else. A caller whose step takes several calls holds it over all of them
+//! ([`Store::hold`]).
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -13,6 +19,7 @@ use std::sync::Mutex;
 
 use crate::core::entity::EntityKind;
 use crate::core::workspace::{WorkspaceData, WorkspaceKinds};
+use crate::file_lock::{FileLock, Held};
 use crate::fs_security::{ensure_private_dir, set_private_file_permissions};
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 use crate::query::trash;
@@ -27,6 +34,8 @@ mod batch;
 #[cfg(test)]
 mod batch_tests;
 mod owner;
+#[cfg(test)]
+mod processes_tests;
 mod push_gate;
 mod set_aside;
 mod tag_copies;
@@ -72,6 +81,7 @@ pub(crate) enum RefusedOutcome {
 
 pub(crate) struct Store {
     data_dir: PathBuf,
+    files: FileLock,
     /// Trash retention window applied by the age-concealment sweep on every
     /// workspace load. Resolved server header → config → 30 by the caller.
     trash_retention_days: u32,
@@ -89,16 +99,26 @@ pub(crate) struct Store {
 impl Store {
     /// Create a store rooted at an explicit profile data directory.
     pub(crate) fn new_at(data_dir: PathBuf) -> Result<Self> {
+        let files = FileLock::of_data(&data_dir);
+        // Not while another process moves the directory.
+        let _held = files.hold()?;
         ensure_private_dir(&data_dir)
             .with_context(|| format!("Failed to create data dir: {}", data_dir.display()))?;
         Ok(Self {
             notices: Mutex::new(set_aside::Notices::left_over(&data_dir)),
             guard: OwnerGuard::open(&data_dir),
+            files: files.clone(),
             data_dir,
             trash_retention_days: trash::DEFAULT_RETENTION_DAYS,
             push_gate: PushGate::default(),
             unlinked: Mutex::default(),
         })
+    }
+
+    /// Make several calls one step for other processes. Not to be kept across
+    /// an `await`.
+    pub(crate) fn hold(&self) -> Result<Held> {
+        self.files.hold()
     }
 
     /// Tells whether the data here still belongs to the same account.
@@ -142,6 +162,7 @@ impl Store {
     /// Resolve the retention window from the persisted sync state (server
     /// header, when it has been seen) falling back to `config_days`.
     pub(crate) fn resolve_trash_retention_days(&mut self, config_days: u32) -> Result<u32> {
+        let _held = self.hold()?;
         let state = self.load_sync_state()?;
         self.trash_retention_days =
             trash::resolve_retention_days(state.trash_retention_days, Some(config_days));
@@ -158,6 +179,7 @@ impl Store {
 
     /// Load `T`'s file. Returns an empty vec if the file doesn't exist.
     fn load<T: StoredEntity>(&self) -> Result<Vec<WithSync<T>>> {
+        let _held = self.hold()?;
         self.guard.check()?;
         let path = self.entity_path(T::KIND);
         if !path.exists() {
@@ -172,6 +194,7 @@ impl Store {
 
     /// Save `T`'s file using atomic write (write .tmp, rename).
     fn save<T: StoredEntity>(&self, entities: &[WithSync<T>]) -> Result<()> {
+        let _held = self.hold()?;
         self.guard.check()?;
         atomic_write(&self.entity_path(T::KIND), entities)
     }
@@ -187,6 +210,7 @@ impl Store {
     /// and their files are not read. Tasks and projects are swept and loaded
     /// in one parse.
     pub(crate) fn load_workspace_kinds(&self, kinds: WorkspaceKinds) -> Result<WorkspaceData> {
+        let _held = self.hold()?;
         let now = chrono::Utc::now();
         let mut ws = WorkspaceData::default();
         if kinds.tasks {
@@ -208,6 +232,7 @@ impl Store {
     }
 
     pub(crate) fn merge_workspace_from_server(&self, workspace: WorkspaceData) -> Result<()> {
+        let _held = self.hold()?;
         self.merge_snapshot(workspace.areas)?;
         self.merge_snapshot(workspace.projects)?;
         self.merge_snapshot(workspace.tags)?;
@@ -232,6 +257,7 @@ impl Store {
     /// Merge a full plans snapshot: synced plans absent from it are dropped,
     /// local unpushed changes are kept.
     pub(crate) fn merge_plans_snapshot(&self, plans: Vec<Plan>) -> Result<()> {
+        let _held = self.hold()?;
         let (dead, live): (Vec<Plan>, Vec<Plan>) =
             plans.into_iter().partition(|p| p.deleted_at.is_some());
         self.merge_snapshot(live)?;
@@ -240,6 +266,7 @@ impl Store {
 
     /// Merge a plans delta: live rows upsert, tombstones remove synced rows.
     pub(crate) fn merge_plans_delta(&self, delta: Vec<Plan>) -> Result<()> {
+        let _held = self.hold()?;
         let (dead, live): (Vec<Plan>, Vec<Plan>) =
             delta.into_iter().partition(|p| p.deleted_at.is_some());
         self.merge_delta(live)?;
@@ -251,6 +278,7 @@ impl Store {
     /// the plan stays, marked `deleted_on_server`, and each later call tries
     /// again. Returns how many were removed.
     pub(crate) fn drop_tombstoned_plans(&self, dead: &[Plan]) -> Result<usize> {
+        let _held = self.hold()?;
         let dead: HashSet<&str> = dead.iter().map(|d| d.id.as_str()).collect();
         let (gone, mut entities): (Vec<WithSync<Plan>>, Vec<WithSync<Plan>>) = self
             .load::<Plan>()?
@@ -281,6 +309,7 @@ impl Store {
     /// Adopt a FULL payload's plans: the key's presence sets the capability
     /// gate (`cli-plans` D1); when present the snapshot is merged.
     pub(crate) fn adopt_plans_snapshot(&self, plans: Option<Vec<Plan>>) -> Result<()> {
+        let _held = self.hold()?;
         // An unreadable state is never replaced: it may name an owner.
         let mut state = self.load_sync_state()?;
         if state.plans_enabled != plans.is_some() {
@@ -306,6 +335,7 @@ impl Store {
 
     /// The owner stays what it was: see [`OwnerGuard::stamped`].
     pub(crate) fn save_sync_state(&self, state: &PersistentSyncState) -> Result<()> {
+        let _held = self.hold()?;
         self.guard.check()?;
         let path = owner::state_path(&self.data_dir);
         write_durably(&path, &self.guard.stamped(state)?)
@@ -320,6 +350,7 @@ impl Store {
     /// on the server and is dropped, and so is an edited one once its edit is
     /// set aside. A repeated id counts once, the last row winning.
     pub(crate) fn merge_snapshot<T: StoredEntity>(&self, server_entities: Vec<T>) -> Result<()> {
+        let _held = self.hold()?;
         self.forget_unlinked(&server_entities)?;
         let existing: Vec<WithSync<T>> = self.load()?;
         let mut unpushed: HashMap<&str, &WithSync<T>> = HashMap::new();
@@ -381,6 +412,7 @@ impl Store {
         if server_delta.is_empty() {
             return Ok(());
         }
+        let _held = self.hold()?;
         self.forget_unlinked(&server_delta)?;
 
         let mut entities: Vec<WithSync<T>> = self.load()?;
@@ -443,6 +475,7 @@ impl Store {
 
     /// Every row, of any kind, that the server may not have yet.
     pub(crate) fn new_ids(&self) -> Result<HashSet<String>> {
+        let _held = self.hold()?;
         fn add<T: StoredEntity>(store: &Store, ids: &mut HashSet<String>) -> Result<()> {
             let rows = store.load::<T>()?.into_iter();
             ids.extend(
@@ -466,6 +499,7 @@ impl Store {
     /// [`Store::mark_pushed_synced`], which guards against mid-push writes.
     #[cfg(test)]
     pub(crate) fn mark_synced<T: StoredEntity>(&self, id: &str) -> Result<bool> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let found = if let Some(entity) = entities.iter_mut().find(|e| e.entity.id() == id) {
             entity.sync.mark_synced();
@@ -504,6 +538,7 @@ impl Store {
         pushed: &T,
         settle: impl FnOnce(&mut WithSync<T>),
     ) -> Result<AdoptOutcome> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let id = pushed.id().to_string();
         let Some(pos) = entities.iter().position(|e| e.entity.id() == id) else {
@@ -522,6 +557,7 @@ impl Store {
     /// the push has just created it on the server. Record a pending delete
     /// so the next push removes it there, and pulls cannot resurrect it.
     pub(crate) fn tombstone_pushed<T: StoredEntity>(&self, pushed: T) -> Result<()> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         if entities.iter().any(|e| e.entity.id() == pushed.id()) {
             return Ok(());
@@ -535,6 +571,7 @@ impl Store {
 
     /// Remove an entity from the store entirely. Returns whether the entity existed.
     pub(crate) fn remove_entity<T: StoredEntity>(&self, id: &str) -> Result<bool> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let before = entities.len();
         let mut unlinked = Vec::new();
@@ -556,6 +593,7 @@ impl Store {
     /// Add a new entity to the store with "new" sync state.
     /// Returns false if an entity with the same ID already exists.
     pub(crate) fn add_entity<T: StoredEntity>(&self, entity: T) -> Result<bool> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let added = add_in(&mut entities, entity);
         if added {
@@ -570,6 +608,7 @@ impl Store {
         id: &str,
         updater: impl FnOnce(&mut T),
     ) -> Result<Option<T>> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let result = update_in(&mut entities, id, updater);
         // Nothing changed when the id is unknown: don't rewrite the file.
@@ -583,6 +622,7 @@ impl Store {
     /// about the server's copy: a row it has, or may have, never becomes one
     /// that could be deleted without telling it.
     pub(crate) fn restore_entity<T: StoredEntity>(&self, entity: T) -> Result<()> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         restore_in(&mut entities, entity);
         self.save(&entities)
@@ -593,6 +633,7 @@ impl Store {
     /// deleted since the pass read it, so there is nothing to send. Only for
     /// a row the server isn't known to have.
     pub(crate) fn mark_sent<T: StoredEntity>(&self, id: &str) -> Result<bool> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let Some(entry) = entities.iter_mut().find(|e| e.entity.id() == id) else {
             return Ok(false);
@@ -622,6 +663,7 @@ impl Store {
         id: &str,
         updater: impl FnOnce(&mut T),
     ) -> Result<bool> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let Some(entry) = entities.iter_mut().find(|e| e.entity.id() == id) else {
             return Ok(false);
@@ -633,6 +675,7 @@ impl Store {
 
     /// Mark an entity as deleted (soft delete).
     pub(crate) fn mark_deleted<T: StoredEntity>(&self, id: &str) -> Result<bool> {
+        let _held = self.hold()?;
         let mut entities: Vec<WithSync<T>> = self.load()?;
         let found = mark_deleted_in(&mut entities, id);
         if found {

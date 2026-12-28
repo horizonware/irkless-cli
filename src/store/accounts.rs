@@ -8,7 +8,9 @@
 //!
 //! Each step is one rename, so a crash leaves the data in one place or the
 //! other. At worst `data/<env>` is missing or empty; the next settling then
-//! puts the right data there, exactly as it would have.
+//! puts the right data there, exactly as it would have. The data lock is held
+//! over all steps of one decision, so two processes that settle at once do it
+//! one after the other, the second on what the first one left.
 
 use anyhow::{Context, Result};
 use log::{info, warn};
@@ -22,13 +24,14 @@ pub(crate) use super::whose::Account;
 use super::whose::{Rows, Verdict, judge, known, never_synced, same_email};
 use super::{Store, set_aside};
 use crate::core::sync_metadata::PersistentSyncState;
+use crate::file_lock::{FileLock, Held};
 use crate::fs_security::{ensure_private_dir, set_private_file_permissions};
 use crate::profile::ResolvedProfile;
 
 mod claims;
 pub(crate) use claims::Claim;
 
-const SHELF: &str = "other-accounts";
+pub(crate) const SHELF: &str = "other-accounts";
 
 /// Preferences of this computer (theme, start view), none of an account.
 const PREFERENCES: &str = "config.json";
@@ -90,10 +93,16 @@ impl AccountData {
         }
     }
 
+    /// One lock for the data here and on the shelf.
+    fn hold(&self) -> Result<Held> {
+        FileLock::of_data(&self.live).hold()
+    }
+
     /// Write down what tells whose the data is while it is still there: a
     /// sign-in replaces both `session_email`, the email this environment is
     /// signed in with, and the username. Call it before one.
     pub(crate) fn note_signs(&self, session_email: Option<String>) -> Result<()> {
+        let _held = self.hold()?;
         let mut state = read_state(&self.live)?.unwrap_or_default();
         if state.owner.is_some() || state.owner_email.is_some() || Rows::of(&self.live).is_empty() {
             return Ok(());
@@ -109,6 +118,7 @@ impl AccountData {
 
     /// What [`Self::settle`] needs to know before it can decide.
     pub(crate) fn question(&self, account: &Account<'_>) -> Result<Question> {
+        let _held = self.hold()?;
         let state = read_state(&self.live)?.unwrap_or_default();
         let verdict = judge(&state, &Rows::of(&self.live), account, None);
         if matches!(verdict, Verdict::Ask(_)) {
@@ -140,6 +150,7 @@ impl AccountData {
         if account.id.trim().is_empty() {
             anyhow::bail!("The server didn't say which account this is");
         }
+        let _held = self.hold()?;
         ensure_private_dir(&self.live)?;
         let state = read_state(&self.live)?.unwrap_or_default();
         let rows = Rows::of(&self.live);
@@ -208,6 +219,7 @@ impl AccountData {
     /// Without the server the ids can't be compared, so this only objects to
     /// what is known to be wrong or was left open by a sign-in.
     pub(crate) fn may_show(&self, email: &str) -> Result<Shown> {
+        let _held = self.hold()?;
         let state = read_state(&self.live)?.unwrap_or_default();
         let rows = Rows::of(&self.live);
         if state.owner.is_none() && (rows.is_empty() || never_synced(&state, &rows)) {

@@ -6,9 +6,9 @@
 //! place. From then on this store is over ([`OtherOwner`]), also if the first
 //! account comes back: what the window shows is out of date by then.
 //!
-//! The look and the write that follows are two steps. A window that writes in
-//! the very moment another one swaps the data still needs a lock around both,
-//! as do two windows that settle at once ([`super::accounts`]).
+//! The look and the read or write that follows are one step: the data lock is
+//! held over both ([`crate::file_lock`]), and whoever swaps the data holds it
+//! too ([`super::accounts`]).
 
 use anyhow::{Context, Result};
 use std::fs;

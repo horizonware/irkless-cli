@@ -7,6 +7,10 @@
 //! touched file's `.tmp` first and renames only once they all landed; a
 //! failed rename puts the already-renamed files back. Nothing is written
 //! before `commit`, so dropping a batch (or an op error) writes nothing.
+//!
+//! The data lock is held from the first load until the batch is gone, so no
+//! other process changes a staged file, or whose data it is, before the last
+//! rename (or the last file put back).
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -14,6 +18,7 @@ use std::path::PathBuf;
 
 use super::{Store, StoredEntity, WithSync, add_in, mark_deleted_in, update_in};
 use crate::core::entity::EntityKind;
+use crate::file_lock::Held;
 use crate::fs_security::set_private_file_permissions;
 use crate::models::{Area, Collection, Plan, Project, Tag, Task};
 
@@ -26,6 +31,7 @@ pub(crate) struct Staged<T> {
 /// Pending writes across the entity files, applied by [`Batch::commit`].
 pub(crate) struct Batch<'s> {
     store: &'s Store,
+    held: Option<Held>,
     tasks: Option<Staged<Task>>,
     projects: Option<Staged<Project>>,
     areas: Option<Staged<Area>>,
@@ -84,6 +90,7 @@ impl Store {
     pub(crate) const fn batch(&self) -> Batch<'_> {
         Batch {
             store: self,
+            held: None,
             tasks: None,
             projects: None,
             areas: None,
@@ -98,6 +105,7 @@ impl Store {
 impl Batch<'_> {
     fn staged<T: Batched>(&mut self) -> Result<&mut Staged<T>> {
         let store = self.store;
+        self.hold()?;
         let slot = T::slot(self);
         if slot.is_none() {
             *slot = Some(Staged {
@@ -107,6 +115,13 @@ impl Batch<'_> {
         }
         slot.as_mut()
             .context("staged entity file vanished after loading")
+    }
+
+    fn hold(&mut self) -> Result<()> {
+        if self.held.is_none() {
+            self.held = Some(self.store.hold()?);
+        }
+        Ok(())
     }
 
     /// `Store::add_entity`, staged.
@@ -138,7 +153,8 @@ impl Batch<'_> {
     }
 
     /// Write every touched file, or none of them.
-    pub(crate) fn commit(self) -> Result<()> {
+    pub(crate) fn commit(mut self) -> Result<()> {
+        self.hold()?;
         self.store.guard.check()?;
         let mut prepared = Vec::new();
         self.prepare(self.tasks.as_ref(), &mut prepared)?;
