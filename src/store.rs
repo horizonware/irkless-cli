@@ -474,6 +474,9 @@ impl Store {
         self.get_needing_sync::<Tag>()?;
         self.get_needing_sync::<Task>()?;
         self.get_needing_sync::<Collection>()?;
+        if self.plans_enabled() {
+            self.get_needing_sync::<Plan>()?;
+        }
         Ok(self.count_needing_sync())
     }
 

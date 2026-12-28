@@ -313,7 +313,8 @@ impl Turn {
             Ok(Opened::Locked(file)) => Some(Self { file: Some(file) }),
             Ok(Opened::Taken) => None,
             Ok(Opened::Linked) => {
-                log::warn!("Not used: {}", Linked(path.to_path_buf()));
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| log::warn!("Not used: {}", Linked(path.to_path_buf())));
                 None
             }
             Err(e) => {
@@ -519,7 +520,11 @@ mod tests {
             .unwrap();
         // As when this process ends: closed, not released.
         drop(turn.file.take());
-        let free = Turn::take(&path).is_some();
+        // A program that another test starts has it for the moment till it runs.
+        let free = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            Turn::take(&path).is_some()
+        });
         program.kill().unwrap();
         program.wait().unwrap();
         assert!(free);
