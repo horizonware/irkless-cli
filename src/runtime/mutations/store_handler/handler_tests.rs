@@ -513,7 +513,7 @@ async fn undo_is_deferred_while_a_push_runs_then_proceeds() {
             .await,
     );
     // A push pass runs over the still-dirty task.
-    let pass = h.store.lock().await.push_gate().begin();
+    let pass = h.store.lock().await.push_gate().begin().unwrap();
 
     crate::runtime::mutations::dispatch::run_history(&mut app, &h, crate::undo::Direction::Undo)
         .await;
@@ -657,7 +657,7 @@ async fn an_undo_after_a_failed_push_does_not_block_later_edits() {
     assert!(process_next_mutation(&mut app, &h).await);
 
     // The pass fails: the row stays dirty.
-    let pass = h.store.lock().await.push_gate().begin();
+    let pass = h.store.lock().await.push_gate().begin().unwrap();
     app.enqueue_mutation(PendingMutation::Undo);
     app.enqueue_mutation(PendingMutation::ToggleFlag("t1".to_string()));
     process_next_mutation(&mut app, &h).await;
@@ -694,7 +694,7 @@ async fn undoing_the_delete_of_a_row_being_pushed_waits() {
     let pass = {
         let store = h.store.lock().await;
         store.add_entity(tag).unwrap();
-        let pass = store.push_gate().begin();
+        let pass = store.push_gate().begin().unwrap();
         pass.take(EntityKind::Tags, std::iter::once("g1".to_string()));
         pass
     };

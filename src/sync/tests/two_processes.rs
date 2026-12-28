@@ -132,3 +132,41 @@ async fn an_undo_waits_for_another_process_that_is_sending_the_row() {
     let gate = one.store.lock().await.push_gate().clone();
     assert!(!gate.is_asked(), "nobody waits any more");
 }
+
+/// An undo elsewhere couldn't see such a pass.
+#[tokio::test]
+async fn nothing_is_pushed_without_the_lock_that_shows_it() {
+    let remote = Arc::new(MockRemote::default());
+    let (one, tmp) = harness(remote.clone());
+    let two = another(&tmp, &remote);
+    let store = one.store.lock().await;
+    store.add_entity(task(TASK_ID, "T")).unwrap();
+    drop(store);
+    let theirs = two.store.lock().await.push_gate().begin().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let tally = one.push_changes(&tx).await.unwrap();
+    assert_eq!(tally.failed, 1, "still waiting");
+    assert!(remote.attempts.lock().unwrap().is_empty());
+    assert!(!one.store.lock().await.push_gate().is_up());
+    drop(theirs);
+    one.push_changes(&tx).await.unwrap();
+    assert_eq!(one.store.lock().await.count_needing_sync(), 0);
+}
+
+/// It has nothing to send with, but others may.
+#[tokio::test]
+async fn a_process_that_is_refused_gives_the_turn_back() {
+    let remote = Arc::new(MockRemote::default());
+    let (mut one, tmp) = harness(remote.clone());
+    let two = another(&tmp, &remote);
+    let store = one.store.lock().await;
+    store.add_entity(task(TASK_ID, "T")).unwrap();
+    drop(store);
+    let (tx, _rx) = mpsc::channel(8);
+    *remote.upsert_payment_required.lock().unwrap() = Some(super::account::EXPIRED.to_string());
+    one.sync_cycle(&tx).await;
+    assert!(two.turn().await.is_some(), "a lapsed account");
+    *remote.signed_out.lock().unwrap() = true;
+    one.sync_cycle(&tx).await;
+    assert!(two.turn().await.is_some(), "signed out");
+}

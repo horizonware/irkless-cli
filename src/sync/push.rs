@@ -163,7 +163,15 @@ impl SyncService {
     ) -> Result<PushTally> {
         // Undo / redo wait for this pass, whatever started it. Raised before
         // the first row is read, lowered however the pass ends.
-        let pass = self.begin_pass().await;
+        let Some(pass) = self.begin_pass().await else {
+            // Left to the next cycle; till then every row counts as waiting.
+            let tally = PushTally {
+                failed: self.count_unpushed().await,
+                ..PushTally::default()
+            };
+            self.report_push(event_tx, &tally);
+            return Ok(tally);
+        };
         let tally = self.run_pass(&pass, event_tx).await;
         drop(pass);
         // First: a push that failed because of it needs no words of its own.
@@ -172,18 +180,26 @@ impl SyncService {
         Ok(tally)
     }
 
-    /// Raise the gate, once whoever waits for it has had their turn.
-    async fn begin_pass(&self) -> PushPass {
+    /// Raise the gate, once whoever waits for it has had their turn. `None`:
+    /// other processes couldn't see it (`PushGate::begin`), or the data can't
+    /// be had.
+    async fn begin_pass(&self) -> Option<PushPass> {
         let latest = tokio::time::Instant::now() + MAX_HOLD;
         loop {
             {
                 let store = self.store().await;
-                // Another process looks at the gate under it. If it can't be
-                // had, the pass reads no row either.
-                let _held = store.hold();
+                let is_late = tokio::time::Instant::now() >= latest;
                 let gate = store.push_gate();
-                if !gate.is_asked() || tokio::time::Instant::now() >= latest {
-                    return gate.begin();
+                // Another process looks at the gate under the data lock.
+                if let Ok(_held) = store.hold()
+                    && (is_late || !gate.is_asked())
+                    && let Some(pass) = gate.begin()
+                {
+                    return Some(pass);
+                }
+                if is_late {
+                    warn!("[sync] Push put off: another process has its lock, or the data");
+                    return None;
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

@@ -70,17 +70,17 @@ impl PushGate {
     }
 
     /// Raise the gate until the returned pass drops. Call it under the data
-    /// lock. Only one process syncs at a time, so nobody else's gate is up.
-    pub(crate) fn begin(&self) -> PushPass {
-        let turn = Turn::take(&self.0.lock);
-        if turn.is_none() {
-            log::warn!("Another process is pushing too");
-        }
+    /// lock. `None`: another process has `push.<env>.lock`, so an undo there
+    /// wouldn't see this pass, and it mustn't run. Only one process syncs at
+    /// a time and the others look at the lock under the data lock, so that
+    /// is short, unless the system doesn't keep to its locks.
+    pub(crate) fn begin(&self) -> Option<PushPass> {
+        let turn = Turn::take(&self.0.lock)?;
         self.state().taken = Some(HashSet::new());
-        PushPass {
+        Some(PushPass {
             gate: self.clone(),
             _turn: turn,
-        }
+        })
     }
 
     /// A pass of another process is running. Call it under the data lock.
@@ -152,7 +152,7 @@ impl PushGate {
 #[derive(Debug)]
 pub(crate) struct PushPass {
     gate: PushGate,
-    _turn: Option<Turn>,
+    _turn: Turn,
 }
 
 impl PushPass {
