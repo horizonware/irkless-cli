@@ -376,10 +376,36 @@ async fn permanent_delete_of_a_missing_task_is_a_no_op() {
         .await,
     );
 
-    assert!(app.undo.feedback.is_none());
+    let said = app.undo.feedback.as_deref();
+    assert_eq!(said, Some("It is no longer in the Trash"));
     assert!(rx.try_recv().is_err());
     assert_eq!(stored(&h).await.tasks.len(), 4);
     assert_eq!(stored(&h).await.projects.len(), 2);
+}
+
+#[tokio::test]
+async fn permanent_delete_spares_what_another_window_restored() {
+    let (h, mut app, _tmp, _rx) = seeded().await;
+    let trashed = h
+        .handle_trash_project(
+            &app.mutation_context(),
+            "p1".to_string(),
+            DeleteProjectMode::Cascade,
+        )
+        .await;
+    app.apply_outcome(trashed);
+    let stale = app.mutation_context();
+    let restored = h
+        .handle_restore(&stale, vec![TrashEntity::Project("p1".to_string())])
+        .await;
+    assert!(!restored.is_failure());
+
+    let target = TrashEntity::Project("p1".to_string());
+    app.apply_outcome(h.handle_permanent_delete(&stale, target).await);
+
+    let w = stored(&h).await;
+    assert!(!find_project(&w, "p1").unwrap().is_trashed);
+    assert!(find_task(&w, "a").is_some());
 }
 
 /// A logged-in `Client` pointed at `base_url` (token from a temp dir).

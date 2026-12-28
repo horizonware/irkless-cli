@@ -48,7 +48,9 @@ pub(crate) use status_groups::move_to_status_group;
 pub(crate) use tag_edit::{
     TagEditPatch, TagRefusal, create_tag, delete_tag, edit_tag, parent_candidates, validate_tag,
 };
-pub(crate) use trash::{restore_batch, restore_entities, trash_project, trash_task};
+pub(crate) use trash::{
+    delete_trashed, restore_batch, restore_entities, trash_project, trash_task,
+};
 
 /// Client rank write guard (spec "CLI Rank Write Guard") applied where a
 /// patch stores a rank: canonical form, re-resolved into (duplicate, next

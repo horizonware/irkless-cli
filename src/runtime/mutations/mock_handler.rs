@@ -13,7 +13,7 @@ use crate::app::mutation_outcome::{
     HistoryStep, Landed, MutationContext, MutationOutcome, UiEffect, UndoRecord,
 };
 use crate::app::{self};
-use crate::core::commands::{self, DeleteAreaMode, DeleteProjectMode, TagEditPatch, TrashEntity};
+use crate::core::commands::{self, DeleteAreaMode, TagEditPatch, TrashEntity};
 use crate::core::entity::EntityKind;
 use crate::core::quick_add;
 use crate::models::{Area, Project, Task};
@@ -343,17 +343,13 @@ impl MutationHandler for MockHandler {
         ctx: &MutationContext,
         target: TrashEntity,
     ) -> MutationOutcome {
-        let now = chrono::Utc::now().to_rfc3339();
         let mut workspace = ctx.workspace.clone();
-        let changes = match &target {
-            TrashEntity::Task(id) => commands::delete_task(&mut workspace.tasks, id),
-            TrashEntity::Project(id) => commands::delete_project(
-                &mut workspace.projects,
-                &mut workspace.tasks,
-                id,
-                DeleteProjectMode::Cascade,
-                &now,
-            ),
+        let now = chrono::Utc::now().to_rfc3339();
+        let Some(changes) = commands::delete_trashed(&mut workspace, &target, &now) else {
+            return MutationOutcome {
+                feedback: Some(Feedback::NotInTrash),
+                ..MutationOutcome::default()
+            };
         };
         // Like the store: nothing may resurrect a permanently deleted row.
         let gone: Vec<(EntityKind, String)> = changes

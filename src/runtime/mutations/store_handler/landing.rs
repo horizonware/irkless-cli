@@ -79,33 +79,6 @@ impl StoreHandler {
         }
     }
 
-    /// `land` without the undo entry or the completion mirror — for
-    /// permanent deletes, which must not be resurrectable once the server
-    /// has removed the row.
-    pub(super) async fn land_unrecorded(
-        &self,
-        workspace: WorkspaceData,
-        changes: &ChangeSet,
-        rebuild_sidebar: bool,
-    ) -> MutationOutcome {
-        if changes.is_empty() {
-            return MutationOutcome::default();
-        }
-        let store = self.store.lock().await;
-        if let Err(e) = Self::write_batch(&store, changes) {
-            return MutationOutcome::save_failed(&e);
-        }
-        drop(store);
-        self.signal_change();
-        MutationOutcome {
-            landed: Some(Landed {
-                workspace,
-                rebuild_sidebar,
-            }),
-            ..MutationOutcome::default()
-        }
-    }
-
     /// Low-level write of a `ChangeSet` to the store (no undo recording):
     /// all of it or, on any failure, none of it (`store::Batch`).
     /// Undo/redo replay must NOT call this — replay writes snapshots

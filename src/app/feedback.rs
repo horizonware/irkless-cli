@@ -57,6 +57,7 @@ pub(crate) enum Feedback {
         total: usize,
     },
     DeletedPermanently,
+    NotInTrash,
     EmptyTrashOffline,
     EmptyTrashFailed,
     TrashEmptied(usize),
@@ -103,8 +104,8 @@ impl Feedback {
         match self {
             Self::SaveFailed => SAVE_FAILED.to_string(),
             Self::FilesBusy => crate::file_lock::Busy.to_string(),
-            Self::Notice(text) | Self::Gone(text) => text.clone(),
             Self::FilesLinked(linked) => linked.to_string(),
+            Self::Notice(text) | Self::Gone(text) => text.clone(),
             Self::GroupMoved(target) => group_moved(target),
             Self::Trashed { tasks, projects } => trashed(*tasks, *projects),
             Self::Restored { count, notes } => restored(*count, notes),
@@ -114,6 +115,7 @@ impl Feedback {
             Self::TagCopiesFailed => TAG_COPIES_FAILED.to_string(),
             Self::QuickAddPartial { saved, total } => quick_add_partial(*saved, *total),
             Self::DeletedPermanently => "Deleted permanently".to_string(),
+            Self::NotInTrash => "It is no longer in the Trash".to_string(),
             Self::EmptyTrashOffline => "Empty Trash needs a connection".to_string(),
             Self::EmptyTrashFailed => {
                 "Couldn't empty Trash on the server. Try again (details in irkless.log)".to_string()

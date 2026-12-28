@@ -1,8 +1,12 @@
 //! Trash and restore commands. Split out of `commands.rs` (over its size
 //! budget).
 
-use super::{ChangeSet, DeleteProjectMode, LocationTarget, TrashEntity, resolve_location};
+use super::{
+    ChangeSet, DeleteProjectMode, LocationTarget, TrashEntity, delete_project, delete_task,
+    resolve_location,
+};
 use crate::core::gtd::{self, GtdStatus};
+use crate::core::workspace::WorkspaceData;
 use crate::models::{Area, Project, Task};
 
 /// Ids of `root` and every live descendant (subtask subtree), root first.
@@ -277,6 +281,27 @@ pub(crate) fn restore_batch(
 ) -> (ChangeSet, Vec<String>) {
     let members = batch_members(projects, tasks, batch_id);
     restore_entities(areas, projects, tasks, &members, now)
+}
+
+/// Delete `target` for good; a project takes its tasks with it. `None`: it
+/// isn't in the Trash.
+pub(crate) fn delete_trashed(
+    workspace: &mut WorkspaceData,
+    target: &TrashEntity,
+    now: &str,
+) -> Option<ChangeSet> {
+    let (tasks, projects) = (&mut workspace.tasks, &mut workspace.projects);
+    match target {
+        TrashEntity::Task(id) => {
+            tasks.iter().find(|t| &t.id == id && t.is_trashed)?;
+            Some(delete_task(tasks, id))
+        }
+        TrashEntity::Project(id) => {
+            projects.iter().find(|p| &p.id == id && p.is_trashed)?;
+            let mode = DeleteProjectMode::Cascade;
+            Some(delete_project(projects, tasks, id, mode, now))
+        }
+    }
 }
 
 #[cfg(test)]
