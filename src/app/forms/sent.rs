@@ -42,6 +42,29 @@ impl SentForm {
             Self::Collection(form) => (EntityKind::Collections, form.editing_id.as_deref()?),
         })
     }
+
+    /// The notes it was opened with and the ones it saves. `None`: it has
+    /// none, or they were left alone.
+    pub(crate) fn changed_notes(&self) -> Option<(String, String)> {
+        let text = |notes: Option<&String>| notes.cloned().unwrap_or_default();
+        let (opened, saved) = match self {
+            Self::Notes(edit) => (edit.opened.clone(), edit.text.clone()),
+            Self::Task(form) => (
+                text(form.opened.as_ref()?.notes.as_ref()),
+                text(form.to_patch().notes.as_ref()),
+            ),
+            Self::Project(form) => (
+                text(form.opened.as_ref()?.notes.as_ref()),
+                form.notes_text(),
+            ),
+            Self::Area(form) => (
+                text(form.opened.as_ref()?.notes.as_ref()),
+                form.notes_text(),
+            ),
+            Self::Tag(_) | Self::Collection(_) => return None,
+        };
+        (opened.trim() != saved.trim()).then_some((opened, saved))
+    }
 }
 
 impl PendingMutation {

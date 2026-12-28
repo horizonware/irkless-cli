@@ -291,6 +291,37 @@ async fn a_change_to_something_gone_says_that_nothing_was_done() {
 }
 
 #[tokio::test]
+async fn notes_that_replace_ones_changed_elsewhere_can_be_undone_to_those() {
+    for seen in [false, true] {
+        let mut window = Window::open().await;
+        window.open_notes();
+        window.write("my ");
+        window
+            .elsewhere(|store| {
+                let change = |task: &mut Task| task.notes = Some("theirs".into());
+                store.update_entity::<Task>("alpha", change).unwrap();
+            })
+            .await;
+        if seen {
+            window.reload().await;
+        }
+        window.save().await;
+        assert_eq!(window.notes("alpha").await.unwrap(), "my notes of alpha");
+        assert!(window.said().contains("Ctrl+Z"), "{}", window.said());
+        let undo = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        window.app.handle_key(undo);
+        window.run().await;
+        assert_eq!(window.notes("alpha").await.unwrap(), "theirs");
+    }
+    // Nobody else changed them: nothing to tell.
+    let mut window = Window::open().await;
+    window.open_notes();
+    window.write("my ");
+    window.save().await;
+    assert!(!window.said().contains("Ctrl+Z"), "{}", window.said());
+}
+
+#[tokio::test]
 async fn a_form_of_a_task_in_the_trash_by_now_is_saved_there_and_says_so() {
     let mut window = Window::open().await;
     window.open_notes();
