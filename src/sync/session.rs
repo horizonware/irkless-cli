@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 use super::{SyncEvent, SyncService};
 use crate::api::{HttpStatusError, session::SessionEnded};
 use crate::core::account::SessionLoss;
+use crate::file_lock::Linked;
 use crate::store::OtherOwner;
 
 /// The one place that says which errors mean the session is over.
@@ -20,6 +21,9 @@ pub(super) fn session_loss(err: &anyhow::Error) -> Option<SessionLoss> {
     }
     if err.downcast_ref::<OtherOwner>().is_some() {
         return Some(SessionLoss::OtherAccount);
+    }
+    if err.downcast_ref().is_some_and(Linked::is_sign_in) {
+        return Some(SessionLoss::LockLinked);
     }
     err.downcast_ref::<HttpStatusError>()
         .filter(|e| e.status == reqwest::StatusCode::UNAUTHORIZED)
@@ -109,6 +113,20 @@ mod tests {
         ] {
             let err = anyhow::Error::new(ended).context("Sync status check");
             assert_eq!(session_loss(&err), Some(loss));
+        }
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let lock = tmp.path().join("auth.qa.lock");
+            std::os::unix::fs::symlink("elsewhere", &lock).unwrap();
+            let err = anyhow::Error::new(Linked::check(&lock).unwrap_err());
+            let err = err.context("Sync status check");
+            assert_eq!(session_loss(&err), Some(SessionLoss::LockLinked));
+            // Another lock says nothing about the sign-in.
+            let data = tmp.path().join("data.qa.lock");
+            std::os::unix::fs::symlink("elsewhere", &data).unwrap();
+            let err = anyhow::Error::new(Linked::check(&data).unwrap_err());
+            assert_eq!(session_loss(&err), None);
         }
         assert_eq!(session_loss(&anyhow::anyhow!("connection lost")), None);
     }

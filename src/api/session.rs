@@ -197,6 +197,7 @@ impl Client {
         let (Some(env), Some(refused)) = (self.environment, refused) else {
             anyhow::bail!("There is no refused session to replace");
         };
+        self.token_store.check_can_store(&env)?;
         let reply = self.request_login(&refused.email, password).await?;
         let next = AuthSession {
             email: refused.email.clone(),
@@ -290,6 +291,7 @@ impl Client {
         session: &AuthSession,
         refresh_token: &str,
     ) -> Result<Option<AuthSession>> {
+        self.token_store.check_can_store(env)?;
         let _running = Refreshing::start(&self.refreshing);
         let url = format!("{}/auth/cognito/refresh", self.base_url);
         info!("Refreshing the access token for {}", session.email);
