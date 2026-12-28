@@ -201,10 +201,18 @@ async fn run_tui_offline(
 /// A corrupt file must not boot an empty TUI: every view would be blank and
 /// each write (which re-loads the file) would fail silently.
 fn load_cache(s: &Store) -> Result<(WorkspaceData, Vec<Collection>)> {
-    if let Err(e) = s.store_forgotten_tags() {
-        warn!("Failed to store the tags that are only on tasks: {e:#}");
+    let mut workspace = s.load_workspace();
+    // Looked for in what was read anyway: hardly anyone has them.
+    let is_forgotten = |tasks: &[crate::models::Task]| {
+        let mut tags = tasks.iter().flat_map(|task| &task.tags);
+        tags.any(crate::models::Tag::was_never_stored)
+    };
+    if workspace.as_ref().is_ok_and(|ws| is_forgotten(&ws.tasks)) {
+        if let Err(e) = s.store_forgotten_tags() {
+            warn!("Failed to store the tags that are only on tasks: {e:#}");
+        }
+        workspace = s.load_workspace();
     }
-    let workspace = s.load_workspace();
     let loaded = workspace.and_then(|ws| Ok((ws, s.load_collections()?)));
     loaded.with_context(|| {
         format!(
