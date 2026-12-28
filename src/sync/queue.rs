@@ -12,7 +12,10 @@
 //! are pairs of them. A row whose request timed out also sits out the next
 //! 1, 2, 4, then 8 passes, unless it is edited. A row that names a new row
 //! which may still land (of any kind) waits until it has: a parent always
-//! goes first. Rows that did not get through hold a resync back twice in a
+//! goes first. An open subtask, trashed ones included, also waits for the
+//! unsent completion of its parent, for as long as that may still land: the
+//! server completes every open subtask it knows when a parent's completion
+//! arrives, so one sent earlier would end up completed. Rows that did not get through hold a resync back twice in a
 //! row at most: after that it goes ahead, and the merge keeps every unpushed
 //! row or sets it aside.
 //!
@@ -193,9 +196,18 @@ impl LateRows {
         self.rows
             .retain(|(kind, id), _| *kind != T::KIND || ids.contains(id.as_str()));
         drop(ids);
+        let bodies: Vec<serde_json::Value> = dirty
+            .iter()
+            .map(|row| match row.sync.sync_state {
+                SyncState::Deleted => serde_json::Value::Null,
+                _ => serde_json::to_value(to_api_json(&row.entity)).unwrap_or_default(),
+            })
+            .collect();
+        let completing = completing_parents(&dirty, &bodies);
+        let mut awaited = HashSet::new();
         let mut sitting_out = 0;
         let mut rows: Vec<(u64, Queued<T>)> = Vec::with_capacity(dirty.len());
-        for row in dirty {
+        for ((row, body), parent) in dirty.into_iter().zip(&bodies).zip(completing) {
             let id = row.entity.id().to_string();
             let late = self
                 .rows
@@ -208,12 +220,13 @@ impl LateRows {
                 continue;
             }
             let mut needs = Vec::new();
-            if !new.is_empty()
-                && row.sync.sync_state != SyncState::Deleted
-                && let Ok(body) = serde_json::to_value(to_api_json(&row.entity))
-            {
-                collect_named(&body, new, &mut needs);
+            if !new.is_empty() {
+                collect_named(body, new, &mut needs);
                 needs.retain(|named| *named != id);
+            }
+            if let Some(parent) = parent {
+                awaited.insert(parent.clone());
+                needs.push(parent);
             }
             rows.push((failed_in, Queued { row, needs }));
         }
@@ -221,8 +234,31 @@ impl LateRows {
         Queue {
             send: parents_first(rows.into_iter().map(|(_, queued)| queued).collect()),
             sitting_out,
+            awaited,
         }
     }
+}
+
+/// For each row: its parent, if the row is an open subtask and the parent's
+/// completion is unsent too.
+fn completing_parents<T: StoredEntity>(
+    dirty: &[WithSync<T>],
+    bodies: &[serde_json::Value],
+) -> Vec<Option<String>> {
+    let is_completed = |body: &serde_json::Value| body["isCompleted"] == true;
+    let completed: HashSet<&str> = dirty
+        .iter()
+        .zip(bodies)
+        .filter(|(_, body)| is_completed(body))
+        .map(|(row, _)| row.entity.id())
+        .collect();
+    bodies
+        .iter()
+        .map(|body| {
+            let parent = body["parentId"].as_str().filter(|_| !is_completed(body))?;
+            completed.contains(parent).then(|| parent.to_string())
+        })
+        .collect()
 }
 
 /// One kind's rows for one pass.
@@ -230,11 +266,13 @@ pub(super) struct Queue<T> {
     pub(super) send: Vec<Queued<T>>,
     /// Rows that sit this pass out.
     pub(super) sitting_out: usize,
+    /// The parents, new or not, that open subtasks wait for.
+    pub(super) awaited: HashSet<String>,
 }
 
 pub(super) struct Queued<T> {
     pub(super) row: WithSync<T>,
-    /// The new rows it names.
+    /// The new rows it names, and its parent if that is being completed.
     pub(super) needs: Vec<String>,
 }
 

@@ -362,6 +362,7 @@ impl SyncService {
         };
         unsent.retain(|id| !run.stuck.contains(id));
         let queue = self.late_rows().queue(dirty, &unsent, to_api_json);
+        unsent.extend(queue.awaited.iter().cloned());
         let tally = &mut *run.tally;
         tally.failed += queue.sitting_out;
         for Queued { row: entry, needs } in &queue.send {
