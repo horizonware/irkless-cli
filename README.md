@@ -279,6 +279,9 @@ You can have irkless open in several windows and run commands like `irkless task
 them. A change made in one shows up in the others after a moment. If two windows change
 different things about a task, both changes stay; if they change the same thing, the later
 one counts. Undoing a change puts the whole task back as it was before that change.
+An undo waits while another window is sending that change. If that never ends, because the
+other one was stopped or hangs, irkless says so after a minute or so and leaves the task as
+it is.
 
 Older versions of irkless don't know that others are there, so while one of those is open a
 change can still get lost now and then. After an update, restart all your windows.

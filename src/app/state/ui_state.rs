@@ -14,6 +14,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use crate::app::forms::emoji_picker::EmojiPickerState;
 use crate::app::forms::sent::{NotesEdit, SentForm};
@@ -173,6 +174,59 @@ pub(crate) struct FilterUi {
     pub status_grouped: bool,
 }
 
+/// How long an undo or redo has been waiting for another process to finish
+/// sending. That process may be stopped, and then never finishes; the window's
+/// other changes are waiting behind the undo. One in this process always ends.
+#[derive(Debug, Default)]
+pub(crate) struct WaitElsewhere {
+    /// The first and the last time it was put off.
+    put_off: Option<(Instant, Instant)>,
+}
+
+impl WaitElsewhere {
+    /// A request of the other process ends by then, whatever the server does.
+    pub(crate) const LIMIT: Duration = crate::sync::REQUEST_TIMEOUT.saturating_add(MARGIN);
+
+    /// The limit once the user wants to quit.
+    pub(crate) const QUIT_LIMIT: Duration = Duration::from_secs(5);
+
+    #[cfg(test)]
+    pub(crate) fn since(ago: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            put_off: Some((now.checked_sub(ago).unwrap(), now)),
+        }
+    }
+
+    pub(crate) fn note(&mut self, now: Instant) {
+        let first = self.first(now).unwrap_or(now);
+        self.put_off = Some((first, now));
+    }
+
+    /// Since when it goes on. An earlier wait is over if it wasn't tried
+    /// again for a while.
+    fn first(&self, now: Instant) -> Option<Instant> {
+        self.put_off
+            .filter(|(_, last)| now.saturating_duration_since(*last) < MARGIN)
+            .map(|(first, _)| first)
+    }
+
+    /// Whether it may go on.
+    pub(crate) fn is_allowed(&self, now: Instant, quitting: bool) -> bool {
+        let limit = if quitting {
+            Self::QUIT_LIMIT
+        } else {
+            Self::LIMIT
+        };
+        self.first(now)
+            .is_none_or(|first| now.saturating_duration_since(first) < limit)
+    }
+}
+
+/// What a wait may take beyond the request; tries further apart than this
+/// don't belong to one wait.
+const MARGIN: Duration = Duration::from_secs(15);
+
 /// Undo/redo state: the per-view snapshot stacks plus the retry cooldown and
 /// status-line feedback. Whether a push is running is the store's
 /// business (`PushGate`), not undo state.
@@ -181,6 +235,7 @@ pub(crate) struct UndoUi {
     /// Short cooldown after a blocked undo/redo so it retries once the
     /// in-flight push clears (reuses the reorder-cooldown pattern).
     pub cooldown_until: Option<std::time::Instant>,
+    pub elsewhere: WaitElsewhere,
     /// Transient status-line message ("Undo: …" / "Nothing to undo").
     pub feedback: Option<String>,
 }
@@ -321,7 +376,7 @@ pub(crate) struct Modals {
 mod tests {
     use ratatui::layout::Rect;
 
-    use super::RowHit;
+    use super::{Duration, Instant, RowHit, WaitElsewhere};
 
     #[test]
     fn row_hit_maps_rows_to_lines_inside_its_area_only() {
@@ -335,5 +390,25 @@ mod tests {
         assert_eq!(hit.line_at(2, 5), None);
         assert_eq!(hit.line_at(1, 3), None);
         assert_eq!(RowHit::default().line_at(0, 0), None);
+    }
+
+    #[test]
+    fn a_wait_for_another_process_has_an_end() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut wait = WaitElsewhere::default();
+        assert!(wait.is_allowed(at(0), true));
+        for secs in 0..WaitElsewhere::LIMIT.as_secs() {
+            assert!(wait.is_allowed(at(secs), false));
+            wait.note(at(secs));
+        }
+        let end = WaitElsewhere::LIMIT.as_secs();
+        assert!(!wait.is_allowed(at(end), false));
+        assert!(wait.is_allowed(at(end + 60), false), "another wait");
+        wait.note(at(end + 60));
+        assert!(wait.is_allowed(at(end + 61), true));
+        wait.note(at(end + 64));
+        assert!(!wait.is_allowed(at(end + 65), true), "quitting");
+        assert!(wait.is_allowed(at(end + 65), false));
     }
 }

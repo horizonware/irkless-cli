@@ -111,7 +111,7 @@ pub(super) const PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 const MAX_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long one request of a push pass may take.
-pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A row only the user can fix: its title or name, and why it is stuck.
 fn stuck_row<T: StoredEntity>(row: &WithSync<T>, why: &str) -> String {

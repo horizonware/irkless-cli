@@ -19,6 +19,9 @@ pub(crate) const TAG_COPIES_FAILED: &str =
 pub(crate) const UNDO_FAILED: &str = "Couldn't fully undo that on this computer; the list shows what was saved (details in irkless.log)";
 pub(crate) const REDO_FAILED: &str = "Couldn't fully redo that on this computer; the list shows what was saved (details in irkless.log)";
 
+/// What to do about [`Feedback::HistoryGivenUp`], while the window is open.
+pub(crate) const TRY_AGAIN: &str = "; close it, then try again";
+
 /// What a mutation tells the user on the status line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Feedback {
@@ -93,6 +96,11 @@ pub(crate) enum Feedback {
         kept: usize,
     },
     Redone(String),
+    /// An undo (or redo) that waited too long for another process.
+    HistoryGivenUp {
+        undo: bool,
+        label: String,
+    },
     /// A replay hit a failed write; the reloaded list shows what landed.
     UndoFailed,
     RedoFailed,
@@ -160,6 +168,13 @@ impl Feedback {
                 n => format!("Undo: {label} (kept {n} edited follow-ups)"),
             },
             Self::Redone(label) => format!("Redo: {label}"),
+            Self::HistoryGivenUp { undo, label } => {
+                let what = if *undo { "undone" } else { "redone" };
+                format!(
+                    "Not {what}: {label}. Another irkless window or command is still sending \
+                     that change and doesn't finish{TRY_AGAIN}"
+                )
+            }
             Self::UndoFailed => UNDO_FAILED.to_string(),
             Self::RedoFailed => REDO_FAILED.to_string(),
         }

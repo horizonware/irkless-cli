@@ -44,6 +44,7 @@ use crate::core::sync_metadata::{PersistentSyncState, STORE_SHAPE};
 use crate::core::workspace::WorkspaceData;
 use crate::store::Store;
 use payload::UpsertPayload;
+pub(crate) use push::REQUEST_TIMEOUT;
 use quitting::{CycleEnd, QUIT_TIMEOUT};
 use turn::ready;
 pub(crate) use turn::{START_WAIT, wait_for_turn};

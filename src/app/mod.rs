@@ -77,7 +77,7 @@ pub(crate) use state::pending::{
 };
 pub(crate) use state::ui_state::{
     CapturePicker, CaptureState, ConvertPick, FilterUi, InfoPaneUi, Modals, MoveModalUi, PaneRects,
-    RowHit, SearchUi, SidebarUi, TaskListUi, ThemePickerUi, UndoUi,
+    RowHit, SearchUi, SidebarUi, TaskListUi, ThemePickerUi, UndoUi, WaitElsewhere,
 };
 pub(crate) use state::view_types::{
     DisplayItem, ForecastInterval, ForecastMode, InfoItem, LogbookDateFilter, ReviewCategory,

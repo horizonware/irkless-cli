@@ -372,7 +372,13 @@ pub(crate) async fn run_history(app: &mut App, handler: &dyn MutationHandler, di
         Direction::Redo => app.undo.history.peek_redo(&view),
     };
     let Some(entry) = peeked.cloned() else { return };
-    let request = HistoryRequest { dir, view, entry };
+    let quitting = app.loop_flags.should_quit;
+    let request = HistoryRequest {
+        dir,
+        view,
+        entry,
+        may_wait_elsewhere: app.undo.elsewhere.is_allowed(Instant::now(), quitting),
+    };
     let outcome = handler
         .handle_history(&app.mutation_context(), request)
         .await;

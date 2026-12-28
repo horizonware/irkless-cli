@@ -302,6 +302,8 @@ pub(crate) struct HistoryRequest {
     pub(crate) dir: crate::undo::Direction,
     pub(crate) view: String,
     pub(crate) entry: crate::undo::UndoEntry,
+    /// Whether it may (still) wait for another process that is pushing.
+    pub(crate) may_wait_elsewhere: bool,
 }
 
 /// A quick-add batch with its ranks, placed App-side: the ranks depend on
