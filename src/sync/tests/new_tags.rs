@@ -520,3 +520,33 @@ async fn a_tag_gone_from_the_list_that_was_fetched_comes_off_unsent_tasks() {
     assert_eq!(ids, [THEIRS]);
     assert_eq!(sent(&remote), [(EntityKind::Tasks, TASK_ID.to_string())]);
 }
+
+/// The second pass doesn't make a refusal in the first go unsaid.
+#[tokio::test]
+async fn a_refused_row_is_named_when_a_tag_gives_way_in_the_same_push() {
+    let remote = Arc::new(MockRemote::default());
+    let (service, _tmp) = harness(remote.clone());
+    let (handler, mut app) = ui(&service);
+    capture(&mut app, &handler, "Call Sam #calls").await;
+    let tag = stored(&service).tags[0].id.clone();
+    let down = StatusCode::SERVICE_UNAVAILABLE;
+    remote
+        .upsert_statuses
+        .lock()
+        .unwrap()
+        .insert(tag.clone(), down);
+    push(&service).await;
+    remote.upsert_statuses.lock().unwrap().clear();
+    capture(&mut app, &handler, "Refused").await;
+    let tasks = stored(&service).tasks;
+    let refused = tasks.iter().find(|t| t.title == "Refused").unwrap();
+    let rejects = [tag, refused.id.clone()];
+    remote.upsert_rejects.lock().unwrap().extend(rejects);
+    remote.full_snapshot.lock().unwrap().tags = vec![server_tag(THEIRS, "Calls")];
+
+    let (tx, _rx) = mpsc::channel(8);
+    let tally = service.push_changes(&tx).await.unwrap();
+
+    assert_eq!((tally.synced, tally.refused, tally.stuck.len()), (1, 1, 1));
+    assert!(tally.stuck[0].contains("Refused"));
+}

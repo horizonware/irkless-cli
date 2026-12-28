@@ -178,6 +178,8 @@ impl SyncService {
         if tally.gave_way > 0 {
             super::notify_reload(event_tx).await;
             // Tasks whose turn came before the tag's: nothing holds them now.
+            // Refused and invalid rows are still unsent, so the second pass
+            // counts and names them again; the first one's count is dropped.
             if tally.waiting > 0 && !tally.ended && tally.outages == 0 && tally.put_off == 0 {
                 let first = tally;
                 tally = self.run_pass(&pass, event_tx).await;
