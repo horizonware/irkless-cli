@@ -17,7 +17,7 @@ to sync one list between all your devices.
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-b4402f)](LICENSE)
 [![Platforms: macOS, Linux, WSL](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20WSL-17181b)](#install)
 [![Built with Rust](https://img.shields.io/badge/built_with-Rust-17181b)](https://www.rust-lang.org/)
-[![Tests](https://github.com/horizonware/irkless-cli/actions/workflows/cargo-test.yml/badge.svg)](https://github.com/horizonware/irkless-cli/actions/workflows/cargo-test.yml)
+[![Tests](https://github.com/horizonware/irkless-cli/actions/workflows/cargo-test.yml/badge.svg?branch=release%2F0.2&event=push)](https://github.com/horizonware/irkless-cli/actions/workflows/cargo-test.yml?query=branch%3Arelease%2F0.2+event%3Apush)
 
 [irkless.com](https://www.irkless.com/?utm_source=github&utm_medium=readme&utm_campaign=cli) ·
 [Install](#install) ·

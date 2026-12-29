@@ -1,5 +1,6 @@
 # Monthly. Pull requests go to the release branch, where all fixes land first:
-# update the branch name when a new release line starts.
+# update the branch name here and in the README test badge when a new release line
+# starts.
 # The actions only release.yml uses are left out: dist generates that file, and
 # they are pinned in dist-workspace.toml.
 version: 2
